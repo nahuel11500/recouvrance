@@ -7,7 +7,7 @@
   code instead of compiling to find out, and build locally only when CI's log is not enough,
   with the narrowest command (one test) and `--profile ci` (no debug info). Worktrees share one
   target dir, so touch `src/main.rs` first or cargo may run another worktree's build. The
-  end-to-end run on kind and the Windows check run on `main` after the merge; when a run on
+  end-to-end run on kind and macOS run on `main` after the merge; when a run on
   `main` fails, fixing it comes before anything else.
 - **Push through the pre-push hook.** Once per checkout: `git config core.hooksPath scripts/hooks`.
   Before each push it runs the quick checks CI fails on most, in seconds: `cargo fmt --check`,

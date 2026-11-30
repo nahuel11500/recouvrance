@@ -996,30 +996,13 @@ fn notify_desktop(title: &str, body: &str) {
     if body.chars().count() > 200 {
         body = body.chars().take(200).collect::<String>() + "…";
     }
-    #[cfg(windows)]
-    {
-        // A native toast. Recouvrance has no registered AppUserModelID (it is not installed
-        // through an MSIX package), so the toast is shown under PowerShell's, which Windows
-        // always knows; PowerShell itself is not started. The text is set through the XML DOM,
-        // so an agent's text cannot change the toast's markup. Showing it is a blocking WinRT
-        // call: it runs off the UI thread.
-        let title = title.to_string();
-        std::thread::spawn(move || {
-            use tauri_winrt_notification::{Duration, Toast};
-            if let Err(e) =
-                Toast::new(Toast::POWERSHELL_APP_ID).title(&title).text1(&body).duration(Duration::Long).show()
-            {
-                eprintln!("recouvrance: desktop notification failed: {e}");
-            }
-        });
-    }
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut cmd = crate::process::command("osascript");
         cmd.args(osascript_args(title, &body));
         cmd
     };
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(target_os = "macos"))]
     let mut cmd = {
         let mut cmd = crate::process::command("notify-send");
         // `--`: a title or body starting with '-' (an agent's text) is never read as an option.
@@ -1034,14 +1017,13 @@ fn notify_desktop(title: &str, body: &str) {
         ]);
         cmd
     };
-    #[cfg(not(windows))]
     crate::forwards::spawn_reaped(cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()));
 }
 
 /// Text as plain text in a notification's body, which notification servers may read as markup
 /// (the Desktop Notifications spec allows `<b>`, `<i>`, `<a href>` and `<img>`): `&`, `<` and
 /// `>` are escaped, so an agent's text shows as written and can't add a link or an image.
-#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn markup_escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {

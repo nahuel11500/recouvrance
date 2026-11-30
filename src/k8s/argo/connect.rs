@@ -971,13 +971,12 @@ pub fn login_works(base: &str) {
 
 /// The argocd CLI, also where installers put it when PATH misses it (desktop launchers).
 pub fn argocd_binary() -> Option<std::path::PathBuf> {
-    let name = if cfg!(windows) { "argocd.exe" } else { "argocd" };
     let home = crate::paths::home();
     std::env::var_os("PATH")
         .map_or_default(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .into_iter()
         .chain([home.join(".local/bin"), "/usr/local/bin".into(), "/opt/homebrew/bin".into()])
-        .map(|d| d.join(name))
+        .map(|d| d.join("argocd"))
         .find(|p| p.is_file())
 }
 

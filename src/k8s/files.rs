@@ -984,7 +984,6 @@ mod tests {
     /// Under a root, the shell follows symlinks as the container under it sees them: an
     /// absolute target from the root, a relative one from its folder, `..` no higher than
     /// the root, and a loop is said rather than followed for ever.
-    #[cfg(unix)]
     #[test]
     fn paths_resolve_under_the_root() {
         use std::os::unix::fs::symlink;
@@ -1015,7 +1014,6 @@ mod tests {
 
     /// A file that can't be read says why, with the path as the container sees it, under a
     /// root or not; and never in words read as a missing shell.
-    #[cfg(unix)]
     #[test]
     fn reads_say_why_not() {
         let root = std::env::temp_dir().join(format!("recouvrance-read-{}", std::process::id()));

@@ -92,7 +92,6 @@ fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     let name = path.file_name().ok_or_else(|| io::Error::other("no file name"))?.to_string_lossy();
     let tmp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
     let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| {
-        #[cfg(unix)]
         f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
         f.write_all(contents)?;
         f.sync_all()?;
@@ -282,7 +281,6 @@ mod tests {
         for size in ["16x16", "24x24"] {
             assert_eq!(std::fs::read(icons.join(size).join("apps/recouvrance.svg")).unwrap(), ICON_SMALL);
         }
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(std::fs::metadata(&entry).unwrap().permissions().mode() & 0o777, 0o644);

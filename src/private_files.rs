@@ -1,11 +1,6 @@
 //! Files that may hold secrets (tokens, kubeconfigs, values, agent rules): only the user
 //! can read them (0600, in 0700 directories), they are created new rather than written
 //! through whatever is already there, and temporary ones are removed when dropped.
-//!
-//! On Windows there are no modes: a new file takes the access list of its folder. Every folder
-//! these files go in is `%LOCALAPPDATA%\recouvrance` (config, data and temporary files, see
-//! `paths`), which only the user, administrators and the system can read by default, or one the
-//! user picked (downloads).
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
@@ -16,17 +11,14 @@ pub fn create_dir(dir: &Path) -> io::Result<()> {
     private_dir(DirBuilder::new().recursive(true)).create(dir)
 }
 
-/// `builder` making directories only the user can read (0700); a no-op on Windows.
+/// `builder` making directories only the user can read (0700).
 fn private_dir(builder: &mut DirBuilder) -> &mut DirBuilder {
-    #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
     builder
 }
 
-/// `options` creating files only the user can read (0600); a no-op on Windows, where a new
-/// file takes the access list of its folder.
+/// `options` creating files only the user can read (0600).
 pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options
 }
@@ -46,7 +38,6 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     let tmp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
     let written = create_new(&tmp).and_then(|mut f| {
         // The umask can only remove bits; set them anyway so the result never depends on it.
-        #[cfg(unix)]
         f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         f.write_all(contents)?;
         f.sync_all()?;
@@ -193,24 +184,15 @@ pub fn save_new(dir: &Path, stem: &str, ext: &str, contents: &[u8]) -> io::Resul
     Ok(path)
 }
 
-/// A file's permission bits, for tests. Windows has no modes (a new file takes its folder's
-/// access list): there the mode a private file or folder stands for, so the other checks
-/// of a test still run.
-#[cfg(all(test, unix))]
+/// A file's permission bits, for tests.
+#[cfg(test)]
 pub fn mode(p: &Path) -> u32 {
     std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777
-}
-
-/// A file's permission bits, for tests: on Windows, the ones a private file or folder stands for.
-#[cfg(all(test, not(unix)))]
-pub fn mode(p: &Path) -> u32 {
-    if p.is_dir() { 0o700 } else { 0o600 }
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
-    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     use super::{PrivateDir, TempFile, create_new_in, mode, numbered, save_new, write_atomic};
@@ -278,7 +260,6 @@ mod tests {
     /// A config file kept as a symlink (into a dotfiles repo) stays one when written: the
     /// file it leads to gets the contents, whether the link is relative, absolute, chained,
     /// or leads to nothing yet. A link loop is refused rather than replaced.
-    #[cfg(unix)]
     #[test]
     fn atomic_writes_go_through_symlinks() {
         let is_link = |p: &std::path::Path| std::fs::symlink_metadata(p).unwrap().file_type().is_symlink();

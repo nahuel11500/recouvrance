@@ -985,7 +985,6 @@ mod properties {
 
     /// A rules.yaml kept as a symlink into another folder (a dotfiles repo), loaded without a
     /// version, gets its upgrade written where the link leads, and stays a link.
-    #[cfg(unix)]
     #[test]
     fn an_upgrade_keeps_a_symlinked_file_a_link() {
         let dir = crate::mcp::test_dir();
@@ -1007,7 +1006,6 @@ mod properties {
 
     /// An upgrade that can't be written (its folder is read-only) is told apart from an edit on
     /// disk: the first is applied in memory all the same, the second waits for the edit.
-    #[cfg(unix)]
     #[test]
     fn an_unwritable_file_is_not_an_edit_on_disk() {
         use std::os::unix::fs::PermissionsExt as _;

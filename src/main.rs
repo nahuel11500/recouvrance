@@ -1,16 +1,9 @@
-// Windows: the app is a GUI program, so starting it from the Start menu or Explorer opens no
-// console window. Its commands (`serve`, `--help`...) attach to the terminal they are run from
-// (`console::attach_for_cli`). Dev builds and tests stay console programs: the developer tools
-// print to the terminal and read nothing back from it.
-#![cfg_attr(all(windows, not(test), not(feature = "dev")), windows_subsystem = "windows")]
-
 mod agents;
 mod alerts;
 mod app;
 mod assistant;
 mod cert_manager;
 mod certs;
-mod console;
 mod cron;
 mod desktop_entry;
 mod details;
@@ -89,9 +82,6 @@ fn main() {
         return dev::smoke::run(ctx);
     }
     let args: Vec<String> = std::env::args().collect();
-    if console::is_cli(&args) {
-        console::attach_for_cli();
-    }
     match args.get(1).map(String::as_str) {
         // Headless MCP server, without the window.
         Some("serve") => return serve(),
@@ -114,8 +104,6 @@ fn main() {
     }
     // Linux: an install that added no app menu entry (the shell installer, a tarball) gets one.
     desktop_entry::on_start();
-    // Windows: before anything is started, so that no login command opens a console window.
-    console::hidden_for_gui();
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     // macOS keeps the app running when its last window closes: its Dock icon brings one back.
     application.on_reopen(app::reopen);

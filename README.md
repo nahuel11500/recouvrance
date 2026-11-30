@@ -69,7 +69,8 @@ Site: [nahuelcanavy.com/recouvrance](https://nahuelcanavy.com/recouvrance/)
 
 ## Install
 
-Linux (x86_64, arm64) and macOS (Intel, Apple silicon):
+Linux (x86_64, arm64) and macOS (Intel, Apple silicon). Windows is not supported and won't be:
+on Windows, run the Linux build under WSL2.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/nahuel11500/recouvrance/releases/latest/download/recouvrance-installer.sh | sh
@@ -82,17 +83,8 @@ Recouvrance starts, it adds itself to your app menu (a desktop entry and icons u
 or if you removed the entry, run `recouvrance --install-desktop-entry`. `scripts/uninstall.sh`
 removes them.
 
-Windows (x86_64) is experimental: it is built and tested in CI, but nobody has used it on a real
-Windows machine yet. If you do, please say what works and what doesn't in
-[#1021](https://github.com/nahuel11500/recouvrance/issues/1021). The link below works from the first
-release that includes Windows. Plugins need an `sh`, such as Git for Windows'. In PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/nahuel11500/recouvrance/releases/latest/download/recouvrance-installer.ps1 | iex"
-```
-
 Or download from the [latest release](https://github.com/nahuel11500/recouvrance/releases/latest):
-a tarball for each platform (a zip for Windows), or for x86_64 Linux only a `.deb` (Debian, Ubuntu) and an AppImage.
+a tarball for each platform, or for x86_64 Linux only a `.deb` (Debian, Ubuntu) and an AppImage.
 From source with Rust: `cargo install --locked --git https://github.com/nahuel11500/recouvrance` (on Linux, the libraries listed in
 [development](docs/development.md#build) first). Whichever way you installed it, Settings → About
 says how to update it.
