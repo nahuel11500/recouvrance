@@ -230,8 +230,8 @@ impl Install {
     }
 }
 
-/// The updater the install script puts next to the binary (`.exe` on Windows).
-const UPDATER: &str = if cfg!(windows) { "recouvrance-update.exe" } else { "recouvrance-update" };
+/// The updater the install script puts next to the binary.
+const UPDATER: &str = "recouvrance-update";
 
 /// How the binary at `exe` was installed. `appimage` and `appdir` are what an `AppImage`'s
 /// runtime sets (`APPIMAGE`, `APPDIR`), and `exists` says whether a file is there.

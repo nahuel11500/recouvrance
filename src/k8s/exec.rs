@@ -695,9 +695,8 @@ pub async fn run_command(
     env: Vec<(String, String)>,
 ) -> Result<String> {
     run(async move {
-        let sh = crate::plugins::shell().map_err(anyhow::Error::msg)?;
         let kubeconfig = private_kubeconfig(&context, namespace.as_deref(), "plugin")?;
-        let out = crate::process::tokio_command(sh)
+        let out = crate::process::tokio_command(crate::plugins::SH)
             .args(["-c", &command])
             .envs(env)
             .env("KUBECONFIG", kubeconfig.path())
@@ -777,16 +776,11 @@ pub fn local_shell(
             Ok(p) => p,
             Err(e) => return fail(format!("pty: {e}")),
         };
-        // Windows has no `SHELL`: PowerShell, which every supported version has.
-        let fallback = if cfg!(windows) { "powershell.exe" } else { "/bin/bash" };
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| fallback.into());
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
         // A plugin runs its command, then waits so its output stays readable.
         let mut cmd = match &command {
             Some(c) => {
-                let mut b = match crate::plugins::shell() {
-                    Ok(sh) => CommandBuilder::new(sh),
-                    Err(e) => return fail(e),
-                };
+                let mut b = CommandBuilder::new(crate::plugins::SH);
                 b.args([
                     "-c",
                     &format!("{c}\nstatus=$?\nprintf '\\n[exited with %s — press Enter to close]' \"$status\"\nread _"),

@@ -93,5 +93,5 @@ starting. Not a controlled benchmark: the clusters and pages each had open are n
   plugins run commands instead, and the MCP server lets agents and scripts drive it.
 - A web mode, for clusters reached through a browser only. Not planned: Recouvrance is a native app
   on purpose (no web view).
-- Windows. Recouvrance is built for Linux and macOS; Aptakube, FreeLens and Headlamp also run on
-  Windows.
+- Windows. Recouvrance is built for Linux and macOS and won't support Windows (run the Linux build
+  under WSL2); Aptakube, FreeLens and Headlamp also run on Windows.

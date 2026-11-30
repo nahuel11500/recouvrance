@@ -2,7 +2,7 @@ name: CI
 
 # Pull requests get format, spelling, licenses, clippy (with and without the developer tools)
 # and the tests, in parallel, in about four minutes: agents don't compile tests on the shared
-# machine. Pushes to main add the end-to-end run on a kind cluster (the write guards), Windows,
+# machine. Pushes to main add the end-to-end run on a kind cluster (the write guards),
 # macOS, the minimum Rust version and docs; a failure on main is fixed first. Release builds
 # run only for tags and manual runs (the release itself is built by release.yml).
 # (merge_group stays for a merge queue, which needs an organization-owned repository.)
@@ -107,42 +107,12 @@ jobs:
           cache-on-failure: true
       - run: cargo test --locked --profile ci --features dev
 
-  # Windows in the merge queue, compiled only (tests and all targets, no linking): code that
-  # builds on Unix alone is stopped before main. Its own cache, also saved by main.
-  check-windows:
-    name: Check (Windows)
-    if: github.event_name != 'pull_request'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: check
-      - run: cargo check --locked --profile ci --all-targets --features dev
-
   # ---- Full run only (main, tags, manual) ----
 
   test-macos:
     name: Tests (macOS)
     if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci
-      - run: cargo test --locked --profile ci --features dev
-
-  test-windows:
-    name: Tests (Windows)
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
-    runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -260,8 +230,6 @@ jobs:
           # Cross-built on Apple Silicon, like the release.
           - os: macos-latest
             target: x86_64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -278,13 +246,13 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: recouvrance-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/recouvrance${{ runner.os == 'Windows' && '.exe' || '' }}
+          path: target/${{ matrix.target }}/release/recouvrance
 
   # One required check for branch protection, whatever ran.
   ci-ok:
     name: CI result
     if: always()
-    needs: [quick, clippy, clippy-lean, test, check-windows, test-macos, test-windows, msrv, docs, e2e, build]
+    needs: [quick, clippy, clippy-lean, test, test-macos, msrv, docs, e2e, build]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed or were skipped

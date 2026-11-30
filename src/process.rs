@@ -1,33 +1,16 @@
-//! Programs the app starts (helm, plugins, the claude CLI, an editor, the file manager).
-//!
-//! On Windows the app is a GUI program: a console program it starts (helm, `sh`, `claude`, a
-//! `.cmd` script such as VS Code's `code.cmd`) would open a console window of its own. These
-//! commands ask for none (`CREATE_NO_WINDOW`; a GUI program ignores it). Their output is read
-//! through pipes as on other systems. Terminals are not started here: they run in a pty.
-//! Elsewhere they are plain commands.
+//! Programs the app starts (helm, plugins, the claude CLI, an editor, the file manager): every
+//! one goes through here. Terminals are not started here: they run in a pty.
 
 use std::ffi::OsStr;
 
-/// `CREATE_NO_WINDOW`: a console program runs without a console window.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// A command that opens no console window on Windows.
+/// A command for `program`.
 pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(program);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
-    cmd
+    std::process::Command::new(program)
 }
 
 /// The same, for tokio.
 pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = tokio::process::Command::new(program);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
+    tokio::process::Command::new(program)
 }
 
 #[cfg(test)]

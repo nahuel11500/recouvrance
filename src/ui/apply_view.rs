@@ -765,7 +765,7 @@ fn launch_editor(path: &std::path::Path) -> Result<(), String> {
         std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| crate::forwards::OPENER.into());
     let mut parts = editor.split_whitespace().map(String::from).collect::<Vec<_>>();
     let bin = parts.first().cloned().unwrap_or_default();
-    // The stem: `code.cmd` and `notepad.exe` on Windows.
+    // The program's name, without its folder.
     let base = std::path::Path::new(&bin).file_stem().map_or_default(|s| s.to_string_lossy().to_string());
     let gui = matches!(
         base.as_str(),
@@ -782,9 +782,6 @@ fn launch_editor(path: &std::path::Path) -> Result<(), String> {
             | "gvim"
             | "xdg-open"
             | "open"
-            | "explorer"
-            | "notepad"
-            | "notepad++"
             | "mousepad"
             | "pluma"
             | "xed"

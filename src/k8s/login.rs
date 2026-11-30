@@ -283,11 +283,7 @@ fn run_failed(command: &str, out: &std::process::Output) -> String {
 
 /// How the command ended: "exit 1", or "signal 9" when it was killed.
 fn ended(status: std::process::ExitStatus) -> String {
-    #[cfg(unix)]
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-    // Windows has no signals: a process always ends with a code.
-    #[cfg(not(unix))]
-    let signal: Option<i32> = None;
     match (status.code(), signal) {
         (Some(code), _) => format!("exit {code}"),
         (None, Some(signal)) => format!("signal {signal}"),
@@ -296,15 +292,9 @@ fn ended(status: std::process::ExitStatus) -> String {
 }
 
 /// A process that ended with exit `code`, for tests.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn exited(code: i32) -> std::process::ExitStatus {
     std::os::unix::process::ExitStatusExt::from_raw(code << 8)
-}
-
-/// A process that ended with exit `code`, for tests.
-#[cfg(all(test, windows))]
-fn exited(code: i32) -> std::process::ExitStatus {
-    std::os::windows::process::ExitStatusExt::from_raw(code.cast_unsigned())
 }
 
 /// The last line of `stderr` with text in it, as plain text without the user and password of a
@@ -389,7 +379,6 @@ mod tests {
         // Nothing on stderr, killed: said by how it ended.
         let quiet = failed_run(kubelogin(), 2, "s3cr3t-out", " \n");
         assert_eq!(by_kubelogin(&quiet).as_deref(), Some("the login command `kubelogin` failed (exit 2)"));
-        #[cfg(unix)]
         {
             let mut quiet = quiet;
             if let AuthError::AuthExecRun { out, .. } = &mut quiet {
@@ -659,7 +648,6 @@ mod tests {
 /// Whatever a failed login command was given and printed, what is said of it.
 #[cfg(test)]
 mod properties {
-    #[cfg(unix)]
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Output};
 
@@ -715,12 +703,9 @@ mod properties {
             if let Some(cwd) = &cwd {
                 cmd.current_dir(format!("{SECRET}{cwd}"));
             }
-            #[cfg(unix)]
             if let Some(arg0) = &arg0 {
                 cmd.arg0(format!("{SECRET}{arg0}"));
             }
-            #[cfg(not(unix))]
-            let _ = arg0;
             let stdout = format!("{SECRET}{stdout}").into_bytes();
             let said = say(&path, &cmd, code, stdout, stderr.join("\n").into_bytes());
             prop_assert!(!said.contains(SECRET), "{said}\nfrom {cmd:?}");

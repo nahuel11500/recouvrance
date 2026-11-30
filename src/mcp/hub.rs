@@ -1069,7 +1069,6 @@ mod tests {
     /// upgraded, with a warning that doesn't stop edits from trying the file: a Deny added
     /// on the Agents page then fails with the write error, rather than being kept in
     /// agents.json only and undone at the next load.
-    #[cfg(unix)]
     #[test]
     fn an_edit_never_vanishes_when_the_upgrade_could_not_be_written() {
         use std::os::unix::fs::PermissionsExt as _;

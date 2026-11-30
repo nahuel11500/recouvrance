@@ -4,26 +4,6 @@ Recouvrance reads your kubeconfig like `kubectl` does and keeps its own settings
 `~/.config/recouvrance` (`$XDG_CONFIG_HOME/recouvrance`). Everything below can be changed in
 **Settings**; the files are plain JSON or YAML if you prefer editing them.
 
-On Windows, without the XDG variables, everything is in `%LOCALAPPDATA%\recouvrance`: the
-settings (`~/.config/recouvrance` below) in its `config` folder, the data (timeline, agent log,
-`~/.local/share/recouvrance` below) in `data`, and short-lived private files (kubeconfigs handed to
-`helm` and shells) in `tmp`. It is the local profile folder, never synced to a profile server as
-Roaming `%APPDATA%` is, so tokens and keys stay on the machine. Windows has no file modes: the files
-said to be mode 0600 below are private because this folder is readable only by you (and
-administrators), and new files take their folder's access list. `~` is `HOME` when it is set, else
-your profile folder (`USERPROFILE`): the default kubeconfig is `~\.kube\config` and saved logs and
-files go to `~\Downloads`.
-
-The Windows app is a GUI program, so no console window opens with it. Its commands (`serve`,
-`agent-create`, `--help`, `--version`) print in the terminal they are typed in, but `cmd` and
-PowerShell don't wait for a GUI program: the prompt comes back at once and the output follows it.
-To wait for one, as scripts do, run it with `start /wait recouvrance serve` in `cmd` or
-`Start-Process -Wait -NoNewWindow recouvrance serve` in PowerShell, or redirect its output
-(`recouvrance agent-create ci > token.txt`); output that is redirected or piped is kept as it is.
-When only stdout is redirected, stderr goes nowhere: `serve` logs to stderr, so redirect both
-(`recouvrance serve > serve.log 2>&1`). Programs the app starts (helm, plugins, `claude`, a
-kubeconfig's login command such as `kubelogin` or `aws eks get-token`) open no console window.
-
 ## Files
 
 | Path | What |
@@ -444,16 +424,8 @@ Fields: `name` and `command` (required); `kinds`, kubectl names such as `pods` o
 `description`, shown as the button's tooltip instead of the command; `confirm: true` to ask before
 running; `read_only: true` for plugins that only read.
 
-The command runs with `sh -c`, on every system, so a plugins.yaml works everywhere. Windows has no
-`sh`: plugins need [Git for Windows](https://git-scm.com/download/win), whose `sh.exe` is found on
-`PATH` or where Git installs (`Program Files\Git\bin`, or `AppData\Local\Programs\Git\bin` when
-installed for one user; relative entries on `PATH` are skipped); without it a plugin doesn't start
-and says so. Git for Windows' `sh` is MSYS2's: it may read backslashes in a command differently
-from a Linux shell (a Windows path such as `C:\tools\x` is safest in single quotes, or written
-`C:/tools/x`), and it turns arguments that look like POSIX paths into Windows paths for Windows
-programs. Its commands are POSIX
-shell, as elsewhere: `kubectl`, `stern` and the like are found on `PATH`, and a Windows program is
-named as is (`start` is a `cmd` command: use `explorer "https://..."` to open a page). The object is passed in environment variables, never pasted into
+The command runs with `sh -c`, on Linux and macOS alike, so a plugins.yaml works on both:
+`kubectl`, `stern` and the like are found on `PATH`. The object is passed in environment variables, never pasted into
 the command: `RECOUVRANCE_CONTEXT`, `RECOUVRANCE_NAMESPACE`, `RECOUVRANCE_NAME` and `RECOUVRANCE_KIND`.
 The shorthands `$CONTEXT`, `$NAMESPACE`, `$NAME` and `$KIND` still work: each becomes a reference
 to its variable, quoted for where it stands (bare, in double quotes or in single quotes). `KUBECONFIG` points at a private copy with the context selected, so `kubectl` just works. Plugins run in a

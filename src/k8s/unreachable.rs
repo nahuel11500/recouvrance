@@ -133,8 +133,8 @@ mod tests {
         tokio::spawn(async move {
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
             while let Ok((mut socket, _)) = listener.accept().await {
-                // Read the ClientHello and close gracefully: on Windows, dropping a socket with
-                // unread data resets it, and the client sees the reset instead of the reply.
+                // Read the ClientHello and close gracefully: dropping a socket with unread data
+                // resets it, and the client sees the reset instead of the reply.
                 let mut buf = [0u8; 4096];
                 let _ = socket.read(&mut buf).await;
                 let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
