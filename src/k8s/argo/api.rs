@@ -644,17 +644,7 @@ pub(super) async fn send_within(
     let fail = |status: Option<u16>, text: String| Failure { status, text: scrub(&text, token) };
     let fetch = async {
         let client = http_client(insecure).map_err(|e| fail(None, format!("{e:#}")))?;
-        let mut req = http::Request::builder()
-            .method(method)
-            .uri(&url)
-            .header("user-agent", "recouvrance")
-            .header("accept", "application/json")
-            .header("authorization", format!("Bearer {token}"));
-        if body.is_some() {
-            req = req.header("content-type", "application/json");
-        }
-        let bytes = body.map_or_else(Bytes::new, |b| Bytes::from(b.to_string()));
-        let req = req.body(Full::new(bytes)).map_err(|e| fail(None, e.to_string()))?;
+        let req = build(method, &url, token, body).map_err(|e| fail(None, e.to_string()))?;
         let resp = client.request(req).await.map_err(|e| {
             fail(None, format!("can't reach Argo CD at {}: {:#}", server.name(), anyhow::Error::from(e)))
         })?;
@@ -683,6 +673,27 @@ pub(super) async fn send_within(
             Err(fail(None, format!("Argo CD at {} did not answer within {} s", server.name(), timeout.as_secs())))
         }
     }
+}
+
+/// The request `send_within` sends. Every method but GET and HEAD says
+/// `content-type: application/json`, with a body or not (a DELETE has none): argocd-server
+/// refuses any other request without it (415 "Invalid content type", its CSRF check).
+fn build(
+    method: http::Method,
+    url: &str,
+    token: &str,
+    body: Option<&Value>,
+) -> Result<http::Request<Full<Bytes>>, http::Error> {
+    let mut req = http::Request::builder()
+        .uri(url)
+        .header("user-agent", "recouvrance")
+        .header("accept", "application/json")
+        .header("authorization", format!("Bearer {token}"));
+    if body.is_some() || !matches!(method, http::Method::GET | http::Method::HEAD) {
+        req = req.header("content-type", "application/json");
+    }
+    let bytes = body.map_or_else(Bytes::new, |b| Bytes::from(b.to_string()));
+    req.method(method).body(Full::new(bytes))
 }
 
 impl Conn {
@@ -2159,6 +2170,34 @@ users:
             req(Action::Rollback { id: 7, dry_run: false }),
             ("POST".into(), "/api/v1/applications/web/rollback".into(), Some(body))
         );
+    }
+
+    /// argocd-server refuses a request other than GET or HEAD without
+    /// `content-type: application/json`, a DELETE with no body too (#1172): every write says it.
+    #[test]
+    fn each_write_says_its_content_type() {
+        let built = |a: Action| {
+            let (m, path, body) = request(&a, "argocd", "web", &Value::Null);
+            build(m, &format!("https://argo.example{path}"), "t", body.as_ref()).unwrap()
+        };
+        let writes = [
+            Action::Terminate,
+            Action::Delete { cascade: false },
+            Action::Delete { cascade: true },
+            Action::Sync(SyncRequest::default()),
+            Action::Rollback { id: 1, dry_run: false },
+        ];
+        for a in writes {
+            let req = built(a.clone());
+            assert_eq!(
+                req.headers().get("content-type").map(|v| v.to_str().unwrap()),
+                Some("application/json"),
+                "{a:?}"
+            );
+        }
+        let refresh = built(Action::Refresh { hard: false });
+        assert_eq!(refresh.method(), http::Method::GET);
+        assert!(refresh.headers().get("content-type").is_none());
     }
 
     /// Each option of a sync is in its request: the strategy (hook, or apply without hooks),

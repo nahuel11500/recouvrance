@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{Method, StatusCode, Uri};
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
@@ -127,7 +128,22 @@ fn json_response(v: &Value) -> Response {
     ([("content-type", "application/json")], v.to_string()).into_response()
 }
 
-async fn handle(State(fake): State<Arc<Fake>>, method: Method, uri: Uri, body: Bytes) -> Response {
+/// Whether argocd-server takes a request with these headers: since its CSRF check, any
+/// method but GET and HEAD must say `content-type: application/json` (its default
+/// `--api-content-types`), with a body or not.
+fn content_type_allowed(method: &Method, headers: &HeaderMap) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD) {
+        return true;
+    }
+    let said = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    said.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+}
+
+async fn handle(State(fake): State<Arc<Fake>>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    if !content_type_allowed(&method, &headers) {
+        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, json!({"message": "Invalid content type"}).to_string())
+            .into_response();
+    }
     let path = uri.path().to_string();
     let query = uri.query().unwrap_or_default().to_string();
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -227,5 +243,30 @@ async fn handle(State(fake): State<Arc<Fake>>, method: Method, uri: Uri, body: B
         }
         _ => (StatusCode::NOT_FOUND, json!({"message": format!("{method} {path}: no such route")}).to_string())
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_reads_go_without_a_json_content_type() {
+        let with = |t: Option<&str>| {
+            let mut h = HeaderMap::new();
+            if let Some(t) = t {
+                h.insert(CONTENT_TYPE, t.parse().unwrap());
+            }
+            h
+        };
+        for m in [Method::GET, Method::HEAD] {
+            assert!(content_type_allowed(&m, &with(None)));
+        }
+        for m in [Method::DELETE, Method::POST, Method::PUT, Method::PATCH] {
+            assert!(!content_type_allowed(&m, &with(None)), "{m}");
+            assert!(!content_type_allowed(&m, &with(Some("text/plain"))), "{m}");
+            assert!(content_type_allowed(&m, &with(Some("application/json"))), "{m}");
+            assert!(content_type_allowed(&m, &with(Some("Application/JSON; charset=utf-8"))), "{m}");
+        }
     }
 }
