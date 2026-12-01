@@ -2006,7 +2006,7 @@ pub async fn act_for_agent(
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Event, Sse, apply, endpoints_from, lean, list_path, parse_event, request, settle, stream_path,
+        Action, Event, Sse, apply, build, endpoints_from, lean, list_path, parse_event, request, settle, stream_path,
     };
     use crate::k8s::argo::diagnosis::Res;
     use crate::k8s::argo::ops::SyncRequest;
