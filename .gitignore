@@ -4,3 +4,6 @@ target/
 !docs/images/*.png
 .claude/
 fuzz/target
+
+# cargo-mutants output.
+mutants.out*

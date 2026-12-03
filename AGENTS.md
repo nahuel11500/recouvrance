@@ -152,6 +152,18 @@ copy; if one doesn't fit, extend it.
     shrinking, empty, corrupt or deleted between reads);
   - settings.json loading (`settings::properties`: bad values, bad protection entries, a broken
     file).
+- Mutation testing ([cargo-mutants](https://mutants.rs)) shows code the tests run without
+  checking. `.cargo/mutants.toml` leaves out the views, dev-only code and the demo hooks, and
+  uses the `ci` profile with the `dev` feature. Run it on one file you changed (the rules under
+  Building apply; `--in-place` reuses the target dir instead of copying the tree):
+
+  ```bash
+  CARGO_BUILD_JOBS=$(( $(nproc) / 2 )) cargo mutants --in-place -f src/k8s/podspec.rs
+  ```
+
+  The mutants no test caught are in `mutants.out/missed.txt`: add a test that fails on each
+  one, or leave it when the change can't matter. `cargo mutants --list -f <file>` counts them
+  without building.
 
 ## Bugs that keep coming back
 
