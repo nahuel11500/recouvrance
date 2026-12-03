@@ -28,6 +28,7 @@ use crate::k8s::argo::dashboard::Cards;
 use crate::k8s::argo::diagnosis::Finding;
 use crate::k8s::argo::prune::Verdict;
 use crate::status::Tone;
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::selectable;
 
 /// A dialog's width, at most (a narrow window shrinks it).

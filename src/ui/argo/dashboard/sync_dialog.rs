@@ -21,6 +21,7 @@ use crate::k8s;
 use crate::k8s::argo::diagnosis::Res;
 use crate::k8s::argo::sync_phases::{Hook, Outcome, Phase, PhaseName, PhaseState, SyncPhases, Workload};
 use crate::status::Tone;
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::selectable;
 
 /// The dialog's width, at most (narrower on a small window).

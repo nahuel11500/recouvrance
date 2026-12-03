@@ -22,6 +22,7 @@ use crate::k8s;
 use crate::k8s::argo::environments::EnvTypes;
 use crate::k8s::argo::{FleetApp, operation_tone};
 use crate::status::Tone;
+use crate::ui::ToneColor as _;
 
 /// The type whose environments belong to one person each.
 pub const REVIEW: &str = "review";
@@ -630,6 +631,7 @@ pub fn users(apps: &[FleetApp], all: &[Env]) -> Vec<Option<String>> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's own `test` attribute would shadow the standard one.
+    use super::envs::FilterExt as _;
     use super::{Env, EnvTypes, RECENT_SHOWN, Tone, envs, mine, overview, short_name, versions};
     use crate::k8s::argo::environments::EnvImage;
     use envs::State;

@@ -90,10 +90,10 @@ pub fn effective(parts: &[Part], pod: (Option<f64>, Option<f64>), overhead: f64,
 /// How to read a quantity of `resource`.
 pub fn parser(resource: &str) -> fn(&str) -> f64 {
     match resource {
-        "cpu" => super::parse_cpu,
-        "memory" | "ephemeral-storage" | "storage" => super::parse_bytes,
+        "cpu" => crate::quantity::parse_cpu,
+        "memory" | "ephemeral-storage" | "storage" => crate::quantity::parse_bytes,
         // GPUs and other extended resources are counts.
-        _ => |q| q.parse::<f64>().unwrap_or_else(|_| super::parse_bytes(q)),
+        _ => |q| q.parse::<f64>().unwrap_or_else(|_| crate::quantity::parse_bytes(q)),
     }
 }
 

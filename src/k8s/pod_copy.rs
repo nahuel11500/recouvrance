@@ -25,7 +25,7 @@ use super::{Kind, ar_of, spawn_detached};
 
 /// The start of every copy's name. Deleting a pod named so needs no write mode (`gate`): a
 /// copy must go even after write mode is turned off.
-pub const NAME_PREFIX: &str = "recouvrance-copy-";
+pub use recouvrance_core::gate::POD_COPY_PREFIX as NAME_PREFIX;
 /// The label that marks a copy (with `app.kubernetes.io/managed-by: recouvrance`).
 pub const LABEL: &str = "recouvrance/pod-copy";
 /// The annotation naming the pod copied.

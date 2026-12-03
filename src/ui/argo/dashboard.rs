@@ -26,6 +26,7 @@ use crate::k8s::argo::sync_diff::{self, Entry};
 use crate::k8s::argo::{self, api, short_revision};
 use crate::smartdiff::{self, ObjectKey, ResourceChange, SmartDiff};
 use crate::status::Tone;
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::selectable;
 pub(super) use dialogs::prune_banner;
 use dialogs::{Detail, detail_button};

@@ -26,8 +26,8 @@ the squash commit it writes on `main`.
 3. Run the checks:
    ```sh
    cargo fmt --all
-   cargo clippy --all-targets --features dev -- -D warnings
-   cargo test --features dev
+   cargo clippy --workspace --all-targets --features dev -- -D warnings
+   cargo test --workspace --features dev
    ```
 4. Add tests for logic (parsing, rules, filters, diagnosis…) and describe how you checked UI changes
    (a snapshot PNG in the pull request helps).

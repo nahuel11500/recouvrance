@@ -36,7 +36,8 @@ use crate::k8s::argo::windows::{NextSync, Planner};
 use crate::k8s::argo::{self, ApiRead, Fleet, FleetApp, Summary, api};
 use crate::overview::column_cell as column;
 use crate::status::Tone;
-use envs::{Env, Filter, GroupBy, Heading, Line};
+use crate::ui::ToneColor as _;
+use envs::{Env, Filter, FilterExt as _, GroupBy, GroupByExt as _, Heading, Line};
 
 mod dashboard;
 pub(crate) mod envs;

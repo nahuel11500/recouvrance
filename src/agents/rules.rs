@@ -451,9 +451,8 @@ mod tests {
 
     fn preset(name: &str, contexts: &[&str]) -> Policy {
         let contexts: Vec<String> = contexts.iter().map(ToString::to_string).collect();
-        let mut policy = Policy::default();
-        policy.rules = presets(&contexts).into_iter().find(|(n, _)| n.starts_with(name)).unwrap().1;
-        policy
+        let rules = presets(&contexts).into_iter().find(|(n, _)| n.starts_with(name)).unwrap().1;
+        Policy { rules, ..Policy::default() }
     }
 
     #[test]

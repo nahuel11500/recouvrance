@@ -7,7 +7,7 @@ name: Fuzzing
 on:
   push:
     branches: [main]
-    paths: ["src/**", "fuzz/**", ".clusterfuzzlite/**", ".github/workflows/fuzz.yml"]
+    paths: ["src/**", "crates/**", "fuzz/**", ".clusterfuzzlite/**", ".github/workflows/fuzz.yml"]
   schedule:
     - cron: "43 4 * * 2"
   workflow_dispatch:

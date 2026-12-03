@@ -595,8 +595,7 @@ pub(crate) fn pod_security_level(error: &str) -> Option<String> {
     Some(if level.is_empty() { "restricted".to_string() } else { level })
 }
 
-/// Namespace where node shell pods run (usually allowed to be privileged).
-pub const NODE_SHELL_NS: &str = "kube-system";
+pub use recouvrance_core::gate::NODE_SHELL_NS;
 
 /// Start a privileged pod on `node` that enters the host's namespaces (a node
 /// shell), wait for it to run, and return its name. It deletes itself after

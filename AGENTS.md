@@ -9,6 +9,14 @@
   target dir, so touch `src/main.rs` first or cargo may run another worktree's build. The
   end-to-end run on kind and macOS run on `main` after the merge; when a run on
   `main` fails, fixing it comes before anything else.
+- **Logic without UI lives in its own crates** (`crates/`), which build and test without gpui
+  in seconds: `recouvrance-rules` (the agent rule engine, rules.yaml) and `recouvrance-core`
+  (settings.json loading, the kubeconfig merge, the write gate's rules, `podspec`,
+  `pod_selection`, condition polarity, `age_seconds`, and the paths, private files and YAML
+  helpers they use). Change and test them there with `cargo test -p recouvrance-rules` (or
+  `-p recouvrance-core`): the app isn't compiled. The app re-exports them where their modules
+  were (`mcp::rules_file`, `settings`, `k8s::gate`...); its gpui and cluster glue stays in the
+  app. Keep these crates free of gpui, kube's client and the app's types.
 - **Push through the pre-push hook.** Once per checkout: `git config core.hooksPath scripts/hooks`.
   Before each push it runs the quick checks CI fails on most, in seconds: `cargo fmt --check`,
   `typos`, `cargo deny`. Clippy and the tests run on the PR in CI.
@@ -146,19 +154,20 @@ copy; if one doesn't fit, extend it.
   `RECOUVRANCE_E2E_CONTEXT=kind-x XDG_CONFIG_HOME=$(mktemp -d) cargo test --features dev -- --ignored --test-threads 1 e2e::`.
 - Rules that must hold for every input get a `proptest!`. The subsystems that broke again and
   again have them; extend them when you change those, and add a case before fixing a bug there:
-  - the agent rule engine (`mcp::properties`) and rules.yaml (`mcp::rules_file::properties`:
-    round trips, unknown keys, missing sections, edits on disk during an edit in the app);
-  - the kubeconfig merge (`k8s::config::name_properties`, `merge_properties`: files reordered,
-    shrinking, empty, corrupt or deleted between reads);
-  - settings.json loading (`settings::properties`: bad values, bad protection entries, a broken
-    file).
+  - the agent rule engine (`recouvrance-rules`, `policy::properties`; its strategies are
+    `policy::strategies`) and rules.yaml (`rules_file::properties`: round trips, unknown keys,
+    missing sections, edits on disk during an edit in the app);
+  - the kubeconfig merge (`recouvrance-core`, `kubeconfig::name_properties`,
+    `merge_properties`: files reordered, shrinking, empty, corrupt or deleted between reads);
+  - settings.json loading (`recouvrance-core`, `settings::properties`: bad values, bad
+    protection entries, a broken file).
 - Mutation testing ([cargo-mutants](https://mutants.rs)) shows code the tests run without
   checking. `.cargo/mutants.toml` leaves out the views, dev-only code and the demo hooks, and
   uses the `ci` profile with the `dev` feature. Run it on one file you changed (the rules under
   Building apply; `--in-place` reuses the target dir instead of copying the tree):
 
   ```bash
-  CARGO_BUILD_JOBS=$(( $(nproc) / 2 )) cargo mutants --in-place -f src/k8s/podspec.rs
+  CARGO_BUILD_JOBS=$(( $(nproc) / 2 )) cargo mutants --in-place -f crates/recouvrance-core/src/podspec.rs
   ```
 
   The mutants no test caught are in `mutants.out/missed.txt`: add a test that fails on each

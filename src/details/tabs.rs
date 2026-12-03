@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 use super::{DetailPanel, DetailTab, container_names, writes_enabled};
 use crate::k8s;
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::{copy_menu, selectable};
 
 impl DetailPanel {

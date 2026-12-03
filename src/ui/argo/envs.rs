@@ -378,37 +378,17 @@ pub fn uniform<'a>(values: impl Iterator<Item = &'a str>) -> bool {
 
 // MARK: Filter
 
-/// What the list keeps: an environment in any of the states picked (none picked: all), of
-/// the project and type picked, a favorite when only those are asked, matching the search.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct Filter {
-    pub needs_look: bool,
-    pub out_of_sync: bool,
-    /// Degraded, or a sync that failed.
-    pub degraded: bool,
-    pub running: bool,
-    pub favorites: bool,
-    pub project: Option<String>,
-    /// A type's name.
-    pub kind: Option<String>,
-    /// Only those whose product runs on version tags.
-    pub on_tag: bool,
-    /// In lowercase.
-    pub query: String,
+pub use recouvrance_core::argo::{Filter, GroupBy};
+
+/// What the Argo CD list keeps (see [`Filter`]).
+pub trait FilterExt {
+    fn keeps(&self, env: &Env, kind: &str, favorite: bool, labels: &[&(String, String)], now: jiff::Timestamp) -> bool;
 }
 
-impl Filter {
+impl FilterExt for Filter {
     /// Whether it keeps `env`, of type `kind` (its name), a favorite or not, at `now`; `labels`
     /// are its Applications' (a search word `key=value` is one of them).
-    pub fn keeps(
-        &self,
-        env: &Env,
-        kind: &str,
-        favorite: bool,
-        labels: &[&(String, String)],
-        now: jiff::Timestamp,
-    ) -> bool {
+    fn keeps(&self, env: &Env, kind: &str, favorite: bool, labels: &[&(String, String)], now: jiff::Timestamp) -> bool {
         let s = env.state;
         let any_state = self.needs_look || self.out_of_sync || self.degraded || self.running;
         let state = !any_state
@@ -438,29 +418,14 @@ pub fn query_keeps(query: &str, search: &str, labels: &[&(String, String)]) -> b
 
 // MARK: Lines
 
-/// How the list groups its environments.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum GroupBy {
-    /// By project, then type.
-    #[default]
-    Type,
-    /// By project.
-    Project,
-    /// Not grouped: by name.
-    None,
+/// The headings an environment is under in the Argo CD list (see [`GroupBy`]).
+pub trait GroupByExt {
+    /// The headings `env` is under, outermost first.
+    fn path(self, env: &Env, types: &EnvTypes) -> Vec<String>;
 }
 
-impl GroupBy {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Type => "Group: project, type",
-            Self::Project => "Group: project",
-            Self::None => "Not grouped",
-        }
-    }
-
-    /// The headings an environment is under, outermost first.
-    pub fn path(self, env: &Env, types: &EnvTypes) -> Vec<String> {
+impl GroupByExt for GroupBy {
+    fn path(self, env: &Env, types: &EnvTypes) -> Vec<String> {
         match self {
             Self::Type => vec![env.project.clone(), types.name(env.kind).to_string()],
             Self::Project => vec![env.project.clone()],

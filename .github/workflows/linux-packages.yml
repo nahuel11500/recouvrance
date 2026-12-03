@@ -47,7 +47,7 @@ jobs:
       - run: cargo install cargo-deb --version 3.8.0 --locked
       - name: .deb
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "recouvrance") | .version')
           cargo deb --no-build --output "recouvrance_${version}_amd64.deb"
       - name: AppImage
         run: |

@@ -5,7 +5,7 @@
 use libfuzzer_sys::fuzz_target;
 
 // The app's own source file, so the target tests exactly what ships.
-#[path = "../../src/yaml.rs"]
+#[path = "../../crates/recouvrance-core/src/yaml.rs"]
 mod yaml;
 
 fuzz_target!(|text: &str| {

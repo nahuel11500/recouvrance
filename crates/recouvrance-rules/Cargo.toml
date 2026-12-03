@@ -1,0 +1,31 @@
+[package]
+name = "recouvrance-rules"
+version = "0.0.0"
+description = "Recouvrance's agent rules: the rule engine and rules.yaml"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+recouvrance-core.workspace = true
+anyhow.workspace = true
+jiff.workspace = true
+proptest = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[features]
+# The proptest strategies (`policy::strategies`), for the app's property tests.
+proptest = ["dep:proptest"]
+# Nothing: the app's developer tools feature, named here so a command given it for every package
+# (cargo-mutants, `cargo test -p <crate> --features dev`) works on this one too.
+dev = []
+
+[lints]
+workspace = true

@@ -14,6 +14,7 @@ use kube::Client;
 use crate::details::OpenObject;
 use crate::k8s;
 use crate::status::Tone;
+use crate::ui::ToneColor as _;
 
 struct KindSummary {
     title: &'static str,

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::glob::glob;
+use recouvrance_core::glob::glob;
 
 /// The context selector for the contexts protected in Settings → Contexts, resolved when a
 /// call is decided. Ask and Deny rules only: it makes requests there stricter, never possible.
@@ -380,24 +380,24 @@ pub struct Policy {
     pub max_calls_per_minute: u32,
     // Legacy fields (before rules); migrated on load.
     #[serde(skip_serializing)]
-    pub(super) contexts: Vec<String>,
+    pub contexts: Vec<String>,
     #[serde(skip_serializing)]
-    pub(super) namespaces_allow: Vec<String>,
+    pub namespaces_allow: Vec<String>,
     #[serde(skip_serializing)]
-    pub(super) namespaces_deny: Vec<String>,
+    pub namespaces_deny: Vec<String>,
     #[serde(skip_serializing)]
-    pub(super) kinds_deny: Vec<String>,
+    pub kinds_deny: Vec<String>,
     #[serde(skip_serializing)]
-    pub(super) reveal_secrets: bool,
+    pub reveal_secrets: bool,
     #[serde(skip_serializing)]
-    pub(super) read: Option<Mode>,
+    pub read: Option<Mode>,
     #[serde(skip_serializing)]
-    pub(super) logs: Option<Mode>,
+    pub logs: Option<Mode>,
     /// The contexts not protected in Settings → Contexts, for [`PROTECTED`]: filled when the
     /// rules decide an agent's call ([`Policy::set_unprotected`]), never saved. Empty, every
     /// context counts as protected, which only makes the rules stricter.
     #[serde(skip)]
-    pub(super) unprotected: Arc<HashSet<String>>,
+    pub unprotected: Arc<HashSet<String>>,
 }
 
 impl Default for Policy {
@@ -540,7 +540,7 @@ impl Policy {
     /// names `patch` gets `refresh`, `sync` and `suspend` too, so it allows, asks or denies
     /// them as it did. Run once (agents.json says which version wrote the rules): after that,
     /// a verb taken out of a rule stays out. Whether a rule changed.
-    pub(super) fn add_gitops_verbs(&mut self) -> bool {
+    pub fn add_gitops_verbs(&mut self) -> bool {
         let mut changed = false;
         for r in &mut self.rules {
             if !r.lists_verb(Verb::Patch) {
@@ -558,7 +558,7 @@ impl Policy {
 
     /// Whether a rule names `refresh`, `sync` or `suspend` (not by `*`): rules that do were
     /// written for the GitOps verbs, whatever version they say.
-    pub(super) fn names_gitops_verb(&self) -> bool {
+    pub fn names_gitops_verb(&self) -> bool {
         self.rules.iter().any(|r| Verb::GITOPS.into_iter().any(|v| r.lists_verb(v)))
     }
 
@@ -567,7 +567,7 @@ impl Policy {
     pub fn copied(&self) -> serde_json::Result<String> {
         let mut json = serde_json::to_value(self)?;
         if let Some(fields) = json.as_object_mut() {
-            fields.insert("version".into(), super::rules_file::FILE_VERSION.into());
+            fields.insert("version".into(), crate::rules_file::FILE_VERSION.into());
         }
         serde_json::to_string_pretty(&json)
     }
@@ -590,7 +590,7 @@ impl Policy {
         for r in &mut p.rules {
             r.approved = false;
         }
-        if version < u64::from(super::config::GITOPS_VERBS_VERSION) && !p.names_gitops_verb() {
+        if version < u64::from(crate::agent::GITOPS_VERBS_VERSION) && !p.names_gitops_verb() {
             p.add_gitops_verbs();
         }
         Some(p)
@@ -630,7 +630,7 @@ impl Policy {
     }
 
     /// Turn pre-rules settings into rules, once.
-    pub(super) fn migrate(&mut self) {
+    pub fn migrate(&mut self) {
         if self.contexts.is_empty() && self.read.is_none() {
             return;
         }
@@ -820,10 +820,99 @@ fn best<'a>(matching: impl Iterator<Item = (usize, &'a Rule, Cover)>) -> Verdict
     if opened { verdict } else { Verdict { mode: Mode::Deny, rule: None } }
 }
 
+/// Whether approving the `gitops` call with these arguments must not become a rule: an
+/// Argo CD sync, terminate or rollback. One `sync` verb covers them all, and a rule
+/// cannot pin a prune, the `resources` synced or a rollback's deployment. Approving a
+/// plain sync would then let a prune delete objects nobody was shown, or a rollback go
+/// anywhere, without asking. A refresh and a Flux reconcile deploy nothing more than
+/// themselves, so they keep their rule.
+pub fn approval_only_once(tool: &str, args: &serde_json::Value) -> bool {
+    tool == "gitops" && matches!(args["action"].as_str(), Some("sync" | "terminate" | "rollback"))
+}
+
+/// A narrow Allow rule for exactly the request `a` that `tool` asked for and the user
+/// approved, when a rule can be that narrow.
+/// None for exec (a rule cannot pin the command), patches (the rule would allow any
+/// patch), scale (it would allow any replica count, 0 too), Flux suspend and resume (one
+/// verb for both: approving a resume would allow suspending), apply (the
+/// rule could not pin the content), a request other than a list with no object name
+/// (the rule would cover every name), a request across all namespaces (the rule would
+/// also cover namespaces no rule allows) and dry runs (a rule cannot be limited to dry
+/// runs, so it would allow the real write), and an Argo CD sync, rollback or terminate
+/// (the `sync` verb would allow every prune and rollback of the object): `sync` on an
+/// Application makes no rule whatever the tool or `once_only` say.
+pub fn approval_rule(a: &Access, tool: &str, dry_run: bool, once_only: bool) -> Option<Rule> {
+    let argo_app = |r: &String| r.eq_ignore_ascii_case("applications.argoproj.io");
+    // A refresh or a Flux reconcile has its own verb, so its rule allows that action on
+    // that object only.
+    if matches!(a.verb, Verb::Exec | Verb::Patch | Verb::Scale | Verb::Suspend)
+        || (a.verb == Verb::Sync && (argo_app(&a.resource) || a.resource_aliases.iter().any(argo_app)))
+        || tool == "apply_manifest"
+        || dry_run
+        || once_only
+        || (a.verb != Verb::List && a.name.is_none())
+        || (a.namespace.is_none() && !a.cluster_scoped)
+    {
+        return None;
+    }
+    Some(Rule {
+        effect: Mode::Allow,
+        verbs: vec![a.verb.to_string()],
+        resources: vec![a.resource.clone()],
+        namespaces: vec![a.namespace.clone().unwrap_or_else(|| "*".into())],
+        contexts: vec![a.context.clone()],
+        names: vec![a.name.clone().unwrap_or_else(|| "*".into())],
+        note: format!("Always allowed from approval ({})", jiff::Timestamp::now().strftime("%Y-%m-%d")),
+        expires: None,
+        approved: true,
+    })
+}
+
+/// Same as `approval_rule`, valid for the next hour only.
+pub fn approval_rule_for_an_hour(a: &Access, tool: &str, dry_run: bool, once_only: bool) -> Option<Rule> {
+    Some(Rule {
+        note: "Allowed for 1 hour from approval".into(),
+        expires: Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)),
+        ..approval_rule(a, tool, dry_run, once_only)?
+    })
+}
+
+/// An approval as the tests build it: the fields of the app's `Approval` that decide its
+/// rule, and the others so the tests read as they do there.
+#[cfg(test)]
+#[allow(dead_code, reason = "set as the app's Approval has them; only some decide the rule")]
+pub(crate) struct Approval {
+    pub id: u64,
+    pub agent_id: String,
+    pub agent: String,
+    pub tool: String,
+    pub summary: String,
+    pub detail: Option<String>,
+    pub preview: Option<()>,
+    pub access: Access,
+    pub dry_run: bool,
+    pub once_only: bool,
+    pub deadline: std::time::Instant,
+}
+
+#[cfg(test)]
+impl Approval {
+    pub fn only_once(tool: &str, args: &serde_json::Value) -> bool {
+        approval_only_once(tool, args)
+    }
+
+    pub fn as_rule(&self) -> Option<Rule> {
+        approval_rule(&self.access, &self.tool, self.dry_run, self.once_only)
+    }
+
+    pub fn as_rule_for_an_hour(&self) -> Option<Rule> {
+        approval_rule_for_an_hour(&self.access, &self.tool, self.dry_run, self.once_only)
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::mcp::Approval;
 
     #[test]
     fn glob_matches() {
@@ -837,7 +926,7 @@ pub(super) mod tests {
         assert!(!glob("a*b*c", "aXXbYY"));
     }
 
-    pub(super) fn access(ctx: &str, verb: &str, res: &str, ns: Option<&str>, name: Option<&str>) -> Access {
+    pub(crate) fn access(ctx: &str, verb: &str, res: &str, ns: Option<&str>, name: Option<&str>) -> Access {
         Access {
             context: ctx.into(),
             verb: verb.parse().unwrap(),
@@ -849,7 +938,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(super) fn rule(effect: Mode, verbs: &[&str], res: &[&str], ns: &[&str], ctx: &[&str]) -> Rule {
+    pub(crate) fn rule(effect: Mode, verbs: &[&str], res: &[&str], ns: &[&str], ctx: &[&str]) -> Rule {
         let v = |x: &[&str]| x.iter().map(ToString::to_string).collect();
         Rule {
             effect,
@@ -1429,37 +1518,22 @@ pub(super) mod tests {
 
 /// Properties of the rule engine over many generated policies and requests, rather than
 /// single examples: what a reviewer would otherwise have to check case by case.
-#[cfg(test)]
-pub(crate) mod properties {
-    use super::{Access, ArgoPlace, Mode, PROTECTED, Policy, Rule, Verb, argo_home_patterns};
-    use crate::mcp::Approval;
+/// proptest strategies for rules, policies and requests: the property tests here and in
+/// rules.yaml's use them, and the app's tests with the `proptest` feature.
+#[cfg(any(test, feature = "proptest"))]
+pub mod strategies {
+    use super::{Access, Mode, PROTECTED, Policy, Rule, Verb};
     use proptest::prelude::*;
 
-    /// How strict a decision is: Allow, then Ask, then Deny.
-    fn strictness(mode: Mode) -> u8 {
-        match mode {
-            Mode::Allow => 0,
-            Mode::Ask => 1,
-            Mode::Deny => 2,
-        }
-    }
-
-    /// The policy with these contexts not protected.
-    fn resolved(policy: &Policy, unprotected: &[String]) -> Policy {
-        let mut p = policy.clone();
-        p.set_unprotected(unprotected.iter().cloned());
-        p
-    }
-
-    pub(crate) fn pattern() -> impl Strategy<Value = String> {
+    pub fn pattern() -> impl Strategy<Value = String> {
         prop_oneof![Just("*"), Just("a"), Just("b"), Just("a*"), Just("team-*"), Just("team-a")].prop_map(String::from)
     }
 
-    pub(crate) fn patterns() -> impl Strategy<Value = Vec<String>> {
+    pub fn patterns() -> impl Strategy<Value = Vec<String>> {
         prop::collection::vec(pattern(), 0..3)
     }
 
-    pub(crate) fn value() -> impl Strategy<Value = String> {
+    pub fn value() -> impl Strategy<Value = String> {
         prop_oneof![Just("a"), Just("b"), Just("ab"), Just("team-a"), Just("team-b"), Just("A"), Just("Team-a")]
             .prop_map(String::from)
     }
@@ -1472,7 +1546,7 @@ pub(crate) mod properties {
         })
     }
 
-    pub(crate) fn verb() -> impl Strategy<Value = Verb> {
+    pub fn verb() -> impl Strategy<Value = Verb> {
         prop_oneof![
             Just(Verb::Get),
             Just(Verb::List),
@@ -1486,16 +1560,16 @@ pub(crate) mod properties {
     }
 
     /// Context patterns, `@protected` among them.
-    pub(crate) fn context_patterns() -> impl Strategy<Value = Vec<String>> {
+    pub fn context_patterns() -> impl Strategy<Value = Vec<String>> {
         prop::collection::vec(prop_oneof![4 => pattern(), 1 => Just(PROTECTED.to_string())], 0..3)
     }
 
     /// Contexts that are not protected, for `@protected` (empty: protection unknown).
-    pub(crate) fn unprotected() -> impl Strategy<Value = Vec<String>> {
+    pub fn unprotected() -> impl Strategy<Value = Vec<String>> {
         prop::collection::vec(value(), 0..4)
     }
 
-    pub(crate) fn rule() -> impl Strategy<Value = Rule> {
+    pub fn rule() -> impl Strategy<Value = Rule> {
         (
             prop_oneof![Just(Mode::Allow), Just(Mode::Ask), Just(Mode::Deny)],
             prop::collection::vec(prop_oneof![verb().prop_map(|v| v.to_string()), Just("*".to_string())], 0..3),
@@ -1517,7 +1591,7 @@ pub(crate) mod properties {
             })
     }
 
-    pub(crate) fn access() -> impl Strategy<Value = Access> {
+    pub fn access() -> impl Strategy<Value = Access> {
         (verb(), resource(), prop::option::of(value()), value(), prop::option::of(value())).prop_map(
             |(verb, (resource, resource_aliases), namespace, context, name)| Access {
                 context,
@@ -1531,8 +1605,31 @@ pub(crate) mod properties {
         )
     }
 
-    pub(crate) fn policy() -> impl Strategy<Value = Policy> {
+    pub fn policy() -> impl Strategy<Value = Policy> {
         prop::collection::vec(rule(), 0..6).prop_map(|rules| Policy { rules, ..Policy::default() })
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::strategies::*;
+    use super::{Access, Approval, ArgoPlace, Mode, PROTECTED, Policy, Rule, Verb, argo_home_patterns};
+    use proptest::prelude::*;
+
+    /// How strict a decision is: Allow, then Ask, then Deny.
+    fn strictness(mode: Mode) -> u8 {
+        match mode {
+            Mode::Allow => 0,
+            Mode::Ask => 1,
+            Mode::Deny => 2,
+        }
+    }
+
+    /// The policy with these contexts not protected.
+    fn resolved(policy: &Policy, unprotected: &[String]) -> Policy {
+        let mut p = policy.clone();
+        p.set_unprotected(unprotected.iter().cloned());
+        p
     }
 
     proptest! {

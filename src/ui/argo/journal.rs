@@ -29,6 +29,7 @@ use crate::k8s::argo::diagnosis::span_text;
 use crate::k8s::argo::journal::{self, Filter, Loaded, OpId, Operation, Seen, Step};
 use crate::k8s::argo::steps::{self, State, Summary};
 use crate::k8s::argo::{operation_tone, short_revision};
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::selectable;
 
 /// Operations listed, at most.

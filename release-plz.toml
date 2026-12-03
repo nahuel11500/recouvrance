@@ -69,3 +69,15 @@ name = "recouvrance"
 publish = false
 # Versions come from the v* git tags while nothing is on crates.io.
 git_only = true
+# The app's logic without UI lives in these crates (crates/): their commits are the app's
+# changes, in its changelog.
+changelog_include = ["recouvrance-core", "recouvrance-rules"]
+
+# Parts of the app, never released on their own.
+[[package]]
+name = "recouvrance-core"
+release = false
+
+[[package]]
+name = "recouvrance-rules"
+release = false

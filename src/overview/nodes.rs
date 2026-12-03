@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::{Ctx, arr, card, clipped_list, field, heading, mono, row, s, usage_bar};
 use crate::k8s;
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::selectable;
 
 pub(super) fn node(obj: &Value, cx: &App) -> Div {
