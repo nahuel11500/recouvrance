@@ -7,19 +7,19 @@ mod audit;
 mod config;
 pub mod forwards;
 mod hub;
-mod policy;
 pub(crate) mod preview;
-pub mod rules_file;
 pub mod server;
 
 pub use audit::{AuditEntry, Decision};
 pub use config::{Agent, config_in_use};
 pub use hub::{APPROVAL_TIMEOUT, Answer, Approval, Hub, HubEvent};
-pub use policy::{
+pub use preview::Preview;
+pub(crate) use recouvrance_rules::policy;
+pub use recouvrance_rules::policy::{
     Access, ArgoPlace, Mode, PROTECTED, Policy, Rule, Verb, any_glob, argo_home_patterns, grants_write,
     is_protected_selector,
 };
-pub use preview::Preview;
+pub use recouvrance_rules::rules_file;
 
 pub const DEFAULT_PORT: u16 = 47070;
 

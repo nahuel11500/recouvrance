@@ -148,12 +148,15 @@ mod tests {
     /// a line that must can say `allow-default-path`.
     #[test]
     fn no_code_names_the_default_folders() {
+        fn same_file(a: &Path, b: &Path) -> bool {
+            a.canonicalize().ok() == b.canonicalize().ok()
+        }
         fn walk(dir: &Path, skip: &Path, found: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     walk(&path, skip, found);
-                } else if path.extension().is_some_and(|e| e == "rs") && path != skip {
+                } else if path.extension().is_some_and(|e| e == "rs") && !same_file(&path, skip) {
                     let text = std::fs::read_to_string(&path).unwrap();
                     let mut in_block = false;
                     for (i, line) in text.lines().enumerate() {
@@ -165,9 +168,13 @@ mod tests {
                 }
             }
         }
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // The app's code and every crate's, this file aside.
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = here.join("../..");
         let mut found = Vec::new();
-        walk(&src, &src.join("paths.rs"), &mut found);
+        for dir in [root.join("src"), root.join("crates")] {
+            walk(&dir, &here.join("src").join("paths.rs"), &mut found);
+        }
         assert!(found.is_empty(), "default folders written out: {found:?}");
     }
 

@@ -35,9 +35,14 @@ use std::sync::{Arc, LazyLock};
 use gpui_kit::{Image, ImageFormat, Img, Pixels, Styled as _, img};
 use kube::Client;
 
-impl crate::status::Tone {
+/// A [`Tone`](crate::status::Tone) in the theme's colors.
+pub trait ToneColor {
     /// The theme's color for it: green, muted, amber, red.
-    pub fn color(self, cx: &gpui_kit::App) -> gpui_kit::Hsla {
+    fn color(self, cx: &gpui_kit::App) -> gpui_kit::Hsla;
+}
+
+impl ToneColor for crate::status::Tone {
+    fn color(self, cx: &gpui_kit::App) -> gpui_kit::Hsla {
         use gpui_kit::component::ActiveTheme as _;
         let t = cx.theme();
         match self {

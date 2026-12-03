@@ -5,9 +5,9 @@
 use libfuzzer_sys::fuzz_target;
 
 // The app's own source files, so the targets test exactly what ships.
-#[path = "../../src/glob.rs"]
+#[path = "../../crates/recouvrance-core/src/glob.rs"]
 mod glob;
-#[path = "../../src/quantity.rs"]
+#[path = "../../crates/recouvrance-core/src/quantity.rs"]
 mod quantity;
 #[path = "../../src/filter_syntax.rs"]
 mod filter_syntax;

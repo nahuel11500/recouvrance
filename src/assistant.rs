@@ -19,7 +19,7 @@ use crate::private_files::{PrivateDir, TempFile};
 
 /// The one agent: your Claude Code over MCP and the in-app assistant share it.
 pub const AGENT_NAME: &str = "Claude";
-pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+pub const DEFAULT_MODEL: &str = recouvrance_core::settings::DEFAULT_ASSISTANT_MODEL;
 const MAX_STEPS: usize = 16;
 /// Longest one HTTP request may take: a tool call can wait for an approval, then run.
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);

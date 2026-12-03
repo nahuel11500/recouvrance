@@ -5847,6 +5847,8 @@ dependencies = [
  "pem",
  "portable-pty",
  "proptest",
+ "recouvrance-core",
+ "recouvrance-rules",
  "regex",
  "rmcp",
  "rustls",
@@ -5862,6 +5864,35 @@ dependencies = [
  "uuid",
  "vt100",
  "x509-cert",
+]
+
+[[package]]
+name = "recouvrance-core"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "http",
+ "k8s-openapi",
+ "kube",
+ "proptest",
+ "serde",
+ "serde-saphyr 2.2.0",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "recouvrance-rules"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "jiff 1.0.2",
+ "proptest",
+ "recouvrance-core",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

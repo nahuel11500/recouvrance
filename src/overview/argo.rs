@@ -18,6 +18,7 @@ use crate::k8s;
 use crate::k8s::argo::diagnosis::{self, Compared, Diagnosis, Drift, Finding, Res};
 use crate::k8s::argo::{self, Found, ResourceRow, Summary};
 use crate::status::Tone;
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::{dragged, selectable};
 
 fn ago(t: Option<&str>) -> Option<String> {

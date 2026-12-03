@@ -1,0 +1,32 @@
+[package]
+name = "recouvrance-core"
+version = "0.0.0"
+description = "Recouvrance's logic that needs no UI: settings, kubeconfig merge, write gate, pod specs"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+http.workspace = true
+# kube's kubeconfig types only (`config`): no client, no TLS. k8s-openapi needs its version.
+k8s-openapi.workspace = true
+kube = { workspace = true, features = ["config"] }
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[features]
+# Nothing: the app's developer tools feature, named here so a command given it for every package
+# (cargo-mutants, `cargo test -p <crate> --features dev`) works on this one too.
+dev = []
+
+[lints]
+workspace = true

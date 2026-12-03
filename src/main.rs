@@ -17,7 +17,6 @@ mod favorites;
 mod filter_syntax;
 mod forwards;
 mod git_host;
-mod glob;
 mod helm;
 mod hex;
 mod history;
@@ -27,21 +26,17 @@ mod latest;
 mod map;
 mod mcp;
 mod overview;
-mod paths;
 mod plugins;
 mod plural;
-mod private_files;
 mod problems;
 mod process;
 mod prom;
-mod quantity;
 mod rbac;
 mod reachability;
 mod registry;
 mod schema;
 mod settings;
 mod smartdiff;
-mod status;
 mod table;
 mod taints;
 mod templates;
@@ -50,7 +45,8 @@ mod ui;
 mod updates;
 mod upgrade;
 mod volumes;
-mod yaml;
+
+use recouvrance_core::{glob, paths, private_files, quantity, status, yaml};
 
 // Many threads allocate large, short-lived lists (huge clusters); mimalloc
 // gives that memory back where glibc malloc keeps it fragmented.

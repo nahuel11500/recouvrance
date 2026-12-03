@@ -70,7 +70,7 @@ jobs:
         with:
           shared-key: clippy
           cache-on-failure: true
-      - run: cargo clippy --locked --profile ci --all-targets --features dev -- -D warnings
+      - run: cargo clippy --locked --profile ci --workspace --all-targets --features dev -- -D warnings
 
   clippy-lean:
     name: Clippy without developer tools
@@ -87,7 +87,7 @@ jobs:
         with:
           shared-key: clippy-lean
           cache-on-failure: true
-      - run: cargo clippy --locked --profile ci --all-targets -- -D warnings
+      - run: cargo clippy --locked --profile ci --workspace --all-targets -- -D warnings
 
   # ---- Merge queue and full run ----
 
@@ -105,7 +105,7 @@ jobs:
         with:
           shared-key: ci
           cache-on-failure: true
-      - run: cargo test --locked --profile ci --features dev
+      - run: cargo test --locked --profile ci --workspace --features dev
 
   # ---- Full run only (main, tags, manual) ----
 
@@ -121,7 +121,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci
-      - run: cargo test --locked --profile ci --features dev
+      - run: cargo test --locked --profile ci --workspace --features dev
 
   msrv:
     name: Minimum Rust version
@@ -139,7 +139,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: msrv
-      - run: cargo check --locked --profile ci
+      - run: cargo check --locked --profile ci --workspace
 
   docs:
     name: Docs
@@ -154,7 +154,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci
-      - run: cargo doc --locked --profile ci --no-deps --document-private-items
+      - run: cargo doc --locked --profile ci --workspace --no-deps --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings
 

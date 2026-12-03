@@ -184,8 +184,7 @@ pub fn save_new(dir: &Path, stem: &str, ext: &str, contents: &[u8]) -> io::Resul
     Ok(path)
 }
 
-/// A file's permission bits, for tests.
-#[cfg(test)]
+/// A file's permission bits, for tests (the app's too).
 pub fn mode(p: &Path) -> u32 {
     std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777
 }

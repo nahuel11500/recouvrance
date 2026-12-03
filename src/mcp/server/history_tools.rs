@@ -460,9 +460,9 @@ mod tests {
     };
     use crate::history;
     use crate::k8s::{ClusterEvent, EventLine, EventRows, Kind};
-    use crate::mcp::policy::properties::{policy as any_policy, value};
     use crate::mcp::{Mode, Policy, Verb, rules_file};
     use crate::timeline::{Record, What};
+    use recouvrance_rules::policy::strategies::{policy as any_policy, value};
 
     /// What the rules left out is named in the reply, not dropped without a word.
     #[test]

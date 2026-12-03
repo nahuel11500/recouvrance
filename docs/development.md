@@ -19,9 +19,9 @@ scripts/install.sh     # installs ~/.local/bin/recouvrance and a desktop entry
 
 ```sh
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
-cargo clippy --all-targets --features dev -- -D warnings
-cargo test --features dev
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --features dev -- -D warnings
+cargo test --workspace --features dev
 cargo deny check        # licenses, advisories, sources (cargo install cargo-deny)
 typos                   # spelling (cargo install typos-cli)
 ```
@@ -114,7 +114,7 @@ of the picture.
 `fuzz/` holds [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets for the code that reads
 untrusted text: the table filter (`filter`), Kubernetes quantities (`quantity`) and YAML (`yaml`,
 which also checks that what the YAML view writes reads back as the same value). They build the
-app's own `src/filter_syntax.rs`, `src/quantity.rs`, `src/glob.rs` and `src/yaml.rs` through
+app's own `src/filter_syntax.rs` and `crates/recouvrance-core/src/{quantity,glob,yaml}.rs` through
 `#[path]`, so those files may only use std, regex and serde. ClusterFuzzLite runs them
 (`.clusterfuzzlite/`, `.github/workflows/fuzz.yml`): 5 minutes after each push to `main` that
 touches the code, 30 every week. Locally, with a nightly toolchain:

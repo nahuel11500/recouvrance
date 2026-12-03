@@ -40,6 +40,7 @@ use crate::k8s::argo::windows::{NextSync, Planner};
 use crate::k8s::argo::{FleetApp, short_revision};
 use crate::k8s::argo::{operation_tone, steps};
 use crate::status::Tone;
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::selectable;
 
 /// Applications whose resources out of sync can be picked one by one, at most.

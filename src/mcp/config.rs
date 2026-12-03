@@ -5,8 +5,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+pub use recouvrance_rules::Agent;
+pub(super) use recouvrance_rules::agent::{CONFIG_VERSION, GITOPS_VERBS_VERSION, SECTIONS_VERSION};
+
 use super::DEFAULT_PORT;
-use super::policy::Policy;
 
 /// Whether two lists of agents give the same rules.yaml, which holds each agent's name
 /// and rules, not whether it is enabled.
@@ -15,16 +17,6 @@ pub(super) fn same_rules(a: &[Agent], b: &[Agent]) -> bool {
         agents.iter().map(|a| Some((a.name.clone(), serde_json::to_value(&a.policy).ok()?))).collect::<Option<Vec<_>>>()
     };
     matches!((rules(a), rules(b)), (Some(x), Some(y)) if x == y)
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct Agent {
-    pub id: String,
-    pub name: String,
-    /// SHA-256 of the bearer token; the token itself is only shown once.
-    pub token_sha256: String,
-    pub enabled: bool,
-    pub policy: Policy,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -41,16 +33,6 @@ pub struct Config {
     #[serde(default)]
     pub version: u32,
 }
-
-/// agents.json's `version` from which rules.yaml names every agent.
-pub(super) const SECTIONS_VERSION: u32 = 1;
-
-/// agents.json's `version` from which rules check GitOps actions with their own verbs
-/// (`refresh`, `sync`, `suspend`); before, they were `patch`.
-pub(super) const GITOPS_VERBS_VERSION: u32 = 2;
-
-/// agents.json's current `version`.
-pub(super) const CONFIG_VERSION: u32 = GITOPS_VERBS_VERSION;
 
 impl Default for Config {
     fn default() -> Self {

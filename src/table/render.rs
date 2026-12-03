@@ -13,6 +13,7 @@ use super::{Col, ResourceTable, normalized};
 use crate::k8s;
 use crate::k8s::{ColumnDef, Row};
 use crate::status::tone;
+use crate::ui::ToneColor as _;
 
 /// Keep the highlight on the selected object after its rows moved (an update, a filter,
 /// a sort), and the row menu's highlight on its row. The table reports the move as a

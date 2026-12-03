@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::details::{DetailPanel, OpenObject};
 use crate::k8s::{self, ContainerUsage, Kind};
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::{dragged, selectable};
 
 mod access;

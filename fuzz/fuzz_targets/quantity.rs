@@ -4,7 +4,7 @@
 use libfuzzer_sys::fuzz_target;
 
 // The app's own source file, so the target tests exactly what ships.
-#[path = "../../src/quantity.rs"]
+#[path = "../../crates/recouvrance-core/src/quantity.rs"]
 mod quantity;
 use quantity::{parse_bytes, parse_cpu};
 

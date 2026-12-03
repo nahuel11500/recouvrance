@@ -33,12 +33,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::config::{GITOPS_VERBS_VERSION, SECTIONS_VERSION};
-use super::policy::{PROTECTED, is_protected_selector};
-use super::{Mode, Policy, Rule, Verb};
+use crate::agent::{GITOPS_VERBS_VERSION, SECTIONS_VERSION};
+use crate::policy::{Mode, PROTECTED, Policy, Rule, Verb, is_protected_selector};
 
 pub fn path() -> PathBuf {
-    crate::paths::config_dir().join("rules.yaml")
+    recouvrance_core::paths::config_dir().join("rules.yaml")
 }
 
 // Unknown keys are refused: a misspelt `deny:` would otherwise drop its rules in silence.
@@ -221,7 +220,7 @@ fn format_exact(r: &Rule) -> Result<String> {
 /// and name, its namespace and its context (`*` for a part it doesn't name). A refused agent
 /// is shown it, so it can tell the user what to grant. None when a part can't be written
 /// exactly (a space, comma or slash in a name).
-pub fn rule_for(a: &super::Access) -> Option<String> {
+pub fn rule_for(a: &crate::policy::Access) -> Option<String> {
     let one = |v: Option<&String>| vec![v.map_or_else(|| "*".to_string(), String::clone)];
     let rule = Rule {
         effect: Mode::Allow,
@@ -297,13 +296,13 @@ pub fn apply(rules: &AgentRules, p: &mut Policy) -> Result<()> {
 /// when missing, with no token yet), and no rules at all for an agent the file doesn't
 /// name, so removing its section takes its access away. With `keep_unnamed` (agents.json
 /// from before 0.3.0, which created agents without a section) those keep their rules.
-pub fn apply_file(file: &RulesFile, agents: &mut Vec<super::Agent>, keep_unnamed: bool) -> Result<()> {
+pub fn apply_file(file: &RulesFile, agents: &mut Vec<crate::Agent>, keep_unnamed: bool) -> Result<()> {
     for (name, rules) in &file.agents {
         let agent = if let Some(i) = agents.iter().position(|a| a.name == *name) {
             &mut agents[i]
         } else {
             // Its token is issued in the app ("New token").
-            agents.push(super::Agent {
+            agents.push(crate::Agent {
                 id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
                 name: name.clone(),
                 token_sha256: String::new(),
@@ -331,7 +330,7 @@ pub fn apply_file(file: &RulesFile, agents: &mut Vec<super::Agent>, keep_unnamed
 /// Whether the file must be written again to hold that, once: it is then written with
 /// [`FILE_VERSION`], and later loads read it as written. A file older than [`FILE_VERSION`]
 /// is always written again, even when no rule changed, so it is not upgraded on every load.
-pub fn apply_upgrading(file: &RulesFile, agents: &mut Vec<super::Agent>, version: u32) -> Result<bool> {
+pub fn apply_upgrading(file: &RulesFile, agents: &mut Vec<crate::Agent>, version: u32) -> Result<bool> {
     let keep_unnamed = version < SECTIONS_VERSION;
     apply_file(file, agents, keep_unnamed)?;
     let mut rewrite =
@@ -360,7 +359,7 @@ pub fn read(path: &Path) -> Result<Option<String>> {
 /// (by a version that wrote no `version`, or by hand): upgrading it would add `sync` back to
 /// an Allow rule it was taken out of.
 pub fn check(text: &str) -> Result<RulesFile> {
-    let file: RulesFile = crate::yaml::from_str(text).context("rules.yaml")?;
+    let file: RulesFile = recouvrance_core::yaml::from_str(text).context("rules.yaml")?;
     if file.version > FILE_VERSION {
         bail!(
             "rules.yaml says `version: {}`: it was written by a newer Recouvrance (this one reads up to {FILE_VERSION})",
@@ -390,14 +389,14 @@ pub const HEADER: &str = "# Recouvrance agent rules. Deny wins, then ask, then a
 # Recouvrance reloads this file when you save it; edits on the Agents page rewrite it, without comments.\n";
 
 /// A name two agents share: the file keys agents by name, so it could not tell them apart.
-pub fn shared_name(agents: &[super::Agent]) -> Option<&str> {
+pub fn shared_name(agents: &[crate::Agent]) -> Option<&str> {
     let mut seen = std::collections::HashSet::new();
     agents.iter().map(|a| a.name.as_str()).find(|name| !seen.insert(*name))
 }
 
 /// The file's text for these agents (refused when a rule cannot be written exactly, or
 /// when two agents share a name).
-pub fn render(agents: &[super::Agent]) -> Result<String> {
+pub fn render(agents: &[crate::Agent]) -> Result<String> {
     if let Some(name) = shared_name(agents) {
         bail!("two agents are named `{name}`: delete one");
     }
@@ -405,7 +404,7 @@ pub fn render(agents: &[super::Agent]) -> Result<String> {
         .iter()
         .map(|a| Ok((a.name.clone(), from_policy(&a.policy).with_context(|| format!("agent `{}`", a.name))?)))
         .collect::<Result<_>>()?;
-    Ok(format!("{HEADER}\n{}", crate::yaml::to_string(&RulesFile { version: FILE_VERSION, agents })?))
+    Ok(format!("{HEADER}\n{}", recouvrance_core::yaml::to_string(&RulesFile { version: FILE_VERSION, agents })?))
 }
 
 /// Why [`export_over`] refused to write: the file changed on disk since it was loaded.
@@ -429,12 +428,12 @@ pub fn changed_on_disk(e: &anyhow::Error) -> bool {
 /// Write the file at `path` for these agents, over `seen`: the text last loaded or written.
 /// Refused with [`ChangedOnDisk`] when the file changed since (an edit of yours not loaded
 /// yet would be lost; it is loaded next). Returns the text written.
-pub fn export_over(path: &Path, agents: &[super::Agent], seen: Option<&str>) -> Result<String> {
+pub fn export_over(path: &Path, agents: &[crate::Agent], seen: Option<&str>) -> Result<String> {
     if read(path)?.as_deref() != seen {
         return Err(ChangedOnDisk.into());
     }
     let text = render(agents)?;
-    crate::private_files::write_atomic(path, text.as_bytes())?;
+    recouvrance_core::private_files::write_atomic(path, text.as_bytes())?;
     Ok(text)
 }
 
@@ -486,7 +485,7 @@ mod tests {
 
     #[test]
     fn a_request_s_rule_is_as_narrow_as_the_request() {
-        let mut a = super::super::Access {
+        let mut a = crate::policy::Access {
             context: "prod".into(),
             verb: Verb::Restart,
             resource: "deployments.apps".into(),
@@ -525,7 +524,7 @@ mod tests {
         want.sort_by_key(format_rule);
         got.sort_by_key(format_rule);
         assert_eq!(got, want);
-        let a = super::super::Access {
+        let a = crate::policy::Access {
             context: "prod".into(),
             verb: Verb::Get,
             resource: "pods".into(),
@@ -564,7 +563,7 @@ mod tests {
 
     #[test]
     fn an_agent_the_file_does_not_name_has_no_rules() {
-        let agent = |id: &str, name: &str| super::super::Agent {
+        let agent = |id: &str, name: &str| crate::Agent {
             id: id.into(),
             name: name.into(),
             token_sha256: "hash".into(),
@@ -572,9 +571,10 @@ mod tests {
             policy: Policy { rules: vec![parse_rule(Mode::Allow, "* *").unwrap()], ..Policy::default() },
         };
         let mut agents = vec![agent("a", "Claude"), agent("b", "ci-bot")];
-        let f: RulesFile =
-            crate::yaml::from_str("agents:\n  Claude:\n    allow: [\"get pods\"]\n  new:\n    allow: [\"list *\"]\n")
-                .unwrap();
+        let f: RulesFile = recouvrance_core::yaml::from_str(
+            "agents:\n  Claude:\n    allow: [\"get pods\"]\n  new:\n    allow: [\"list *\"]\n",
+        )
+        .unwrap();
         apply_file(&f, &mut agents, false).unwrap();
         assert_eq!(agents.len(), 3);
         assert_eq!(agents[0].policy.rules.len(), 1);
@@ -587,7 +587,7 @@ mod tests {
     #[test]
     fn an_agent_from_before_the_file_named_every_agent_keeps_its_rules() {
         // 0.2.0 created `ci` without writing its section.
-        let agent = |id: &str, name: &str| super::super::Agent {
+        let agent = |id: &str, name: &str| crate::Agent {
             id: id.into(),
             name: name.into(),
             token_sha256: "hash".into(),
@@ -605,7 +605,7 @@ mod tests {
 
     #[test]
     fn refuses_agents_sharing_a_name() {
-        let agent = |id: &str, name: &str| super::super::Agent {
+        let agent = |id: &str, name: &str| crate::Agent {
             id: id.into(),
             name: name.into(),
             token_sha256: String::new(),
@@ -627,23 +627,23 @@ mod tests {
             "agents:\n  Claude:\n    limits: { calls_a_minute: 30 }\n",
             "agent:\n  Claude:\n    allow: [\"get *\"]\n",
         ] {
-            assert!(crate::yaml::from_str::<RulesFile>(text).is_err(), "{text}");
+            assert!(recouvrance_core::yaml::from_str::<RulesFile>(text).is_err(), "{text}");
         }
         let text =
             "agents:\n  Claude:\n    allow: [\"get *\"]\n    deny: [\"* secrets\"]\n    limits: { max_rows: 10 }\n";
-        assert!(crate::yaml::from_str::<RulesFile>(text).is_ok());
+        assert!(recouvrance_core::yaml::from_str::<RulesFile>(text).is_ok());
     }
 
     #[test]
     fn applies_file() {
         let text = "agents:\n  Claude:\n    allow: [\"get,list *\"]\n    deny: [\"* secrets\"]\n    limits: { calls_per_minute: 30 }\n";
-        let f: RulesFile = crate::yaml::from_str(text).unwrap();
+        let f: RulesFile = recouvrance_core::yaml::from_str(text).unwrap();
         let mut p = Policy::default();
         apply(&f.agents["Claude"], &mut p).unwrap();
         assert_eq!(p.rules.len(), 2);
         assert_eq!(p.max_calls_per_minute, 30);
         // The deny rule wins over the allow rule.
-        let a = super::super::Access {
+        let a = crate::policy::Access {
             context: "eu".into(),
             verb: Verb::Get,
             resource: "secrets".into(),
@@ -662,10 +662,11 @@ mod tests {
 /// audit rounds).
 #[cfg(test)]
 mod properties {
-    use super::super::config::CONFIG_VERSION;
-    use super::super::{Access, Agent};
     use super::*;
-    use crate::mcp::policy::properties::{access, policy, rule};
+    use crate::Agent;
+    use crate::agent::CONFIG_VERSION;
+    use crate::policy::Access;
+    use crate::policy::strategies::{access, policy, rule};
     use proptest::prelude::*;
 
     fn agent(name: &str, policy: Policy) -> Agent {
@@ -942,9 +943,9 @@ mod properties {
         let line = format!("`version: {FILE_VERSION}`");
         assert!(HEADER.contains(&line), "{HEADER}");
         let yaml = format!("\nversion: {FILE_VERSION}\nagents:\n");
-        let docs = include_str!("../../docs/configuration.md");
+        let docs = include_str!("../../../docs/configuration.md");
         assert!(docs.contains(&yaml) && docs.contains(&line));
-        assert!(include_str!("../../docs/agents.md").contains(&line));
+        assert!(include_str!("../../../docs/agents.md").contains(&line));
         assert!(include_str!("rules_file.rs").contains(&format!("//! version: {FILE_VERSION}\n")));
     }
 
@@ -953,7 +954,7 @@ mod properties {
     /// version either).
     #[test]
     fn an_upgrade_never_overwrites_an_edit_on_disk() {
-        let dir = crate::mcp::test_dir();
+        let dir = crate::test_dir();
         let path = dir.join("rules.yaml");
         let old = "agents:\n  ci:\n    allow: [\"patch applications.argoproj.io\"]\n";
         std::fs::write(&path, old).unwrap();
@@ -987,7 +988,7 @@ mod properties {
     /// version, gets its upgrade written where the link leads, and stays a link.
     #[test]
     fn an_upgrade_keeps_a_symlinked_file_a_link() {
-        let dir = crate::mcp::test_dir();
+        let dir = crate::test_dir();
         let repo = dir.join("dotfiles");
         std::fs::create_dir_all(&repo).unwrap();
         let old = "agents:\n  ci:\n    allow: [\"patch applications.argoproj.io\"]\n";
@@ -1017,7 +1018,7 @@ mod properties {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        let dir = crate::mcp::test_dir();
+        let dir = crate::test_dir();
         let _guard = Writable(dir.clone());
         let path = dir.join("rules.yaml");
         let old = "agents:\n  ci:\n    allow: [\"patch applications.argoproj.io\"]\n";

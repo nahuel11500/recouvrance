@@ -813,14 +813,7 @@ pub(crate) fn parse_replicas(text: &str) -> Option<i32> {
     text.trim().parse::<i32>().ok().filter(|n| *n >= 0)
 }
 
-/// A word in a shell command shown to the user, quoted only when it has to be.
-pub(crate) fn shell_word(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@=,+".contains(c)) {
-        s.to_string()
-    } else {
-        k8s::shell_quote(s)
-    }
-}
+pub(crate) use recouvrance_core::shell::shell_word;
 
 /// `kubectl --context C [-n NS] ARGS`, the context and namespace quoted for a shell.
 pub(crate) fn kubectl(context: &str, ns: Option<&str>, args: &str) -> String {

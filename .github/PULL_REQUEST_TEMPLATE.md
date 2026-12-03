@@ -10,7 +10,7 @@
 
 ## Checklist
 
-- [ ] `cargo fmt`, `cargo clippy --all-targets --features dev -- -D warnings` and `cargo test --features dev` pass
+- [ ] `cargo fmt`, `cargo clippy --workspace --all-targets --features dev -- -D warnings` and `cargo test --workspace --features dev` pass
 - [ ] The title is a [conventional commit](https://www.conventionalcommits.org) (`feat: …`, `fix: …`)
 - [ ] Docs updated if behavior changed
 - [ ] Writes (if any) are confirmed, show the `kubectl` equivalent and use a dry run when possible

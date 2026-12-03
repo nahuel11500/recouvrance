@@ -16,7 +16,7 @@ use super::config::{
     Agent, CONFIG_VERSION, Config, GITOPS_VERBS_VERSION, SECTIONS_VERSION, config_lock_path, hash_token, load_config,
     new_token, same_rules, take_lock,
 };
-use super::policy::{Access, Mode, Policy, Rule, Verb};
+use super::policy::{self, Access, Policy, Rule};
 use super::preview::Preview;
 use super::{lock, read, rules_file, write};
 use crate::k8s::{self, Kind};
@@ -97,61 +97,21 @@ impl Approval {
         self.deadline.saturating_duration_since(now)
     }
 
-    /// Whether approving the `gitops` call with these arguments must not become a rule: an
-    /// Argo CD sync, terminate or rollback. One `sync` verb covers them all, and a rule
-    /// cannot pin a prune, the `resources` synced or a rollback's deployment. Approving a
-    /// plain sync would then let a prune delete objects nobody was shown, or a rollback go
-    /// anywhere, without asking. A refresh and a Flux reconcile deploy nothing more than
-    /// themselves, so they keep their rule.
+    /// Whether approving the `gitops` call with these arguments must not become a rule (see
+    /// `policy::approval_only_once`).
     pub fn only_once(tool: &str, args: &serde_json::Value) -> bool {
-        tool == "gitops" && matches!(args["action"].as_str(), Some("sync" | "terminate" | "rollback"))
+        policy::approval_only_once(tool, args)
     }
 
-    /// A narrow Allow rule for exactly this request, when a rule can be that narrow.
-    /// None for exec (a rule cannot pin the command), patches (the rule would allow any
-    /// patch), scale (it would allow any replica count, 0 too), Flux suspend and resume (one
-    /// verb for both: approving a resume would allow suspending), apply (the
-    /// rule could not pin the content), a request other than a list with no object name
-    /// (the rule would cover every name), a request across all namespaces (the rule would
-    /// also cover namespaces no rule allows) and dry runs (a rule cannot be limited to dry
-    /// runs, so it would allow the real write), and an Argo CD sync, rollback or terminate
-    /// (the `sync` verb would allow every prune and rollback of the object): `sync` on an
-    /// Application makes no rule whatever the tool or [`once_only`](Self::once_only) say.
+    /// A narrow Allow rule for exactly this request, when a rule can be that narrow (see
+    /// `policy::approval_rule`).
     pub fn as_rule(&self) -> Option<Rule> {
-        let a = &self.access;
-        let argo_app = |r: &String| r.eq_ignore_ascii_case("applications.argoproj.io");
-        // A refresh or a Flux reconcile has its own verb, so its rule allows that action on
-        // that object only.
-        if matches!(a.verb, Verb::Exec | Verb::Patch | Verb::Scale | Verb::Suspend)
-            || (a.verb == Verb::Sync && (argo_app(&a.resource) || a.resource_aliases.iter().any(argo_app)))
-            || self.tool == "apply_manifest"
-            || self.dry_run
-            || self.once_only
-            || (a.verb != Verb::List && a.name.is_none())
-            || (a.namespace.is_none() && !a.cluster_scoped)
-        {
-            return None;
-        }
-        Some(Rule {
-            effect: Mode::Allow,
-            verbs: vec![a.verb.to_string()],
-            resources: vec![a.resource.clone()],
-            namespaces: vec![a.namespace.clone().unwrap_or_else(|| "*".into())],
-            contexts: vec![a.context.clone()],
-            names: vec![a.name.clone().unwrap_or_else(|| "*".into())],
-            note: format!("Always allowed from approval ({})", jiff::Timestamp::now().strftime("%Y-%m-%d")),
-            expires: None,
-            approved: true,
-        })
+        policy::approval_rule(&self.access, &self.tool, self.dry_run, self.once_only)
     }
 
     /// Same as `as_rule`, valid for the next hour only.
     pub fn as_rule_for_an_hour(&self) -> Option<Rule> {
-        Some(Rule {
-            note: "Allowed for 1 hour from approval".into(),
-            expires: Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)),
-            ..self.as_rule()?
-        })
+        policy::approval_rule_for_an_hour(&self.access, &self.tool, self.dry_run, self.once_only)
     }
 }
 
@@ -984,6 +944,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+    use crate::mcp::{Mode, Verb};
 
     #[test]
     fn switching_an_agent_off_leaves_the_rules_file_alone() {

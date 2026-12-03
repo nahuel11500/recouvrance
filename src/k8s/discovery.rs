@@ -504,9 +504,7 @@ pub(super) fn listable(caps: &ApiCapabilities) -> bool {
     caps.supports_operation(verbs::LIST) && caps.supports_operation(verbs::WATCH)
 }
 
-pub(crate) fn is_builtin_group(group: &str) -> bool {
-    !group.contains('.') || group.ends_with(".k8s.io")
-}
+pub(crate) use recouvrance_core::settings::is_builtin_group;
 
 /// What the sidebar leaves out (`HIDDEN_SECTION`): events.k8s.io's copy of the core Events,
 /// metrics (not stored objects), API priority and fairness, and the old `Endpoints`,

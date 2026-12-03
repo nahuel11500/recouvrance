@@ -4,7 +4,7 @@
 /// What a status says, best first: the order lists sort by (the dashboard's counts). Its
 /// color is `Tone::color`, in the UI.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
-pub(crate) enum Tone {
+pub enum Tone {
     Good,
     /// Finished, idle or suspended: nothing to do, nothing wrong.
     Done,
@@ -96,7 +96,7 @@ const GOOD_WORDS: [&str; 3] = ["ok", "up", "true"];
 const NEGATIONS: [&str; 3] = ["not", "un", "in"];
 
 /// The tone of a status; None for words we do not know (no color then).
-pub(crate) fn tone(status: &str) -> Option<Tone> {
+pub fn tone(status: &str) -> Option<Tone> {
     let lower = status.trim().to_lowercase();
     let s: String = lower.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).collect();
     if s.is_empty() {
@@ -127,7 +127,7 @@ pub(crate) fn tone(status: &str) -> Option<Tone> {
 /// `taints`): bad when not Ready, busy when cordoned or tainted, good when only Ready. Not
 /// `tone`: a taint's label holds words ("`CiliumAgentNotReady`") that would read as the
 /// node's own state.
-pub(crate) fn node_tone(status: &str) -> Option<Tone> {
+pub fn node_tone(status: &str) -> Option<Tone> {
     let words = || status.split(',').map(str::trim).filter(|w| !w.is_empty());
     words().next()?;
     Some(if words().any(|w| matches!(w, "NotReady" | "Unknown")) {
@@ -266,7 +266,7 @@ pub fn true_is_good(ty: &str) -> bool {
 /// The tone of a condition: by its type's polarity when known; for another type that is
 /// True, by what its name says ("Degraded", "`ResizeError`" bad, "Reconciling" busy,
 /// "Healthy" good), and none when the name says nothing.
-pub(crate) fn condition_tone(ty: &str, status: &str) -> Option<Tone> {
+pub fn condition_tone(ty: &str, status: &str) -> Option<Tone> {
     match status {
         "True" if true_is_bad(ty) => Some(Tone::Bad),
         "False" if true_is_bad(ty) => Some(Tone::Good),
@@ -282,7 +282,7 @@ pub(crate) fn condition_tone(ty: &str, status: &str) -> Option<Tone> {
 /// The tone a page shows a condition in: `condition_tone`, but a problem the object reports
 /// about itself (True where True is bad: `ScalingLimited`, `Degraded`) in the warning color,
 /// busy. Red is kept for what should be true and is not (Ready False).
-pub(crate) fn condition_shown_tone(ty: &str, status: &str) -> Option<Tone> {
+pub fn condition_shown_tone(ty: &str, status: &str) -> Option<Tone> {
     match condition_tone(ty, status) {
         Some(Tone::Bad) if status == "True" => Some(Tone::Busy),
         tone => tone,
@@ -292,7 +292,7 @@ pub(crate) fn condition_shown_tone(ty: &str, status: &str) -> Option<Tone> {
 /// The state of any object from its own status: the worst of its conditions as a page shows
 /// them (`condition_shown_tone`), its `status.phase` and an Argo CD-style
 /// `status.health.status`. None when none of them says anything.
-pub(crate) fn object_tone(obj: &serde_json::Value) -> Option<Tone> {
+pub fn object_tone(obj: &serde_json::Value) -> Option<Tone> {
     let conditions = obj.pointer("/status/conditions").and_then(serde_json::Value::as_array).into_iter().flatten();
     let conditions = conditions.filter_map(|c| {
         let ty = c.get("type")?.as_str()?;

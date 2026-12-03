@@ -147,41 +147,14 @@ pub fn exec_shell(client: Client, ns: String, pod: String, container: Option<Str
 
 /// The interactive shell of session `id`: bash if present, else sh, with
 /// `RECOUVRANCE_SESSION` set to `id`. The shell and everything started from it inherit it,
-/// so [`HANGUP_SCRIPT`] finds them.
+/// so [`HANGUP_SCRIPT`](recouvrance_core::gate::HANGUP_SCRIPT) finds them.
 fn shell_command(id: &str) -> Vec<String> {
     let script = "RECOUVRANCE_SESSION=$1; export RECOUVRANCE_SESSION; \
                   command -v bash >/dev/null 2>&1 && exec bash || exec sh";
     vec!["sh".into(), "-c".into(), script.into(), "sh".into(), id.into()]
 }
 
-/// Hangs up the processes of the session given as `$1`, as a terminal closing does: SIGHUP,
-/// then SIGCONT for stopped jobs, to every process whose environment carries its mark.
-/// Closing the exec's connection doesn't: with a tty the runtime only detaches, and the shell
-/// (with whatever runs in it) stays in the container. Processes the shell's user can't
-/// signal and ones that ignore SIGHUP (`nohup`) stay, as they would.
-const HANGUP_SCRIPT: &str = r#"for p in /proc/[0-9]*; do
-case "$(cat "$p/environ")" in
-*"RECOUVRANCE_SESSION=$1"*) kill -HUP "${p#/proc/}"; kill -CONT "${p#/proc/}";;
-esac
-done 2>/dev/null"#;
-
-/// The command that hangs up session `id`.
-fn hangup_command(id: &str) -> Vec<String> {
-    vec!["sh".into(), "-c".into(), HANGUP_SCRIPT.into(), "sh".into(), id.into()]
-}
-
-/// Whether `command` is [`hangup_command`] of a session (a 32-digit hex id). The write gate
-/// lets it through: it ends a shell opened while write mode was on, and must still go
-/// after write mode is turned off.
-pub(super) fn is_hangup_command(command: &[String]) -> bool {
-    let [sh, c, script, zero, id] = command else { return false };
-    sh == "sh"
-        && c == "-c"
-        && script == HANGUP_SCRIPT
-        && zero == "sh"
-        && id.len() == 32
-        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
+use recouvrance_core::gate::hangup_command;
 
 /// Hangs up a container shell when its session is dropped while the shell still runs;
 /// `api` is `None` once the shell ended by itself.
@@ -516,9 +489,7 @@ pub(super) async fn exec_to(
     Ok(copied)
 }
 
-pub(crate) fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+pub(crate) use recouvrance_core::shell::shell_quote;
 
 /// Copy a file or directory out of a container into ~/Downloads (a directory
 /// comes as a .tar), like `kubectl cp pod:path .`. Returns where it was saved.

@@ -28,6 +28,7 @@ use crate::k8s::argo::diagnosis::{Res, span_text};
 use crate::k8s::argo::windows::{NextSync, Planner, SyncWindow};
 use crate::k8s::argo::{short_revision, steps};
 use crate::status::Tone;
+use crate::ui::ToneColor as _;
 use crate::ui::selectable::selectable;
 
 /// The views of the environment page, one shown at a time under the action bar.

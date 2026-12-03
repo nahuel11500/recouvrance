@@ -29,67 +29,7 @@ const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
 
 // MARK: Server
 
-/// An Argo CD API server, as set in Settings: `https://argocd.example.com`, a path when Argo
-/// CD is served under one (`--rootpath`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Server {
-    /// `https://host[:port][/path]`, without a trailing slash.
-    pub base: String,
-    host: String,
-    port: u16,
-}
-
-impl Server {
-    /// The address typed, `https://` added when it has no scheme. Plain http only to this
-    /// machine (a port-forward): a token is never sent in clear over the network.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err("No Argo CD server set".into());
-        }
-        let full = if text.contains("://") { text.to_string() } else { format!("https://{text}") };
-        let uri = http::Uri::try_from(full.as_str()).map_err(|_| format!("Not an address: {text}"))?;
-        let https = match uri.scheme_str() {
-            Some("https") => true,
-            Some("http") => false,
-            _ => return Err(format!("Not an http(s) address: {text}")),
-        };
-        let authority = uri.authority().ok_or_else(|| format!("No host in {text}"))?;
-        if authority.as_str().contains('@') || uri.query().is_some() {
-            return Err(format!("Give the server's address alone, without a user or a query: {text}"));
-        }
-        let (host, port) = host_port(authority.as_str(), https).ok_or_else(|| format!("No host in {text}"))?;
-        if !https && !loopback(&host) {
-            return Err("Use https: a token is only sent over plain http to this machine (a port-forward)".into());
-        }
-        let default = if https { 443 } else { 80 };
-        let scheme = if https { "https" } else { "http" };
-        let port_text = if port == default { String::new() } else { format!(":{port}") };
-        let path = uri.path().trim_end_matches('/');
-        Ok(Self { base: format!("{scheme}://{host}{port_text}{path}"), host, port })
-    }
-
-    /// `argocd.example.com`, with its port when it isn't the default: as `argocd login` takes it.
-    pub fn name(&self) -> String {
-        let rest = self.base.split_once("://").map_or(self.base.as_str(), |(_, r)| r);
-        rest.split('/').next().unwrap_or(rest).to_string()
-    }
-}
-
-/// The host (lowercase) and port of `host[:port]`, the port of the scheme when none is said.
-pub(super) fn host_port(authority: &str, https: bool) -> Option<(String, u16)> {
-    let authority: http::uri::Authority = authority.parse().ok()?;
-    let host = authority.host().to_ascii_lowercase();
-    if host.is_empty() {
-        return None;
-    }
-    Some((host, authority.port_u16().unwrap_or(if https { 443 } else { 80 })))
-}
-
-pub(super) fn loopback(host: &str) -> bool {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    host == "localhost" || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
+pub use recouvrance_core::argo::{Server, loopback};
 
 // MARK: Login
 
@@ -392,31 +332,11 @@ pub(super) fn diffs(body: &Value, server: String, login: Login) -> GitDiff {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, Login, Server, diffs, expired, scrub};
+    use super::{Change, Login, diffs, expired, scrub};
     use crate::history::DiffLine;
     use base64::Engine as _;
     use proptest::prelude::*;
     use serde_json::{Value, json};
-
-    #[test]
-    fn a_server_reads_as_its_https_base() {
-        let s = Server::parse("argocd.example.com").unwrap();
-        assert_eq!(s.base, "https://argocd.example.com");
-        assert_eq!(s.name(), "argocd.example.com");
-        let s = Server::parse(" https://ArgoCD.example.com:443/argo-cd/ ").unwrap();
-        assert_eq!(s.base, "https://argocd.example.com/argo-cd");
-        assert_eq!(s.name(), "argocd.example.com");
-        assert_eq!(Server::parse("https://argocd.example.com:8443").unwrap().name(), "argocd.example.com:8443");
-        // A token never goes over plain http, but to this machine (a port-forward).
-        assert!(Server::parse("http://argocd.example.com").is_err());
-        assert_eq!(Server::parse("http://localhost:8080").unwrap().base, "http://localhost:8080");
-        assert!(Server::parse("http://127.0.0.1:8080").is_ok());
-        assert!(Server::parse("https://user@argocd.example.com").is_err());
-        assert!(Server::parse("https://argocd.example.com/?x=1").is_err());
-        assert!(Server::parse("ftp://argocd.example.com").is_err());
-        assert!(Server::parse("").is_err());
-        assert_eq!(Server::parse("argocd.example.com/argo").unwrap().base, "https://argocd.example.com/argo");
-    }
 
     fn jwt(payload: &Value) -> String {
         let b = |v: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
