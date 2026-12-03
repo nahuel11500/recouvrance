@@ -1,0 +1,85 @@
+# Mutation testing on a pull request's diff (cargo-mutants, https://mutants.rs): each change
+# the PR makes to code that .cargo/mutants.toml examines is mutated, and the mutants no test
+# catches are listed in the job summary. Advisory: "CI result" doesn't wait for it, and missed
+# mutants only warn. The whole tree runs weekly (mutants-weekly.yml).
+name: Mutants (PR)
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/mutants.toml"
+      - ".github/workflows/mutants-pr.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+# The same environment as ci.yml: the Rust cache's key hashes it, and must match the tests'.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  # Libraries gpui needs to build and run on Linux (as in ci.yml).
+  LINUX_DEPS: >-
+    pkg-config clang cmake libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev
+    libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev
+  APT_GET: sudo apt-get -qq -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+
+jobs:
+  in-diff:
+    name: Mutants in the diff
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 300
+    steps:
+      # The merge commit and its first parent, the base branch: their diff is the PR's change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: The PR's diff
+        run: git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+      - name: System libraries
+        run: $APT_GET update && $APT_GET install -y --no-install-recommends $LINUX_DEPS
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      # The tests' cache, saved by main's CI: dependencies come built. Never saved from here.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          save-if: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-mutants@27.1.0
+      # Exit codes: 0 all caught, 2 some missed, 3 some timed out; anything else is a failure
+      # (the tests failing without a mutant, for one). Incremental builds back on (the cache
+      # step turns them off): each mutant rebuilds the same crate.
+      - name: cargo mutants --in-diff
+        env:
+          CARGO_INCREMENTAL: 1
+        run: |
+          status=0
+          cargo mutants --in-place --no-shuffle -vV --in-diff "$RUNNER_TEMP/pr.diff" || status=$?
+          case $status in
+            0) ;;
+            2|3) echo "::warning::Some mutants survived: see the job summary" ;;
+            *) exit $status ;;
+          esac
+      - name: Summary
+        if: always()
+        run: scripts/mutants-summary.sh mutants.out >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-pr.out
+          path: mutants.out
+          if-no-files-found: ignore

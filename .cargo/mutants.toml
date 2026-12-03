@@ -28,3 +28,6 @@ profile = "ci"
 # The tests CI runs: the view tests over time need the `dev` feature.
 features = ["dev"]
 additional_cargo_args = ["--locked"]
+
+# Each mutant runs only the tests of its own package, once the workspace has several.
+test_workspace = false
