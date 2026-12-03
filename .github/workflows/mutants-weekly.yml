@@ -27,9 +27,12 @@ concurrency:
 
 permissions: {}
 
+# The same environment as ci.yml: the Rust cache's key hashes it, and must match the tests'.
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
   # Libraries gpui needs to build and run on Linux (as in ci.yml).
   LINUX_DEPS: >-
     pkg-config clang cmake libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev
