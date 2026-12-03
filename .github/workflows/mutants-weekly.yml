@@ -1,0 +1,138 @@
+# Mutation testing over the whole examined tree (cargo-mutants, https://mutants.rs, with
+# .cargo/mutants.toml), every week and on demand: the mutants are split into shards
+# (`--shard k/n`) run in parallel, each shard uploads its mutants.out, and the last job lists
+# the missed mutants of all of them in its summary and as one artifact.
+#
+# Size: about 15,000 mutants, each one an incremental rebuild of the app and a run of its
+# tests on a 4-core runner. 96 shards of about 160 mutants each take 3 to 4 hours; at most 16
+# run at once, so the run takes about a day and leaves runners free for pull requests. A
+# shard that would pass 6 hours stops at 5 h 20 min and still uploads what it tested. A manual
+# run can set another shard count.
+name: Mutants (weekly)
+
+on:
+  schedule:
+    # Saturday 01:17 UTC, done by Sunday.
+    - cron: "17 1 * * 6"
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: Number of shards
+        default: "96"
+        required: true
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10
+  # Libraries gpui needs to build and run on Linux (as in ci.yml).
+  LINUX_DEPS: >-
+    pkg-config clang cmake libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev
+    libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev
+  APT_GET: sudo apt-get -qq -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+
+jobs:
+  plan:
+    name: Shards
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      indexes: ${{ steps.plan.outputs.indexes }}
+    steps:
+      - id: plan
+        env:
+          SHARDS: ${{ inputs.shards || '96' }}
+        run: |
+          [[ $SHARDS =~ ^[1-9][0-9]*$ ]] && [ "$SHARDS" -le 256 ] || { echo "::error::shards must be 1 to 256"; exit 1; }
+          echo "shards=$SHARDS" >> "$GITHUB_OUTPUT"
+          echo "indexes=$(jq -nc "[range($SHARDS)]")" >> "$GITHUB_OUTPUT"
+
+  shard:
+    name: Shard ${{ matrix.k }}
+    needs: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        k: ${{ fromJSON(needs.plan.outputs.indexes) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System libraries
+        run: $APT_GET update && $APT_GET install -y --no-install-recommends $LINUX_DEPS
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      # The tests' cache, saved by main's CI: dependencies come built. Never saved from here.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          save-if: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-mutants@27.1.0
+      # Exit codes: 0 all caught, 2 some missed, 3 some timed out; anything else (the tests
+      # failing without a mutant, for one) fails the shard. Incremental builds back on (the
+      # cache step turns them off): each mutant rebuilds the same crate.
+      - name: cargo mutants --shard ${{ matrix.k }}/${{ needs.plan.outputs.shards }}
+        timeout-minutes: 320
+        env:
+          CARGO_INCREMENTAL: 1
+          SHARD: ${{ matrix.k }}/${{ needs.plan.outputs.shards }}
+        run: |
+          status=0
+          cargo mutants --in-place --shard "$SHARD" || status=$?
+          case $status in
+            0|2|3) ;;
+            *) exit $status ;;
+          esac
+      - name: Summary
+        if: always()
+        run: scripts/mutants-summary.sh mutants.out >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-shard-${{ matrix.k }}
+          path: mutants.out
+          if-no-files-found: ignore
+          retention-days: 30
+
+  summary:
+    name: Missed mutants
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-shard-*
+          path: shards
+      - name: Summary
+        run: |
+          shopt -s nullglob
+          scripts/mutants-summary.sh shards/* >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p all
+          for kind in caught missed timeout unviable; do
+            cat /dev/null shards/*/"$kind".txt | sort -V > "all/$kind.txt"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-all
+          path: all
+          retention-days: 90

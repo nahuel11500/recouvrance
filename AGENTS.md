@@ -163,7 +163,9 @@ copy; if one doesn't fit, extend it.
 
   The mutants no test caught are in `mutants.out/missed.txt`: add a test that fails on each
   one, or leave it when the change can't matter. `cargo mutants --list -f <file>` counts them
-  without building.
+  without building. CI runs it on each PR's diff (*Mutants (PR)*, advisory: the missed ones
+  are in its job summary) and over the whole tree every Saturday (*Mutants (weekly)*, in
+  shards; the *Missed mutants* job lists them all).
 
 ## Bugs that keep coming back
 
