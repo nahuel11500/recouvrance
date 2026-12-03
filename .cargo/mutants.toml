@@ -1,0 +1,30 @@
+# cargo-mutants (https://mutants.rs): which code a mutation run looks at.
+#
+# Left out: the views, whose drawing no test checks (their mutants survive by the thousand
+# and only cost time), the dev-only tools and the snapshot harness's demo hooks. The views
+# are listed file by file so the logic files among them that have tests and no gpui view
+# code stay examined: app/{conn,kept_lists,live_list,problem_badge,search_index,view_cache},
+# details/{related,logs/model}, ui/{page_filter,argo/envs}. A new view file is examined until
+# it is added here; gpui-free logic is better moved into a crate under crates/, which is
+# always examined.
+exclude_globs = [
+    # Views.
+    "src/app/{banners,chrome,commands,connect_view,contexts,kind_filters,menus,mod,navigation,overviews,pages,pinned,reach,render,session,shortcuts,sidebar,table_page,theme,watch}.rs",
+    "src/details/{access_actions,action_bar,actions,argo,browser,browser/copy,compare,files,forward_options,guard,history,logs,logs_page,map,mod,reachability,tabs,yaml_edit}.rs",
+    "src/ui/{a11y,access_view,api_requests,apply_view,argo,argo_connect,assistant_view,cluster,container_select,ctx_picker,dashboard,data_edit,field_docs,helm,helm_install,kubeconfig_sources,mod,ns_picker,page_header,palette,problems_view,schema_form,selectable,settings_view,terminal,timeline_view,upgrade_view,whats_new}.rs",
+    "src/ui/argo/{dashboard,grouped,journal,overview,sync}.rs",
+    "src/ui/argo/dashboard/**",
+    # Views outside those folders with no test at all.
+    "src/agents/{code,detail,mod}.rs",
+    "src/overview/access.rs",
+    # Dev-only: the `dev` feature's tools and the snapshot harness's hooks.
+    "src/dev/**",
+    "demo.rs",
+]
+
+# The ci profile: the dev profile without debug info, builds faster.
+profile = "ci"
+
+# The tests CI runs: the view tests over time need the `dev` feature.
+features = ["dev"]
+additional_cargo_args = ["--locked"]
