@@ -510,4 +510,23 @@ mod tests {
             prop_assert_eq!(all, (0..steps.len()).collect::<Vec<_>>());
         }
     }
+
+    /// A sync is where its earliest phase not finished is, whatever the steps' order; up to
+    /// ten steps not started are listed, more are folded.
+    #[test]
+    fn the_current_phase_is_the_earliest_not_finished() {
+        let s = Summary::of(&[
+            step("Job", "notify", "Running", "PostSync"),
+            step("Job", "migrate", "Running", "PreSync"),
+            step("Deployment", "web", "Running", "Sync"),
+        ]);
+        assert_eq!(s.current.as_deref(), Some("PreSync"));
+        let waiting = |n: usize| (0..n).map(|i| step("ConfigMap", &format!("c{i}"), "", "Sync")).collect::<Vec<_>>();
+        let ten = Summary::of(&waiting(10));
+        assert!(ten.folds.is_empty());
+        assert_eq!(ten.cause.iter().map(|g| g.steps.len()).sum::<usize>(), 10);
+        let eleven = Summary::of(&waiting(11));
+        assert_eq!(eleven.folds.len(), 1);
+        assert!(eleven.cause.is_empty());
+    }
 }

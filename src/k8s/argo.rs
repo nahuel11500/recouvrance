@@ -1870,6 +1870,75 @@ mod tests {
         assert_eq!(health_tone("Suspended"), Tone::Done);
         assert_eq!(operation_tone("Failed"), Tone::Bad);
     }
+
+    /// Only a core Pod's label is its workload's: any other object's instance label names
+    /// the Application that deployed it.
+    #[test]
+    fn an_instance_label_tracks_every_object_but_a_pod() {
+        let labeled = json!({"metadata": {"labels": {INSTANCE_LABEL: "web"}}});
+        assert_eq!(tracked_by("", "ConfigMap", &labeled), Some(TrackedBy::Label("web".into())));
+        assert_eq!(tracked_by("example.io", "Pod", &labeled), Some(TrackedBy::Label("web".into())));
+        assert_eq!(tracked_by("", "Pod", &labeled), None);
+        let empty = json!({"metadata": {"labels": {INSTANCE_LABEL: ""}}});
+        assert_eq!(tracked_by("", "ConfigMap", &empty), None);
+    }
+
+    #[test]
+    fn each_state_has_its_tone() {
+        assert_eq!(health_tone("Progressing"), Tone::Busy);
+        assert_eq!(health_tone("Suspended"), Tone::Done);
+        assert_eq!(operation_tone("Succeeded"), Tone::Good);
+        assert_eq!(operation_tone("Running"), Tone::Busy);
+    }
+
+    /// An environment needs a look when any of its Applications does, for each reason.
+    #[test]
+    fn an_environment_adds_up_its_applications() {
+        let none = Look::default();
+        let each = [
+            Look { failed: true, ..none },
+            Look { error: true, ..none },
+            Look { degraded: true, ..none },
+            Look { missing: true, ..none },
+            Look { auto_out_of_sync: true, ..none },
+            Look { running_since: Some(5), ..none },
+        ];
+        for one in each {
+            assert_eq!(one.add(none), one, "{one:?}");
+            assert_eq!(none.add(one), one, "{one:?}");
+        }
+        let older = Look { running_since: Some(3), ..none };
+        assert_eq!(older.add(Look { running_since: Some(5), ..none }).running_since, Some(3));
+    }
+
+    #[test]
+    fn no_list_read_is_said_only_when_one_failed() {
+        let fleet = |servers: &[&str], unread: &[&str]| Fleet {
+            servers: servers.iter().map(|s| (*s).to_string()).collect(),
+            unread: unread.iter().map(|s| (*s).to_string()).collect(),
+            ..Default::default()
+        };
+        assert!(fleet(&["a"], &["a"]).none_read());
+        assert!(!fleet(&["a", "b"], &["a"]).none_read());
+        assert!(!fleet(&["a"], &[]).none_read());
+        assert!(!fleet(&[], &[]).none_read());
+    }
+
+    #[test]
+    fn a_server_names_the_contexts_named_as_argo_cd_names_it() {
+        let target = |name: &str, cluster: &str| ContextTarget {
+            name: name.into(),
+            cluster: cluster.into(),
+            server: Some("https://10.0.0.1".into()),
+            exec: None,
+        };
+        let targets = [target("prod", "c1"), target("ctx2", "prod"), target("other", "x")];
+        let names: std::collections::BTreeMap<String, String> =
+            [(server_key("https://prod.example"), "prod".to_string())].into();
+        assert_eq!(named_contexts("https://prod.example", &names, &targets), ["prod", "ctx2"]);
+        assert!(named_contexts("https://else.example", &names, &targets).is_empty());
+        assert!(named_contexts("", &names, &targets).is_empty());
+    }
 }
 
 /// Rules that hold for every server URL, tracking id and list of resources.

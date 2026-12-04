@@ -191,8 +191,14 @@ fn keep(key: CacheKey, diff: Arc<AppDiff>) {
     // An older version of the same Application is no use any more.
     all.retain(|(k, at, _)| (&k.0, &k.1, &k.2) != (&key.0, &key.1, &key.2) && at.elapsed() < KEPT_FOR);
     all.push_back((key, Instant::now(), diff));
+    trim(&mut all);
+}
+
+/// The oldest diffs of `all` dropped until at most `KEPT` are left, `KEPT_BYTES` in all; the
+/// last one is kept whatever its size.
+fn trim(all: &mut Kept) {
     let total = |all: &Kept| all.iter().map(|(_, _, d)| d.bytes).sum::<usize>();
-    while all.len() > KEPT || (all.len() > 1 && total(&all) > KEPT_BYTES) {
+    while all.len() > KEPT || (all.len() > 1 && total(all) > KEPT_BYTES) {
         all.pop_front();
     }
 }

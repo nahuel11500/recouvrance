@@ -456,4 +456,53 @@ mod tests {
         assert_eq!((plan.openings.len(), plan.answers.len()), (1, 2));
         assert_eq!(plan.next_sync(&[], false), NextSync::NoWindow);
     }
+
+    #[test]
+    fn durations_below_the_second_read_too() {
+        assert_eq!(duration_secs("1500ms"), Some(2));
+        assert_eq!(duration_secs("2000000us"), Some(2));
+        assert_eq!(duration_secs("2000000µs"), Some(2));
+        assert_eq!(duration_secs("3000000000ns"), Some(3));
+        assert_eq!(duration_secs("1m500ms"), Some(61));
+    }
+
+    #[test]
+    fn a_window_naming_a_cluster_applies_to_that_cluster_only() {
+        let w = SyncWindow::of(&json!({"kind": "deny", "schedule": "0 0 * * *", "duration": "1h",
+            "clusters": ["https://prod.example"]}));
+        assert!(w.applies("web", "x", "https://prod.example", ""));
+        assert!(!w.applies("web", "x", "https://other.example", "other"));
+        assert!(!w.applies("web", "x", "", ""));
+    }
+
+    /// Openings that overlap or touch are one span: an hourly window open 90 or 60 minutes
+    /// never closes.
+    #[test]
+    fn overlapping_or_touching_openings_are_one_span() {
+        let now = at("2026-11-24T10:10:00Z").as_second();
+        for duration in ["90m", "60m"] {
+            let hourly = window("deny", "0 * * * *", duration);
+            let o = openings(&hourly, now, now + 86_400).unwrap();
+            assert_eq!(o.spans.len(), 1, "{duration}: {:?}", o.spans);
+            assert!(o.spans[0].0 <= now && o.spans[0].1 > now + 86_400, "{duration}: {:?}", o.spans);
+        }
+    }
+
+    #[test]
+    fn a_window_too_busy_to_work_out_says_so() {
+        let blink = window("deny", "* * * * *", "1s");
+        let now = at("2026-11-24T10:00:00Z").as_second();
+        let out = openings(&blink, now, now + 60 * 86_400);
+        assert!(out.as_ref().is_err_and(|e| e.contains("too often")), "{:?}", out.map(|o| o.spans.len()));
+    }
+
+    /// The next sync is looked for over the days ahead, not only today.
+    #[test]
+    fn a_window_days_away_is_found() {
+        let december = window("allow", "0 0 1 12 *", "1h");
+        assert_eq!(
+            next_sync(&[&december], false, at("2026-11-28T10:00:00Z")),
+            NextSync::At(at("2026-12-01T00:00:00Z"))
+        );
+    }
 }
