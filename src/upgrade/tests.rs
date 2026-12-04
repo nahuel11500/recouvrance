@@ -546,3 +546,50 @@ fn the_text_leaves_out_what_an_agent_may_not_see() {
     assert!(text.contains("1 finding about objects you may not see is left out."), "{text}");
     assert!(text.contains("Not checked: CRDs: forbidden"), "{text}");
 }
+
+#[test]
+fn the_text_lists_fifty_objects_a_finding_then_counts() {
+    let finding = |title: &str, objects: usize| Finding {
+        severity: Severity::Warning,
+        area: Area::Drains,
+        title: title.into(),
+        action: "Fix".into(),
+        details: Vec::new(),
+        objects: (0..objects).map(|i| Object::new("pods", Some("ok"), &format!("p{i}"), "")).collect(),
+    };
+    let report = Report {
+        current: 31,
+        target: 32,
+        findings: vec![finding("Nothing named", 0), finding("Fifty", 50), finding("Fifty-one", 51)],
+        skipped: Vec::new(),
+    };
+    let text = to_text("prod", &report, |_| true);
+    // A finding about no object at all is still said.
+    assert!(text.contains("WARNING · Drains · Nothing named\n  To do: Fix\n\nWARNING"), "{text}");
+    assert_eq!(text.matches("  … and").count(), 1, "{text}");
+    assert!(text.contains("  - pods ok/p49\n  … and 1 more\n"), "{text}");
+    assert!(!text.contains("you may not see"), "{text}");
+    assert!(!text.contains("Nothing to do found"), "{text}");
+}
+
+#[test]
+fn kube_proxies_newer_than_the_target_or_far_from_their_kubelet() {
+    let proxy = |node: &str, minor: u32| {
+        json!({"metadata": {"name": format!("kube-proxy-{node}"), "namespace": "kube-system"},
+            "spec": {"nodeName": node, "containers": [{"image": format!("registry.k8s.io/kube-proxy:v1.{minor}.0")}]}})
+    };
+    let kubelet = |node: &str, minor: u32| json!({"metadata": {"name": node}, "status": {"nodeInfo": {"kubeletVersion": format!("v1.{minor}.0")}}});
+    let pods: Vec<PodLite> = lean(json!([proxy("a", 33), proxy("b", 30), proxy("c", 31), proxy("d", 31)]));
+    let nodes: Vec<NodeLite> = lean(json!([kubelet("a", 31), kubelet("b", 30), kubelet("c", 28), kubelet("d", 27)]));
+    let found = kube_proxy_skew(31, &pods, Some(nodes.as_slice()));
+    let titles: Vec<&str> = found.iter().map(|f| f.title.as_str()).collect();
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert!(
+        titles[0].contains("1.33") && found[0].objects.iter().map(|o| o.name.as_str()).eq(["kube-proxy-a"]),
+        "{titles:?}"
+    );
+    let apart = found.iter().find(|f| f.title.starts_with("kube-proxy more than three")).expect("a skew finding");
+    // Three minor versions apart is allowed: only node d's.
+    let notes: Vec<&str> = apart.objects.iter().map(|o| o.note.as_str()).collect();
+    assert_eq!(notes, ["kube-proxy 1.31, kubelet 1.27 on d"]);
+}

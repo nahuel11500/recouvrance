@@ -245,17 +245,19 @@ fn local_storage(ctx: &Ctx, cx: &App) -> Vec<Div> {
             let note = |text: String, color: Hsla| div().text_xs().text_color(color).child(selectable(text));
             match (class.free, class.used) {
                 (Some(free), Some(used)) => {
-                    let total = free + used;
-                    let share = if total > 0.0 { used / total } else { 0.0 };
-                    let color = match share {
-                        s if s >= 0.95 => theme.danger,
-                        s if s >= 0.8 => theme.warning,
-                        _ => theme.blue,
+                    let (total, share, fullness) = storage_use(free, used);
+                    let color = match fullness {
+                        Fullness::Full => theme.danger,
+                        Fullness::Filling => theme.warning,
+                        Fullness::Fine => theme.blue,
                     };
                     entry
                         .child(line(format!("{} of {} ({:.0}%)", b(used), b(total), share * 100.0)))
                         .child(usage_bar(Some(used), None, Some(total), color, cx))
-                        .child(note(format!("{} free", b(free)), if share >= 0.8 { color } else { muted }))
+                        .child(note(
+                            format!("{} free", b(free)),
+                            if fullness == Fullness::Fine { muted } else { color },
+                        ))
                 }
                 (Some(free), None) => entry.child(line(format!("{} free", b(free)))).child(note(
                     format!("used unknown: LogicalVolumes {}", unread.map_or("not read", String::as_str)),
@@ -269,6 +271,27 @@ fn local_storage(ctx: &Ctx, cx: &App) -> Vec<Div> {
             }
         })
         .collect()
+}
+
+/// How full a volume group reads: danger from 95%, a warning from 80%.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fullness {
+    Full,
+    Filling,
+    Fine,
+}
+
+/// What a device class's volumes take of its volume group: its size, the share used, and how
+/// full that reads.
+fn storage_use(free: f64, used: f64) -> (f64, f64, Fullness) {
+    let total = free + used;
+    let share = if total > 0.0 { used / total } else { 0.0 };
+    let fullness = match share {
+        s if s >= 0.95 => Fullness::Full,
+        s if s >= 0.8 => Fullness::Filling,
+        _ => Fullness::Fine,
+    };
+    (total, share, fullness)
 }
 
 /// Requests as a solid fill and limits as a lighter one behind it, against what the
@@ -364,5 +387,14 @@ mod tests {
         // A condition good when True is no pressure, whatever its state.
         assert_eq!(super::pressure(&conds(&[("Ready", "Unknown"), ("GPUHealthy", "Unknown")])), "none");
         assert_eq!(super::pressure(&[]), "none");
+    }
+
+    #[test]
+    fn a_volume_group_fills_up() {
+        use super::{Fullness, storage_use};
+        assert_eq!(storage_use(75.0, 25.0), (100.0, 0.25, Fullness::Fine));
+        assert_eq!(storage_use(20.0, 80.0), (100.0, 0.8, Fullness::Filling));
+        assert_eq!(storage_use(5.0, 95.0), (100.0, 0.95, Fullness::Full));
+        assert_eq!(storage_use(0.0, 0.0), (0.0, 0.0, Fullness::Fine));
     }
 }

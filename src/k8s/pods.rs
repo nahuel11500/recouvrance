@@ -1482,4 +1482,141 @@ mod tests {
         assert_eq!(super::reconnect_delay(50).as_secs(), 30);
         assert!(super::retryable(&anyhow::anyhow!("connection reset")));
     }
+
+    #[test]
+    fn a_summary_says_how_often_and_over_how_many_events() {
+        let mut e = event(0, 0, true, None, 1);
+        assert_eq!(e.summary(), "Warning R0: at None");
+        e.line.count = 3;
+        assert_eq!(e.summary(), "Warning R0: at None (×3)");
+        e.line.count = 5;
+        e.events = 2;
+        assert_eq!(e.summary(), "Warning R0: at None (×5, 2 events)");
+    }
+
+    #[test]
+    fn of_two_events_at_the_same_time_with_the_same_name_the_first_is_kept() {
+        let first = event(0, 0, true, Some(5), 1);
+        let mut again = event(0, 0, true, Some(5), 1);
+        again.line.message = "said again".into();
+        let g = grouped([first, again]);
+        assert_eq!(g.len(), 1);
+        assert_eq!((g[0].line.message.as_str(), g[0].line.count), ("at Some(5)", 2));
+    }
+
+    #[test]
+    fn the_read_limits() {
+        assert_eq!(super::LOGS_TEXT_LIMIT, 8 * 1024 * 1024);
+        assert_eq!(super::MAX_LINE_BYTES, 64 * 1024);
+    }
+
+    #[test]
+    fn a_stream_asks_for_what_was_chosen() {
+        let lp = super::stream_params(Some("app".into()), true, Some(60), None);
+        assert_eq!(lp.container.as_deref(), Some("app"));
+        assert!(lp.previous && !lp.follow && lp.timestamps);
+        // A time window replaces the tail.
+        assert_eq!((lp.tail_lines, lp.since_seconds), (None, Some(60)));
+        let lp = super::stream_params(None, false, None, None);
+        assert_eq!((lp.tail_lines, lp.since_seconds), (Some(crate::settings::get().log_tail_lines), None));
+        assert!(!lp.previous && lp.follow);
+    }
+
+    #[test]
+    fn only_a_container_still_starting_is_worth_asking_again() {
+        let refused = |code: u16, message: &str| -> anyhow::Error {
+            kube::Error::Api(kube::core::Status::failure(message, "BadRequest").with_code(code).boxed()).into()
+        };
+        assert!(super::retryable(&refused(
+            400,
+            "container \"app\" in pod \"web-1\" is waiting to start: ContainerCreating"
+        )));
+        assert!(!super::retryable(&refused(400, "a container name must be specified")));
+        assert!(!super::retryable(&refused(404, "pods \"web-1\" not found")));
+        assert!(super::retryable(&refused(503, "unavailable")));
+    }
+
+    #[test]
+    fn a_container_of_its_own_restart_policy() {
+        let pod: super::Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "web-1"},
+            "spec": {"restartPolicy": "Never", "containers": [{"name": "side"}, {"name": "app", "restartPolicy": "Always"}]},
+            "status": {"phase": "Running", "containerStatuses": [{"name": "app", "image": "", "imageID": "", "ready": false,
+                "restartCount": 0, "state": {"terminated": {"exitCode": 0}}}]},
+        }))
+        .unwrap();
+        assert!(super::may_log_more(&pod, Some("app")));
+    }
+
+    #[test]
+    fn lines_of_an_older_second_are_not_kept_for_a_reconnect() {
+        let t = |s: i64| jiff::Timestamp::from_second(1_700_000_000 + s).unwrap();
+        let line = |s: i64, text: &str| format!("{} {text}", t(s));
+        let mut shown = super::Shown::default();
+        shown.note(&[line(0, "a"), line(1, "b")]);
+        let expected: HashMap<u64, usize> = [(super::line_hash(&line(1, "b")), 1)].into();
+        assert_eq!(shown.repeats(), expected);
+        assert_ne!(super::line_hash("a"), super::line_hash("b"));
+    }
+
+    fn logs_api(pod: (u16, serde_json::Value), log: (u16, serde_json::Value)) -> crate::k8s::fake_api::FakeApi {
+        crate::k8s::fake_api::FakeApi::by_path(move |path| match path {
+            "/api/v1/namespaces/shop/pods/web-1/log" => log.clone(),
+            "/api/v1/namespaces/shop/pods/web-1" => pod.clone(),
+            _ => crate::k8s::fake_api::refused(404),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn logs_text_asks_for_what_was_chosen() {
+        let api = logs_api(crate::k8s::fake_api::refused(404), (200, "one\ntwo\n".into()));
+        let text =
+            super::logs_text(api.client(), "shop".into(), "web-1".into(), Some("app".into()), 50, Some(300), true)
+                .await
+                .unwrap();
+        assert_eq!(text, "one\ntwo\n");
+        let asked = api.urls();
+        let query = asked[0].split_once('?').unwrap().1;
+        for part in ["container=app", "tailLines=50", "sinceSeconds=300", "previous=true", "limitBytes=8388608"] {
+            assert!(query.split('&').any(|p| p == part), "{part} in {query}");
+        }
+    }
+
+    /// The messages of a followed stream of `web-1`, until it ends or reconnects.
+    async fn followed(api: &crate::k8s::fake_api::FakeApi) -> Vec<String> {
+        let (_guard, mut rx) = super::stream_logs(api.client(), "shop".into(), "web-1".into(), None, false, None);
+        let mut out = Vec::new();
+        while let Ok(Some(msg)) = tokio::time::timeout(std::time::Duration::from_secs(10), rx.next()).await {
+            let (text, last) = match msg {
+                super::LogMsg::Lines(l) => (format!("lines {}", l.join("|")), false),
+                super::LogMsg::Reconnecting(_) => ("reconnecting".into(), true),
+                super::LogMsg::End => ("end".into(), true),
+                super::LogMsg::Error(e) => (format!("error {e}"), true),
+            };
+            out.push(text);
+            if last {
+                break;
+            }
+        }
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_followed_stream_ends_with_its_pod_or_container() {
+        let log = (200, serde_json::Value::from("2024-01-01T00:00:01Z hello\n"));
+        // The pod is gone: the end.
+        let api = logs_api(crate::k8s::fake_api::refused(404), log.clone());
+        assert_eq!(followed(&api).await, ["lines 2024-01-01T00:00:01Z hello", "end"]);
+        // It still runs: the stream is asked again.
+        let running = serde_json::json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web-1"},
+            "status": {"phase": "Running"}});
+        let api = logs_api((200, running), log);
+        assert_eq!(followed(&api).await, ["lines 2024-01-01T00:00:01Z hello", "reconnecting"]);
+        // Refused for good, or failing for now.
+        let api = logs_api(crate::k8s::fake_api::refused(404), crate::k8s::fake_api::refused(403));
+        let got = followed(&api).await;
+        assert!(got.len() == 1 && got[0].starts_with("error"), "{got:?}");
+        let api = logs_api(crate::k8s::fake_api::refused(404), crate::k8s::fake_api::refused(500));
+        assert_eq!(followed(&api).await, ["reconnecting"]);
+    }
 }

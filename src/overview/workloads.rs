@@ -922,4 +922,20 @@ mod tests {
         assert_eq!(st(&json!({"status": {"conditions": [{"type": "Suspended", "status": "False"}]}})), "Pending");
         assert_eq!(st(&json!({})), "Pending");
     }
+
+    #[test]
+    fn template_changes_count_lines_added_and_removed() {
+        let template = |image: &str| {
+            json!({"metadata": {"labels": {"app": "web", "pod-template-hash": "abc"}},
+                "spec": {"containers": [{"name": "app", "image": image}]}})
+        };
+        let mut to = template("app:2");
+        to["spec"]["restartPolicy"] = "Always".into();
+        to["metadata"]["labels"]["pod-template-hash"] = "def".into();
+        assert_eq!(super::template_changes(&template("app:1"), &to), (2, 1));
+        // The hash differs between any two revisions: it is no change.
+        let mut same = template("app:1");
+        same["metadata"]["labels"]["pod-template-hash"] = "xyz".into();
+        assert_eq!(super::template_changes(&template("app:1"), &same), (0, 0));
+    }
 }

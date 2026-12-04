@@ -491,4 +491,38 @@ mod tests {
             "https://gitlab.example.com/api/v4/projects/shop%2Fapi/repository/commits/abc"
         );
     }
+
+    #[test]
+    fn the_default_gitlab_first_through_its_api_host() {
+        let glab = "host: z.example.com\nhosts:\n  a.example.com:\n    token: abc\n    api_host: '  '\n  \
+                    z.example.com:\n    token: def\n    api_host: api.z.example.com\n";
+        let h = glab_hosts(glab, None);
+        let apis: Vec<&str> = h.iter().map(|h| h.api.as_str()).collect();
+        assert_eq!(apis, ["https://api.z.example.com/api/v4", "https://a.example.com/api/v4"]);
+    }
+
+    #[test]
+    fn the_github_token_of_the_environment_is_github_com_s() {
+        // Another GitHub server without a token gets none from the environment.
+        let gh = gh_hosts("ghe.example.com:\n  user: me\n", Some("x"));
+        assert_eq!(gh.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["github.com"]);
+        // github.com with its own token: once.
+        let gh = gh_hosts("github.com:\n  oauth_token: mine\n", Some("x"));
+        assert_eq!(gh.len(), 1);
+        assert_eq!(gh[0].token, Token("mine".into()));
+    }
+
+    #[test]
+    fn a_registry_named_as_its_gitlab_or_github_is_theirs() {
+        let hosts = [gitlab("gitlab.other.com", &[]), gitlab("gitlab.example.com", &[])];
+        let first = candidates("gitlab.example.com/shop/api", &hosts);
+        assert_eq!(first[0], (1, "shop/api".to_string()));
+        let gh = |name: &str| Host { forge: Forge::GitHub, name: name.into(), ..gitlab(name, &[]) };
+        // A registry that is not GitHub's, though a GitHub server bears its name.
+        assert!(candidates("ghe.example.com/a/b", &[gh("ghe.example.com")]).is_empty());
+        assert_eq!(
+            candidates("ghcr.io/owner/repo", &[gh("ghe.example.com"), gh("github.com")]),
+            [(1, "owner/repo".to_string())]
+        );
+    }
 }

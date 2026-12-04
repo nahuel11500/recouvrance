@@ -904,6 +904,225 @@ mod tests {
         assert!(f.iter().all(|x| !x.detail.contains("DATABASE_URL")), "{f:?}");
     }
 
+    #[test]
+    fn exit_codes_in_words() {
+        for (code, words) in [
+            (0, "exited normally"),
+            (1, "generic error"),
+            (2, "bad arguments"),
+            (126, "could not be executed"),
+            (127, "not found in the image"),
+            (128, "invalid exit argument"),
+            (134, "SIGABRT"),
+            (137, "SIGKILL"),
+            (139, "SIGSEGV"),
+            (143, "SIGTERM"),
+        ] {
+            assert!(exit_meaning(code).contains(words), "{code}: {}", exit_meaning(code));
+        }
+        assert_eq!(exit_meaning(42), "");
+    }
+
+    fn pending(message: &str) -> Finding {
+        // No FailedScheduling event: the PodScheduled condition says why, not another one.
+        let p = json!({"spec": {}, "status": {"phase": "Pending", "conditions": [
+            {"type": "Ready", "status": "False", "message": "containers with unready status"},
+            {"type": "PodScheduled", "status": "True", "message": "an old one"},
+            {"type": "PodScheduled", "status": "False", "message": message}]}});
+        let f = pod(&p, &[], None);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].title, "Not scheduled");
+        assert_eq!(f[0].detail, message);
+        f[0].clone()
+    }
+
+    #[test]
+    fn why_a_pod_is_not_scheduled() {
+        assert!(pending("0/3 nodes are available: 3 node(s) had untolerated taint").hint.contains("taints"));
+        assert!(
+            pending("0/3 nodes are available: 3 node(s) didn't match Pod's node selector")
+                .hint
+                .contains("node selector")
+        );
+        assert!(
+            pending("0/3 nodes are available: 3 node(s) didn't match pod affinity rules").hint.contains("affinity")
+        );
+        assert!(pending("pod has unbound immediate persistentvolumeclaims").hint.contains("PVC"));
+        assert!(pending("PersistentVolumeClaim is being deleted").hint.contains("PVC"));
+        assert!(pending("waiting for a volume to be created").hint.contains("PVC"));
+        assert!(pending("something else").hint.contains("cannot place it yet"));
+        // A pod placed on a node is scheduled, whatever its phase.
+        let p = json!({"spec": {"nodeName": "n1"}, "status": {"phase": "Pending"}});
+        assert!(pod(&p, &[], None).is_empty());
+    }
+
+    /// The findings of a running pod on a node whose only container has `status`.
+    fn one(status: Value) -> Vec<Finding> {
+        let p = json!({"spec": {"nodeName": "n", "containers": [{"name": "app", "resources": {"limits": {"memory": "1Gi"}}}]},
+            "status": {"phase": "Running", "containerStatuses": [status]}});
+        pod(&p, &[], None)
+    }
+
+    #[test]
+    fn image_and_create_errors_say_what_to_check() {
+        let pull = |message: &str| {
+            one(json!({"name": "app", "image": "reg/app:1", "restartCount": 0,
+                "state": {"waiting": {"reason": "ErrImagePull", "message": message}}}))[0]
+                .clone()
+        };
+        assert!(pull("reg/app:1: not found").hint.contains("does not exist"));
+        assert!(pull("pull access denied").hint.contains("refused access"));
+        assert!(pull("authentication required").hint.contains("refused access"));
+        assert!(pull("401 unauthorized").hint.contains("refused access"));
+        assert!(pull("i/o timeout").hint.starts_with("Check the image name"));
+        assert_eq!(pull("i/o timeout").detail, "reg/app:1: i/o timeout");
+        let create = |reason: &str, message: &str| {
+            one(json!({"name": "app", "restartCount": 0, "state": {"waiting": {"reason": reason, "message": message}}}))
+        };
+        let f = create("CreateContainerConfigError", "configmap \"settings\" not found");
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!((f[0].level, f[0].title.as_str()), (Level::Critical, "Cannot create container app"));
+        assert!(f[0].hint.contains("Secret or ConfigMap"));
+        let f = create("CreateContainerConfigError", "secret \"db\" not found");
+        assert!(f[0].hint.contains("Secret or ConfigMap"));
+        let f = create("CreateContainerError", "mount failed");
+        assert_eq!(f[0].title, "Cannot create container app");
+        assert!(f[0].hint.contains("from its spec"));
+    }
+
+    #[test]
+    fn a_crash_loop_says_what_its_last_exit_means() {
+        let crash = |code: i64, reason: &str| {
+            one(json!({"name": "app", "restartCount": 3, "ready": false,
+                "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                "lastState": {"terminated": {"exitCode": code, "reason": reason}}}))[0]
+                .clone()
+        };
+        let f = crash(126, "Error");
+        assert_eq!(
+            f.detail,
+            "Restarted 3 times. Last exit code 126 (Error): the command could not be executed (permissions?)."
+        );
+        assert!(f.hint.contains("command and args"));
+        assert!(crash(137, "OOMKilled").hint.contains("memory limit"));
+        let f = crash(3, "");
+        assert_eq!(f.detail, "Restarted 3 times. Last exit code 3.");
+        assert!(f.hint.contains("crash output"));
+    }
+
+    #[test]
+    fn a_memory_kill_survived_is_a_warning() {
+        let f = one(json!({"name": "app", "restartCount": 2, "ready": true, "state": {"running": {}},
+            "lastState": {"terminated": {"exitCode": 137, "reason": "OOMKilled"}}}));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].level, Level::Warning);
+        assert_eq!(f[0].title, "Container app was killed for using too much memory");
+        assert_eq!(f[0].detail, "OOMKilled; restarted 2 times, memory limit 1Gi.");
+        // Never restarted since, or restarted after another failure: nothing to say.
+        let f = one(json!({"name": "app", "restartCount": 0, "ready": true, "state": {"running": {}},
+            "lastState": {"terminated": {"exitCode": 137, "reason": "OOMKilled"}}}));
+        assert!(f.is_empty(), "{f:?}");
+        let f = one(json!({"name": "app", "restartCount": 3, "ready": true, "state": {"running": {}},
+            "lastState": {"terminated": {"exitCode": 1, "reason": "Error"}}}));
+        assert!(f.is_empty(), "{f:?}");
+    }
+
+    #[test]
+    fn a_container_that_ended_fails_unless_it_completed() {
+        // An init container that completed, in a running pod: fine.
+        let p = json!({"spec": {"nodeName": "n"}, "status": {"phase": "Running",
+            "initContainerStatuses": [{"name": "setup", "restartCount": 0,
+                "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}}],
+            "containerStatuses": [{"name": "app", "restartCount": 0, "ready": true, "state": {"running": {}}}]}});
+        assert!(pod(&p, &[], None).is_empty());
+        // A non-zero exit without a reason, and an "Error" reason left out of the detail.
+        let f = one(json!({"name": "app", "restartCount": 0, "state": {"terminated": {"exitCode": 1}}}));
+        assert_eq!(f[0].title, "Container app exited with an error");
+        assert_eq!(f[0].detail, "Exit code 1: the application failed (generic error).");
+        let f =
+            one(json!({"name": "app", "restartCount": 0, "state": {"terminated": {"exitCode": 1, "reason": "Error"}}}));
+        assert_eq!(f[0].detail, "Exit code 1: the application failed (generic error).");
+        let f = one(
+            json!({"name": "app", "restartCount": 0, "state": {"terminated": {"exitCode": 42, "reason": "StartError"}}}),
+        );
+        assert_eq!(f[0].title, "Container app could not start");
+        assert_eq!(f[0].detail, "Exit code 42 (StartError).");
+    }
+
+    #[test]
+    fn events_say_what_probes_and_volumes_met() {
+        let p = json!({"spec": {"nodeName": "n"}, "status": {"phase": "Running", "containerStatuses": [
+            {"name": "app", "restartCount": 0, "ready": false, "state": {"running": {}}}]}});
+        let events = [
+            ("Normal", "Pulled", "pulled", 1),
+            ("Warning", "Unhealthy", "Readiness probe failed: HTTP 503", 3),
+            ("Warning", "FailedMount", "secret \"tls\" not found", 2),
+            ("Warning", "FailedMount", "a later one", 1),
+        ];
+        let f = pod(&p, &events, None);
+        let got: Vec<(&str, &str)> = f.iter().map(|x| (x.title.as_str(), x.detail.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("Container app is running but not ready", "Readiness probe failed: HTTP 503"),
+                ("A volume cannot be mounted", "secret \"tls\" not found"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_workload_s_own_conditions() {
+        let titles = |obj: Value| workload(&obj, &[], &[], None).into_iter().map(|f| f.title).collect::<Vec<_>>();
+        let healthy = json!({"spec": {"replicas": 2}, "status": {"readyReplicas": 2, "conditions": [
+            {"type": "Available", "status": "True", "reason": "MinimumReplicasAvailable"},
+            {"type": "Progressing", "status": "True", "reason": "NewReplicaSetAvailable"},
+            {"type": "ReplicaFailure", "status": "False"}]}});
+        assert!(titles(healthy).is_empty());
+        let stuck = json!({"spec": {"replicas": 2}, "status": {"readyReplicas": 0, "conditions": [
+            {"type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded", "message": "timed out"},
+            {"type": "ReplicaFailure", "status": "True", "message": "exceeded quota"}]}});
+        assert_eq!(titles(stuck), ["The rollout is stuck", "Pods cannot be created"]);
+        let job = json!({"status": {"conditions": [{"type": "Complete", "status": "True"}]}});
+        assert!(titles(job).is_empty());
+        let job =
+            json!({"status": {"conditions": [{"type": "Failed", "status": "True", "reason": "BackoffLimitExceeded"}]}});
+        assert_eq!(titles(job), ["The job failed"]);
+        // Short of replicas: critical only when none is ready.
+        let f = workload(&json!({"spec": {"replicas": 3}, "status": {"readyReplicas": 1}}), &[], &[], None);
+        assert_eq!((f[0].level, f[0].title.as_str()), (Level::Warning, "1 of 3 replicas ready"));
+        let f = workload(&json!({"status": {"desiredNumberScheduled": 3, "numberReady": 0}}), &[], &[], None);
+        assert_eq!((f[0].level, f[0].title.as_str()), (Level::Critical, "0 of 3 replicas ready"));
+    }
+
+    #[test]
+    fn the_worst_pod_has_the_most_findings_at_the_worst_level() {
+        let crash = |name: &str| json!({"name": name, "restartCount": 3, "ready": false, "state": {"waiting": {"reason": "CrashLoopBackOff"}}});
+        let one = json!({"metadata": {"name": "one"}, "spec": {"nodeName": "n"}, "status": {"phase": "Running",
+            "containerStatuses": [crash("a"), {"name": "b", "ready": true, "restartCount": 0, "state": {"running": {}}}]}});
+        let two = json!({"metadata": {"name": "two"}, "spec": {"nodeName": "n"}, "status": {"phase": "Running",
+            "containerStatuses": [crash("a"), crash("b")]}});
+        assert_eq!(worst_pod(&[one.clone(), two.clone()]).map(|p| s(p, "/metadata/name")), Some("two"));
+        assert_eq!(worst_pod(&[two, one]).map(|p| s(p, "/metadata/name")), Some("two"));
+    }
+
+    #[test]
+    fn causes_need_ready_pods_of_an_older_revision_or_several_nodes() {
+        // Ready pods of the new revision too: only those of older ones are counted as old.
+        let pods = [
+            wpod("web-aaa-1", "n2", "aaa", "ready"),
+            wpod("web-bbb-1", "n1", "bbb", "crash"),
+            wpod("web-bbb-2", "n1", "bbb", "ready"),
+        ];
+        let f = cause_of(&pods, &revs()).expect("a cause");
+        assert_eq!(f.title, "The new revision (12) fails");
+        assert!(f.detail.starts_with("1 failing pod is of revision 12; 1 pod of revision 11 is ready."), "{f:?}");
+        // Every pod fails on one node, of one or two revisions: not enough to tell.
+        let pods = [wpod("web-bbb-1", "n1", "bbb", "crash"), wpod("web-bbb-2", "n1", "bbb", "crash")];
+        assert!(cause_of(&pods, &revs()).is_none());
+        let pods = [wpod("web-aaa-1", "n1", "aaa", "crash"), wpod("web-bbb-1", "n1", "bbb", "crash")];
+        assert!(cause_of(&pods, &revs()).is_none());
+    }
+
     use proptest::prelude::*;
 
     proptest! {

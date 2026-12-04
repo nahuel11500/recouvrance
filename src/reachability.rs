@@ -1779,6 +1779,390 @@ mod tests {
         assert!(text.contains("$ kubectl --context kind-test -n web get pods -l app=web -o wide"));
     }
 
+    #[test]
+    fn the_kinds_with_a_check() {
+        assert_eq!(Target::of(&Kind::fake("", "Service")), Some(Target::Service));
+        assert_eq!(Target::of(&Kind::fake("networking.k8s.io", "Ingress")), Some(Target::Ingress));
+        assert_eq!(Target::of(&Kind::fake("gateway.networking.k8s.io", "HTTPRoute")), Some(Target::HttpRoute));
+        assert_eq!(Target::of(&Kind::fake("", "ConfigMap")), None);
+        assert_eq!(Target::of(&Kind::fake("extensions", "Ingress")), None);
+    }
+
+    #[test]
+    fn only_the_steps_not_fine_carry_their_command() {
+        let (svc, w) = healthy_service();
+        let text = to_text(&check(CTX, Target::Service, &svc, &w, jiff::Timestamp::now()));
+        assert!(text.contains("[ok] Selector"), "{text}");
+        assert!(!text.contains("$ kubectl"), "{text}");
+    }
+
+    /// An Ingress in `web` that names Service `web` twice on one port, `api` (missing), `ext`
+    /// (an ExternalName), `locked` (refused) and the TLS Secret `site-tls` twice.
+    fn wide_ingress() -> Value {
+        let path = |name: &str| json!({"path": format!("/{name}"), "backend": {"service": {"name": name, "port": {"number": 80}}}});
+        json!({
+            "metadata": {"name": "site", "namespace": "web"},
+            "spec": {
+                "defaultBackend": {"service": {"name": "web", "port": {"number": 80}}},
+                "tls": [{"secretName": "site-tls"}, {"secretName": ""}, {"hosts": ["a.example"], "secretName": "site-tls"}],
+                "rules": [{"host": "a.example", "http": {"paths": [path("web"), path("api"), path("ext"), path("locked")]}}],
+            },
+        })
+    }
+
+    fn cluster() -> k8s::fake_api::FakeApi {
+        use crate::k8s::fake_api::{FakeApi, list, refused};
+        FakeApi::by_path(|path| match path {
+            "/apis/networking.k8s.io/v1/ingressclasses" => {
+                list(vec![json!({"metadata": {"name": "nginx"}, "spec": {"controller": "k8s.io/ingress-nginx"}})])
+            }
+            "/api/v1/namespaces/web/services/web" => (200, {
+                let mut svc = service(http_port());
+                svc["apiVersion"] = "v1".into();
+                svc["kind"] = "Service".into();
+                svc
+            }),
+            "/api/v1/namespaces/web/services/ext" => (
+                200,
+                json!({"apiVersion": "v1", "kind": "Service",
+                "metadata": {"name": "ext", "namespace": "web"},
+                "spec": {"type": "ExternalName", "externalName": "db.example"}}),
+            ),
+            "/api/v1/namespaces/web/services/locked" => refused(403),
+            "/api/v1/namespaces/web/secrets/site-tls" => (
+                200,
+                json!({"apiVersion": "v1", "kind": "Secret",
+                "metadata": {"name": "site-tls", "namespace": "web"}, "type": "kubernetes.io/tls",
+                "data": {"tls.crt": "Y2VydA==", "tls.key": "a2V5"}}),
+            ),
+            "/api/v1/namespaces/web/pods" => {
+                list(vec![pod("p1", true, http_on_8080()), pod("p2", true, http_on_8080())])
+            }
+            "/apis/discovery.k8s.io/v1/namespaces/web/endpointslices" => {
+                list(vec![json!({"metadata": {"name": "web-x", "namespace": "web"}, "addressType": "IPv4"})])
+            }
+            _ => refused(404),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gather_reads_what_the_object_names_once() {
+        let api = cluster();
+        let w = gather(Reader::new(api.client(), None), Target::Ingress, wide_ingress()).await;
+        assert_eq!(
+            api.paths(),
+            [
+                "/api/v1/namespaces/web/pods",
+                "/api/v1/namespaces/web/secrets/site-tls",
+                "/api/v1/namespaces/web/services/api",
+                "/api/v1/namespaces/web/services/ext",
+                "/api/v1/namespaces/web/services/locked",
+                "/api/v1/namespaces/web/services/web",
+                "/apis/discovery.k8s.io/v1/namespaces/web/endpointslices",
+                "/apis/networking.k8s.io/v1/ingressclasses",
+            ]
+        );
+        assert!(api.urls().iter().any(|p| p.starts_with("/api/v1/namespaces/web/pods?") && p.contains("app%3Dweb")));
+        assert_eq!(w.classes.as_ref().unwrap().as_ref().unwrap().len(), 1);
+        let svc = |name: &str| w.services.get(&key(name)).cloned();
+        assert!(matches!(svc("web"), Some(Ok(Some(_)))));
+        assert_eq!(svc("api"), Some(Ok(None)));
+        assert!(matches!(svc("locked"), Some(Err(_))), "{:?}", svc("locked"));
+        let pods: Vec<&str> = w.pods[&key("web")].as_ref().unwrap().iter().map(|p| s(p, "/metadata/name")).collect();
+        assert_eq!(pods, ["p1", "p2"]);
+        assert_eq!(w.slices[&key("web")].as_ref().unwrap().len(), 1);
+        // An ExternalName has no pods nor endpoints to read.
+        assert!(!w.pods.contains_key(&key("ext")) && !w.slices.contains_key(&key("ext")));
+        // Only the certificate of a TLS Secret is kept.
+        let secret = w.secrets[&key("site-tls")].as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(secret["data"], json!({"tls.crt": "Y2VydA=="}));
+        assert_eq!(secret["metadata"]["name"], "site-tls");
+        assert_eq!(secret["type"], "kubernetes.io/tls");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gather_reads_nothing_an_agent_s_rules_deny() {
+        let api = cluster();
+        let allowed: Allowed = Arc::new(|r: &Read<'_>| r.ar.kind != "Secret" && r.name != Some("p2"));
+        let w = gather(Reader::new(api.client(), Some(allowed)), Target::Ingress, wide_ingress()).await;
+        assert!(!api.paths().iter().any(|p| p.contains("/secrets/")), "{:?}", api.paths());
+        assert_eq!(w.secrets.get(&key("site-tls")), Some(&Err(NOT_ALLOWED.to_string())));
+        // Listed, then the pods the rules hide by name are left out.
+        let pods: Vec<&str> = w.pods[&key("web")].as_ref().unwrap().iter().map(|p| s(p, "/metadata/name")).collect();
+        assert_eq!(pods, ["p1"]);
+        let api = cluster();
+        let none: Allowed = Arc::new(|_: &Read<'_>| false);
+        let w = gather(Reader::new(api.client(), Some(none)), Target::Ingress, wide_ingress()).await;
+        assert!(api.urls().is_empty(), "{:?}", api.urls());
+        assert_eq!(w.classes, Some(Err(NOT_ALLOWED.to_string())));
+    }
+
+    /// The Backends steps of an Ingress whose paths send to `backends` (service, port).
+    fn backend_steps_of(backends: &[Value], svc: Value) -> Vec<Step> {
+        let paths: Vec<Value> = backends.iter().map(|b| json!({"path": "/", "backend": {"service": b}})).collect();
+        let ing = json!({"metadata": {"name": "site", "namespace": "web"}, "spec": {"rules": [{"host": "a.example", "http": {"paths": paths}}]}});
+        let mut w = World::default();
+        let name = s(&svc, "/metadata/name").to_string();
+        w.services.insert(key(&name), Ok(Some(svc)));
+        let mut steps = Vec::new();
+        let _ = backend_steps(CTX, Target::Ingress, &ing, &w, &mut steps);
+        steps
+    }
+
+    #[test]
+    fn backends_name_the_port_they_send_to() {
+        let svc = service(json!([{"name": "http", "port": 80, "targetPort": "http"},
+            {"name": "metrics", "port": 9090, "targetPort": 9091}, {"port": 81}]));
+        let to = |port: Value| json!({"name": "web", "port": port});
+        let steps = backend_steps_of(
+            &[
+                to(json!({"number": 80})),
+                to(json!({"name": "metrics"})),
+                to(json!({"number": 81})),
+                to(json!({"number": 80})),
+            ],
+            svc.clone(),
+        );
+        let got: Vec<(&str, &str)> = steps.iter().map(|s| (s.title.as_str(), s.detail.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("web:80", "Service port http:80 → target port http. From a.example/, a.example/."),
+                ("web:metrics", "Service port metrics:9090 → target port 9091. From a.example/."),
+                ("web:81", "Service port 81 → target port 81. From a.example/."),
+            ]
+        );
+        let steps = backend_steps_of(&[json!({"name": "web"})], svc.clone());
+        assert_eq!(
+            (steps[0].state, steps[0].detail.as_str()),
+            (State::Broken, "No port given for Service web. From a.example/.")
+        );
+        let steps = backend_steps_of(&[to(json!({"number": 8080}))], svc);
+        assert_eq!(
+            steps[0].detail,
+            "Service web has no port 8080 (its ports: http:80, metrics:9090, 81). From a.example/."
+        );
+        let ext = json!({"metadata": {"name": "web", "namespace": "web"}, "spec": {"type": "ExternalName", "externalName": "db.example"}});
+        let steps = backend_steps_of(&[to(json!({"number": 5432}))], ext);
+        assert_eq!(
+            (steps[0].state, steps[0].detail.as_str()),
+            (State::Ok, "Service web is an ExternalName: requests go to db.example. From a.example/.")
+        );
+    }
+
+    #[test]
+    fn each_port_a_rule_uses_is_followed_once() {
+        let svc = service(json!([{"name": "http", "port": 80, "targetPort": "http"},
+            {"name": "metrics", "port": 9090, "targetPort": "http"}]));
+        let to = |port: i64| json!({"path": "/", "backend": {"service": {"name": "web", "port": {"number": port}}}});
+        let ing = json!({"metadata": {"name": "site", "namespace": "web"}, "spec": {"rules": [{"host": "a.example",
+            "http": {"paths": [to(80), to(9090), to(80)]}}]}});
+        let w = world(&svc, vec![pod("web-1", true, http_on_8080())], vec![slice(&[("10.0.0.5", "web-1", true)])]);
+        let steps = check(CTX, Target::Ingress, &ing, &w, valid_now());
+        let titles: Vec<&str> = steps.iter().filter(|s| s.section == "Service web").map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Selector", "Target port of http:80", "Target port of metrics:9090", "Endpoints"]);
+    }
+
+    #[test]
+    fn a_route_backend_of_another_kind_is_not_followed() {
+        let mut r = route();
+        r["spec"]["rules"][0]["backendRefs"] = json!([{"kind": "ServiceImport", "name": "web", "port": 80},
+            {"group": "example.com", "kind": "Service", "name": "web", "port": 80}]);
+        assert_eq!(
+            backends(Target::HttpRoute, &r),
+            [
+                Backend::Other { from: "rule 1".into(), what: "ServiceImport web".into() },
+                Backend::Other { from: "rule 1".into(), what: "Service web".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_gateway_not_programmed_or_without_address_breaks() {
+        let at = |gw: Value| {
+            let mut w = route_world();
+            w.gateways.insert(("infra".into(), "gw".into()), Ok(Some(gw)));
+            let steps = check(CTX, Target::HttpRoute, &route(), &w, valid_now());
+            let s = steps.iter().find(|s| s.title == "Gateway infra/gw, listener https").unwrap();
+            (s.state, s.detail.clone())
+        };
+        let mut gw = gateway();
+        gw["status"]["conditions"][0] =
+            json!({"type": "Programmed", "status": "False", "reason": "Invalid", "message": "no class"});
+        assert_eq!(at(gw), (State::Broken, "Not programmed: no class".to_string()));
+        let mut gw = gateway();
+        gw["status"]["addresses"] = json!([]);
+        assert_eq!(at(gw).0, State::Broken);
+        assert_eq!(at(gateway()), (State::Ok, "Address 198.51.100.4.".to_string()));
+    }
+
+    #[test]
+    fn a_parent_that_is_not_a_gateway_is_not_followed() {
+        let mut r = route();
+        r["spec"]["parentRefs"] = json!([{"kind": "Service", "name": "mesh"},
+            {"group": "example.com", "kind": "Gateway", "name": "other"}]);
+        let steps = check(CTX, Target::HttpRoute, &r, &route_world(), valid_now());
+        let route_steps: Vec<(&str, State)> =
+            steps.iter().filter(|s| s.section == "Route").map(|s| (s.title.as_str(), s.state)).collect();
+        assert_eq!(route_steps, [("Service mesh", State::Unknown), ("Gateway other", State::Unknown)]);
+    }
+
+    #[test]
+    fn listeners_by_port_and_their_secrets() {
+        let mut r = route();
+        r["spec"]["parentRefs"] = json!([{"name": "gw", "namespace": "infra", "port": 443}]);
+        let mut gw = gateway();
+        gw["spec"]["listeners"][1]["tls"]["certificateRefs"] =
+            json!([{"kind": "ConfigMap", "name": "not-a-secret"}, {"name": "wildcard"}]);
+        let mut gateways = BTreeMap::new();
+        gateways.insert(("infra".to_string(), "gw".to_string()), Ok(Some(gw)));
+        assert_eq!(route_secrets(&r, &gateways), [("infra".to_string(), "wildcard".to_string())]);
+    }
+
+    #[test]
+    fn listeners_sharing_a_secret_check_it_once() {
+        let mut r = route();
+        r["spec"]["parentRefs"] = json!([{"name": "gw", "namespace": "infra", "sectionName": "https"},
+            {"name": "gw", "namespace": "infra", "sectionName": "https2"},
+            {"name": "gw", "namespace": "infra", "sectionName": "https3"}]);
+        let mut gw = gateway();
+        let listeners = gw["spec"]["listeners"].as_array_mut().unwrap();
+        let mut second = listeners[1].clone();
+        second["name"] = "https2".into();
+        let mut third = listeners[1].clone();
+        third["name"] = "https3".into();
+        third["tls"]["certificateRefs"] = json!([{"name": "other"}]);
+        listeners.push(second);
+        listeners.push(third);
+        let mut w = route_world();
+        w.gateways.insert(("infra".into(), "gw".into()), Ok(Some(gw)));
+        let mut steps = Vec::new();
+        route_tls(CTX, &r, &w, valid_now(), &mut steps);
+        let titles: Vec<&str> = steps.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Secret wildcard", "Secret other"]);
+    }
+
+    #[test]
+    fn wildcard_listeners_need_a_label_before_their_suffix() {
+        assert!(!listener_admits(Some("*.example"), ".example"));
+        assert!(!listener_admits(Some("*.example"), "a.other"));
+        assert!(listener_admits(Some("a.example"), "a.example"));
+    }
+
+    #[test]
+    fn a_secret_read_is_linked_and_its_certificate_dated() {
+        let steps = check(CTX, Target::Ingress, &ingress(json!({"name": "http"})), &ingress_world(), valid_now());
+        let tls = steps.iter().find(|s| s.title == "Secret site-tls").unwrap();
+        assert_eq!(tls.items.len(), 1);
+        assert_eq!(tls.items[0].text, "Secret site-tls");
+        let link = tls.items[0].link.as_ref().unwrap();
+        assert_eq!((link.kind, link.namespace.as_deref(), link.name.as_str()), ("secrets", Some("web"), "site-tls"));
+        let mut w = ingress_world();
+        w.secrets.insert(key("site-tls"), Ok(None));
+        let steps = check(CTX, Target::Ingress, &ingress(json!({"name": "http"})), &w, valid_now());
+        assert!(steps.iter().find(|s| s.title == "Secret site-tls").unwrap().items.is_empty());
+        // Its last second is still valid, but ending; fourteen days ahead is fine.
+        let end = crate::certs::parse_pem(PEM.as_bytes())[0].not_after.unwrap();
+        let secret = tls_secret();
+        assert_eq!(cert_verdict(&secret, &["test.example"], end).0, State::Warn);
+        assert_eq!(
+            cert_verdict(&secret, &["test.example"], end - jiff::SignedDuration::from_hours(14 * 24)).0,
+            State::Ok
+        );
+        assert_eq!(
+            cert_verdict(&secret, &["test.example"], end - jiff::SignedDuration::from_hours(13 * 24)).0,
+            State::Warn
+        );
+    }
+
+    #[test]
+    fn pods_the_slices_list_as_not_ready() {
+        let ep = |pod: &str, kind: &str, terminating: bool| {
+            json!({"addresses": ["10.0.0.9"], "conditions": {"ready": false, "terminating": terminating},
+                "targetRef": {"kind": kind, "name": pod}})
+        };
+        let ready = json!({"addresses": ["10.0.0.8"], "conditions": {"ready": true}, "targetRef": {"kind": "Pod", "name": "fine"}});
+        let slices = [
+            json!({"endpoints": [ep("old", "Pod", true), ep("slow", "Pod", false), ep("vm", "VirtualMachine", false), ready]}),
+        ];
+        let texts: Vec<String> = not_ready_items("web", None, &slices).into_iter().map(|i| i.text).collect();
+        assert_eq!(texts, ["old: terminating", "slow: not ready"]);
+        // At most 20 named, then how many more.
+        let many: Vec<Value> = (0..23).map(|i| ep(&format!("p{i}"), "Pod", false)).collect();
+        let items = not_ready_items("web", None, &[json!({"endpoints": many})]);
+        assert_eq!(items.len(), 21);
+        assert_eq!(items[20].text, "and 3 more");
+        assert!(items[20].link.is_none());
+        let twenty: Vec<Value> = (0..20).map(|i| ep(&format!("p{i}"), "Pod", false)).collect();
+        assert_eq!(not_ready_items("web", None, &[json!({"endpoints": twenty})]).len(), 20);
+    }
+
+    #[test]
+    fn more_reasons_pods_are_not_ready() {
+        let failed = json!({"status": {"phase": "Failed"}});
+        assert_eq!(not_ready_reason(&failed).unwrap(), "finished (Failed)");
+        let starting = |started: bool, probes: Value| {
+            let mut spec = json!({"name": "app"});
+            for (k, v) in probes.as_object().unwrap() {
+                spec[k] = v.clone();
+            }
+            not_ready_reason(&json!({"spec": {"containers": [spec]}, "status": {"phase": "Running",
+                "containerStatuses": [{"name": "app", "ready": false, "started": started, "state": {"running": {}}}]}}))
+            .unwrap()
+        };
+        let both = json!({"startupProbe": {}, "readinessProbe": {}});
+        assert_eq!(starting(false, both.clone()), "app: startup probe not passed yet");
+        assert_eq!(starting(true, both), "app: readiness probe failing");
+        assert_eq!(starting(false, json!({"readinessProbe": {}})), "app: readiness probe failing");
+        // Gates met, containers ready: the Ready condition's own words.
+        let gated = |gate_status: &str| {
+            not_ready_reason(&json!({"spec": {"readinessGates": [{"conditionType": "example.com/lb"}]},
+                "status": {"phase": "Running", "conditions": [
+                    {"type": "Ready", "status": "False", "message": "waiting on the load balancer"},
+                    {"type": "example.com/lb", "status": gate_status}],
+                    "containerStatuses": [{"name": "app", "ready": true}]}}))
+            .unwrap()
+        };
+        assert_eq!(gated("False"), "readiness gate example.com/lb not met");
+        assert_eq!(gated("True"), "waiting on the load balancer");
+    }
+
+    #[test]
+    fn one_port_without_endpoints_names_no_port() {
+        let svc = service(http_port());
+        let w = world(&svc, vec![pod("web-1", true, http_on_8080())], vec![]);
+        let steps = check(CTX, Target::Service, &svc, &w, jiff::Timestamp::now());
+        let endpoints = steps.iter().find(|s| s.title == "Endpoints").unwrap();
+        assert_eq!(endpoints.detail, "No ready endpoint: requests have nowhere to go.");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_from_this_machine_reports_what_answered() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(b"HTTP/1.1 418 I'm a teapot\r\ncontent-length: 0\r\n\r\n").await;
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/");
+        let p = probe("127.0.0.1".into(), url.clone(), vec!["127.0.0.1".into()]).await.unwrap();
+        assert_eq!(p.resolved, Ok(vec!["127.0.0.1".parse().unwrap()]));
+        assert_eq!(p.matches, Some(true));
+        assert_eq!(p.answer.as_ref().map(|a| a.0), Ok(418));
+        let p = probe("127.0.0.1".into(), url.clone(), vec!["10.9.9.9".into()]).await.unwrap();
+        assert_eq!(p.matches, Some(false));
+        // No address to compare with.
+        let p = probe("127.0.0.1".into(), url, vec![]).await.unwrap();
+        assert_eq!(p.matches, None);
+        // Each host of the rules is tried.
+        let ing = json!({"spec": {"rules": [{"host": "127.0.0.1"}]}});
+        assert_eq!(probe_all(ing).await.len(), 1);
+    }
+
     fn state() -> impl Strategy<Value = State> {
         prop_oneof![Just(State::Ok), Just(State::Warn), Just(State::Broken), Just(State::Unknown)]
     }

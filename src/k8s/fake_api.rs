@@ -62,6 +62,41 @@ impl FakeApi {
     pub fn asked_by(&self, method: &str) -> Vec<Asked> {
         self.asked().into_iter().filter(|a| a.method == method).collect()
     }
+
+    /// A server that answers reads by their path alone.
+    pub fn by_path(answer: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static) -> Self {
+        Self::new(move |a, _| answer(&a.path))
+    }
+
+    /// A server that answers reads by their path and query (still encoded, "" without one).
+    pub fn by_query(answer: impl Fn(&str, &str) -> (u16, Value) + Send + Sync + 'static) -> Self {
+        Self::new(move |a, _| answer(&a.path, &a.query))
+    }
+
+    /// The requests so far, in order, as `path?query` (`path` without a query).
+    pub fn urls(&self) -> Vec<String> {
+        self.asked()
+            .into_iter()
+            .map(|a| if a.query.is_empty() { a.path } else { format!("{}?{}", a.path, a.query) })
+            .collect()
+    }
+
+    /// The paths asked so far, sorted, without their query.
+    pub fn paths(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.asked().into_iter().map(|a| a.path).collect();
+        out.sort();
+        out
+    }
+}
+
+/// A list of `items`, as a read answers it.
+pub fn list(items: Vec<Value>) -> (u16, Value) {
+    (200, json!({"apiVersion": "v1", "kind": "List", "metadata": {"resourceVersion": "1"}, "items": items}))
+}
+
+/// A read refused with `code` (404 is not found, 403 forbidden), as a read answers it.
+pub fn refused(code: u16) -> (u16, Value) {
+    (code, status(code, "refused"))
 }
 
 /// The API server's answer to a request it refused (or that failed), with this code.
@@ -107,10 +142,15 @@ impl tower::Service<http::Request<kube::client::Body>> for FakeApi {
                 all.iter().filter(|a| a.method == asked.method && a.path == asked.path).count()
             };
             let (code, value) = (this.answer)(&asked, n);
+            // A string is sent as it is: a log.
+            let (kind, body) = match value {
+                Value::String(text) => ("text/plain", text),
+                json => ("application/json", json.to_string()),
+            };
             let response = http::Response::builder()
                 .status(code)
-                .header(http::header::CONTENT_TYPE, "application/json")
-                .body(Full::new(Bytes::from(value.to_string())))
+                .header(http::header::CONTENT_TYPE, kind)
+                .body(Full::new(Bytes::from(body)))
                 .unwrap();
             Ok(response)
         })

@@ -514,6 +514,23 @@ fn status_color(status: &str, node: bool, cx: &App) -> Option<Hsla> {
 /// Green when all replicas/containers are ready, amber otherwise; muted for finished pods.
 fn ready_color(text: &str, row: &Row, defs: &[ColumnDef], cx: &App) -> Option<Hsla> {
     let t = cx.theme();
+    Some(match ready_tone(text, row, defs)? {
+        ReadyTone::Muted => t.muted_foreground,
+        ReadyTone::Ready => t.success,
+        ReadyTone::Short => t.warning,
+    })
+}
+
+/// How a Ready cell ("2/3") reads: all ready, some missing, or muted (a finished pod, none
+/// wanted). None when it is not a count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadyTone {
+    Muted,
+    Ready,
+    Short,
+}
+
+fn ready_tone(text: &str, row: &Row, defs: &[ColumnDef]) -> Option<ReadyTone> {
     let (ready, total) = text.split_once('/')?;
     let (ready, total) = (ready.parse::<u32>().ok()?, total.parse::<u32>().ok()?);
     let finished = defs
@@ -522,13 +539,13 @@ fn ready_color(text: &str, row: &Row, defs: &[ColumnDef], cx: &App) -> Option<Hs
         .and_then(|i| row.cells.get(i))
         .is_some_and(|s| s == "Completed" || s == "Succeeded");
     Some(if finished {
-        t.muted_foreground
+        ReadyTone::Muted
     } else if ready == total && total > 0 {
-        t.success
+        ReadyTone::Ready
     } else if total == 0 {
-        t.muted_foreground
+        ReadyTone::Muted
     } else {
-        t.warning
+        ReadyTone::Short
     })
 }
 
@@ -813,5 +830,75 @@ mod link_tests {
         assert_eq!(ready_total("1/2"), Some(2));
         assert_eq!(ready_total("Running"), None);
         assert_eq!(shown_text("web", true), "web  (deleting)");
+    }
+}
+
+#[cfg(test)]
+mod tone_tests {
+    use super::{Col, ReadyTone, Shape, default_width, link_kind_of, ready_tone};
+    use crate::k8s::{ColumnDef, Row};
+
+    fn row(status: &str) -> (Row, Vec<ColumnDef>) {
+        let defs = ["Name", "Ready", "Status"].map(|n| ColumnDef { name: n.into(), priority: 0 }).to_vec();
+        let row = Row {
+            uid: "u".into(),
+            name: "x".into(),
+            namespace: None,
+            created: None,
+            cells: vec!["x".into(), String::new(), status.into()],
+            labels: "".into(),
+            deleting: false,
+            deleted_at: None,
+        };
+        (row, defs)
+    }
+
+    #[test]
+    fn ready_counts_read_as_ready_short_or_muted() {
+        let tone = |text: &str, status: &str| {
+            let (row, defs) = row(status);
+            ready_tone(text, &row, &defs)
+        };
+        assert_eq!(tone("2/2", "Running"), Some(ReadyTone::Ready));
+        assert_eq!(tone("1/2", "Running"), Some(ReadyTone::Short));
+        assert_eq!(tone("2/1", "Running"), Some(ReadyTone::Short));
+        assert_eq!(tone("0/0", "Running"), Some(ReadyTone::Muted));
+        // A finished pod: its containers are not ready, and need not be.
+        assert_eq!(tone("0/1", "Completed"), Some(ReadyTone::Muted));
+        assert_eq!(tone("0/1", "Succeeded"), Some(ReadyTone::Muted));
+        assert_eq!(tone("0/1", "Error"), Some(ReadyTone::Short));
+        assert_eq!(tone("Running", "Running"), None);
+    }
+
+    #[test]
+    fn columns_that_name_objects_link_to_them() {
+        for (header, kind) in [
+            ("ConfigMapName", "configmaps"),
+            ("Service", "services"),
+            ("ServiceAccount", "serviceaccounts"),
+            ("Pod", "pods"),
+            ("Deployment", "deployments"),
+            ("StatefulSet", "statefulsets"),
+            ("Claim", "persistentvolumeclaims"),
+            ("Volume", "persistentvolumes"),
+            ("StorageClass", "storageclasses"),
+            ("SecretStore", "secretstores"),
+            ("ClusterSecretStore", "clustersecretstores"),
+        ] {
+            assert_eq!(link_kind_of(header), Some(kind), "{header}");
+        }
+        assert_eq!(link_kind_of("Age"), None);
+    }
+
+    #[test]
+    fn wide_columns_for_long_values() {
+        let w = |col, name| default_width(col, name, Shape::Other, false);
+        assert_eq!(w(Col::Cell(0), "Name"), 340.);
+        assert_eq!(w(Col::Cell(5), "Message"), 640.);
+        assert_eq!(w(Col::Cell(4), "Object"), 320.);
+        assert_eq!(w(Col::Cell(1), "Last Seen"), 90.);
+        assert_eq!(w(Col::Cell(2), "Type"), 90.);
+        assert_eq!(w(Col::Namespace, "Namespace"), 170.);
+        assert_eq!(w(Col::Context, "Context"), 170.);
     }
 }

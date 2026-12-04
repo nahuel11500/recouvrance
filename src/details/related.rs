@@ -608,4 +608,42 @@ mod tests {
         assert!(!keep(&mounting("other")));
         assert!(!keep(&json!({ "spec": {} })));
     }
+
+    #[test]
+    fn budgets_policies_and_jobs_select_their_pods() {
+        let pods = [pod("shop", "a")];
+        let labelled = json!({ "spec": { "selector": { "matchLabels": { "app": "shop" } },
+            "podSelector": { "matchLabels": { "app": "shop" } } } });
+        for (group, k) in [("policy", "PodDisruptionBudget"), ("networking.k8s.io", "NetworkPolicy"), ("batch", "Job")]
+        {
+            assert_eq!(
+                usage_scope(&kind(group, k), &labelled, &pods),
+                Some(("shop".into(), Some("app=shop".into()))),
+                "{k}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pod_spec_references_secrets_and_config_maps_by_kind() {
+        let spec = json!({"volumes": [{"name": "v", "secret": {"secretName": "tls"}}],
+            "containers": [{"name": "app", "envFrom": [{"configMapRef": {"name": "settings"}}]}]});
+        assert!(super::references(&spec, "tls", true));
+        assert!(!super::references(&spec, "tls", false));
+        assert!(super::references(&spec, "settings", false));
+        assert!(!super::references(&spec, "settings", true));
+        assert!(!super::references(&spec, "other", true));
+    }
+
+    #[test]
+    fn the_names_a_page_charts_and_shows() {
+        let pods = [
+            json!({"metadata": {"name": "done"}, "status": {"phase": "Succeeded"}}),
+            json!({"metadata": {"name": "web-1"}, "status": {"phase": "Running"}}),
+        ];
+        assert_eq!(super::chart_pod_names(&pods), ["web-1"]);
+        let p = json!({"spec": {"initContainers": [{"name": "migrate"}], "containers": [{"name": "app"}]}});
+        let names: Vec<String> = super::container_names(&p).into_iter().map(|(n, _)| n).collect();
+        assert!(names.contains(&"app".to_string()) && names.contains(&"migrate".to_string()), "{names:?}");
+    }
 }

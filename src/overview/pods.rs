@@ -1063,4 +1063,53 @@ mod tests {
         assert_eq!((rows[0].cpu[0], rows[0].mem[0]), (Some(3.), Some(5120.)));
         assert_eq!(rows[1].cpu[0], None, "same name in another namespace is another pod");
     }
+
+    #[test]
+    fn downward_api_fields_read_from_the_pod() {
+        let pod = json!({
+            "metadata": {"name": "web-1", "namespace": "shop", "uid": "u-1", "labels": {"app": "web"}},
+            "spec": {"nodeName": "n1", "serviceAccountName": "web-sa"},
+            "status": {"podIP": "10.0.0.5", "hostIP": "192.0.2.1"},
+        });
+        for (path, value) in [
+            ("metadata.name", "web-1"),
+            ("metadata.namespace", "shop"),
+            ("metadata.uid", "u-1"),
+            ("spec.nodeName", "n1"),
+            ("spec.serviceAccountName", "web-sa"),
+            ("status.podIP", "10.0.0.5"),
+            ("status.hostIP", "192.0.2.1"),
+            ("metadata.labels['app']", "web"),
+        ] {
+            assert_eq!(field_ref(&pod, path), Some(value), "{path}");
+        }
+    }
+
+    #[test]
+    fn pod_status_names_a_reason_a_signal_or_an_exit_code() {
+        use super::pod_status;
+        let init = |state: serde_json::Value| {
+            pod_status(&json!({"spec": {"initContainers": [{}]}, "status": {"phase": "Pending",
+                "initContainerStatuses": [{"state": state}]}}))
+        };
+        assert_eq!(init(json!({"terminated": {"reason": "OOMKilled", "exitCode": 137}})), "Init:OOMKilled");
+        assert_eq!(init(json!({"terminated": {"reason": "", "signal": 9, "exitCode": 137}})), "Init:Signal:9");
+        assert_eq!(init(json!({"terminated": {"signal": 0, "exitCode": 2}})), "Init:ExitCode:2");
+        assert_eq!(init(json!({"waiting": {"reason": "PodInitializing"}})), "Init:0/1");
+        let app = |state: serde_json::Value| {
+            pod_status(&json!({"status": {"phase": "Running", "containerStatuses": [{"state": state}]}}))
+        };
+        assert_eq!(app(json!({"terminated": {"reason": "", "signal": 15, "exitCode": 143}})), "Signal:15");
+        assert_eq!(app(json!({"terminated": {"signal": 0, "exitCode": 3}})), "ExitCode:3");
+        // A container that completed beside one running: running when that one is ready.
+        let beside = |ready: bool| {
+            pod_status(&json!({"status": {"phase": "Running",
+                "conditions": [{"type": "Ready", "status": if ready { "True" } else { "False" }}],
+                "containerStatuses": [
+                    {"ready": ready, "state": {"running": {}}},
+                    {"ready": false, "state": {"terminated": {"reason": "Completed", "exitCode": 0}}}]}}))
+        };
+        assert_eq!(beside(true), "Running");
+        assert_eq!(beside(false), "Completed");
+    }
 }

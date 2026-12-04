@@ -931,4 +931,53 @@ mod tests {
             assert!(crate::status::true_is_good(ty), "{ty}");
         }
     }
+
+    #[test]
+    fn pages_with_a_pods_table() {
+        use crate::k8s::Kind;
+        for (group, kind) in [
+            ("", "Node"),
+            ("networking.k8s.io", "NetworkPolicy"),
+            ("", "PersistentVolumeClaim"),
+            ("", "Service"),
+            ("", "ServiceAccount"),
+            ("policy", "PodDisruptionBudget"),
+            ("apps", "Deployment"),
+            ("apps", "DaemonSet"),
+            ("batch", "Job"),
+        ] {
+            assert!(super::lists_pods(&Kind::fake(group, kind)), "{kind}");
+        }
+        for (group, kind) in [("batch", "CronJob"), ("", "ConfigMap"), ("", "Pod"), ("example.com", "Service")] {
+            assert!(!super::lists_pods(&Kind::fake(group, kind)), "{group} {kind}");
+        }
+    }
+
+    #[test]
+    fn any_object_flattens_to_rows() {
+        let v = json!({
+            "conditions": [{"type": "Ready"}],
+            "deep": {"b": {"c": {"d": {"e": {"f": 1}}}}},
+            "list": ["x", 2, true],
+            "mixed": [1, {"a": 1}],
+            "n": 3,
+            "none": null,
+            "on": false,
+            "text": "hi",
+        });
+        let mut rows = Vec::new();
+        super::flatten("", &v, 0, &mut rows);
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("deep.b.c.d", "1 field (see YAML)"),
+                ("list", "x, 2, true"),
+                ("mixed", "2 items (see YAML)"),
+                ("n", "3"),
+                ("on", "false"),
+                ("text", "hi"),
+            ]
+        );
+    }
 }
