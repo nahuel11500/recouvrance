@@ -143,60 +143,14 @@ impl KubeMcp {
             Err(e) => return call.finish(Err(e)),
         };
         // Rows are filtered by the same rules, per namespace and name.
-        let policy = call.policy();
-        let visible: Vec<_> = rows
-            .iter()
-            .filter(|r| {
-                call.may_see(&access_for(&kind, &p.context, Verb::List, r.namespace.clone(), Some(r.name.clone())))
-            })
-            .collect();
-        let hidden = rows.len() - visible.len();
-        let wide = p.wide.unwrap_or(false);
-        let cols: Vec<usize> = (0..defs.len()).filter(|&i| wide || defs[i].priority == 0).collect();
-        let show_ns = kind.namespaced && p.namespace.is_none();
-        let mut headers: Vec<String> = Vec::new();
-        if show_ns {
-            headers.push("NAMESPACE".into());
-        }
-        headers.extend(cols.iter().map(|&i| defs[i].name.to_uppercase()));
-        let max = policy.max_rows as usize;
-        let table_rows: Vec<Vec<String>> = visible
-            .iter()
-            .take(max)
-            .map(|r| {
-                let mut row = Vec::new();
-                if show_ns {
-                    row.push(r.namespace.clone().unwrap_or_default());
-                }
-                row.extend(cols.iter().map(|&i| {
-                    if defs[i].name == "Age" {
-                        r.created.map_or_default(k8s::age)
-                    } else {
-                        r.cells.get(i).cloned().unwrap_or_default()
-                    }
-                }));
-                row
-            })
-            .collect();
-        let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
-        let mut out = if table_rows.is_empty() {
-            "No resources found.".to_string()
-        } else {
-            format_table(&header_refs, &table_rows)
-        };
-        if visible.len() > max {
-            out.push_str(&format!(
-                "\n… {} more not shown (limit {max}); narrow with namespace or selectors.",
-                visible.len() - max
-            ));
-        }
-        if hidden > 0 {
-            out.push_str(&format!(
-                "\n({} you may not access {} omitted.)",
-                crate::plural::count(hidden, "item"),
-                crate::plural::pick(hidden, "was", "were")
-            ));
-        }
+        let out = list_output(
+            &defs,
+            &rows,
+            kind.namespaced && p.namespace.is_none(),
+            p.wide.unwrap_or(false),
+            call.policy().max_rows as usize,
+            |r| call.may_see(&access_for(&kind, &p.context, Verb::List, r.namespace.clone(), Some(r.name.clone()))),
+        );
         call.finish(Ok(out))
     }
 
@@ -889,6 +843,62 @@ impl KubeMcp {
     }
 }
 
+/// What `list_resources` returns: the rows `may_see` lets through, `max` of them at most,
+/// with the columns kubectl prints (every one with `wide`, an `Age` from the creation time),
+/// a NAMESPACE column first with `show_ns`, and how many were cut or hidden.
+fn list_output(
+    defs: &[k8s::ColumnDef],
+    rows: &[std::sync::Arc<k8s::Row>],
+    show_ns: bool,
+    wide: bool,
+    max: usize,
+    may_see: impl Fn(&k8s::Row) -> bool,
+) -> String {
+    let visible: Vec<_> = rows.iter().filter(|r| may_see(r)).collect();
+    let hidden = rows.len() - visible.len();
+    let cols: Vec<usize> = (0..defs.len()).filter(|&i| wide || defs[i].priority == 0).collect();
+    let mut headers: Vec<String> = Vec::new();
+    if show_ns {
+        headers.push("NAMESPACE".into());
+    }
+    headers.extend(cols.iter().map(|&i| defs[i].name.to_uppercase()));
+    let table_rows: Vec<Vec<String>> = visible
+        .iter()
+        .take(max)
+        .map(|r| {
+            let mut row = Vec::new();
+            if show_ns {
+                row.push(r.namespace.clone().unwrap_or_default());
+            }
+            row.extend(cols.iter().map(|&i| {
+                if defs[i].name == "Age" {
+                    r.created.map_or_default(k8s::age)
+                } else {
+                    r.cells.get(i).cloned().unwrap_or_default()
+                }
+            }));
+            row
+        })
+        .collect();
+    let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
+    let mut out =
+        if table_rows.is_empty() { "No resources found.".to_string() } else { format_table(&header_refs, &table_rows) };
+    if visible.len() > max {
+        out.push_str(&format!(
+            "\n… {} more not shown (limit {max}); narrow with namespace or selectors.",
+            visible.len() - max
+        ));
+    }
+    if hidden > 0 {
+        out.push_str(&format!(
+            "\n({} you may not access {} omitted.)",
+            crate::plural::count(hidden, "item"),
+            crate::plural::pick(hidden, "was", "were")
+        ));
+    }
+    out
+}
+
 /// Most requests one `check_access` call checks.
 const MAX_CHECKS: usize = 20;
 
@@ -1114,8 +1124,11 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{KubeMcp, Measured, NEVER_ASKS, Policy, container_lines, dry_run_tools, measured, permissions};
-    use crate::k8s::Kind;
+    use super::{
+        KubeMcp, Measured, NEVER_ASKS, PlannedRequest, Policy, container_lines, dry_run_tools, list_output, measured,
+        permissions, planned, usage_table,
+    };
+    use crate::k8s::{self, Kind};
 
     /// `my_permissions` names every tool whose input takes `dry_run`, and no other: a list kept
     /// by hand named 5 of 13 (#843).
@@ -1230,5 +1243,94 @@ mod tests {
              Sidecar container proxy-sidecar: running, ready=true, restarts=1\n\
              Ephemeral container debugger: no status yet\n"
         );
+    }
+
+    fn row(ns: &str, name: &str, created: jiff::Timestamp) -> std::sync::Arc<k8s::Row> {
+        std::sync::Arc::new(k8s::Row {
+            uid: format!("uid-{name}"),
+            name: name.into(),
+            namespace: Some(ns.into()),
+            created: Some(created),
+            cells: vec![name.into(), "Running".into(), "node-1".into(), "cell-age".into()],
+            labels: "".into(),
+            deleting: false,
+            deleted_at: None,
+        })
+    }
+
+    /// The words of each line of a table.
+    fn words(text: &str) -> Vec<Vec<String>> {
+        text.lines().map(|l| l.split_whitespace().map(String::from).collect()).collect()
+    }
+
+    /// A list shows only the rows the rules let the agent see, says how many it hid, and cuts
+    /// at the agent's row limit, saying how many more there are.
+    #[test]
+    fn a_list_shows_the_rows_allowed_up_to_the_limit_and_says_what_it_left_out() {
+        let def = |name: &str, priority| k8s::ColumnDef { name: name.into(), priority };
+        let defs = [def("Name", 0), def("Status", 0), def("Node", 1), def("Age", 0)];
+        let created = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(72);
+        let rows =
+            [row("app", "a", created), row("app", "b", created), row("app", "c", created), row("hidden", "d", created)];
+        let see = |r: &k8s::Row| r.namespace.as_deref() != Some("hidden");
+        let out = list_output(&defs, &rows, true, false, 10, see);
+        let w = words(&out);
+        // A NAMESPACE column first, the columns kubectl prints but wide ones, the age from the
+        // creation time rather than the cell.
+        assert_eq!(w[0], ["NAMESPACE", "NAME", "STATUS", "AGE"], "{out}");
+        assert_eq!(w[1], ["app", "a", "Running", "3d"], "{out}");
+        assert_eq!(w.len(), 5, "{out}");
+        assert!(!out.contains("hidden"), "{out}");
+        assert!(out.ends_with("\n(1 item you may not access was omitted.)"), "{out}");
+        assert!(!out.contains("more not shown"), "{out}");
+
+        // Exactly the limit: nothing said about more. Wide: every column.
+        let out = list_output(&defs, &rows, false, true, 3, see);
+        let w = words(&out);
+        assert_eq!(w[0], ["NAME", "STATUS", "NODE", "AGE"], "{out}");
+        assert_eq!(w.len(), 5, "{out}");
+        assert!(!out.contains("more not shown"), "{out}");
+        // Past it: the rest counted, of the rows the agent may see only.
+        let out = list_output(&defs, &rows, false, false, 1, |_| true);
+        assert_eq!(words(&out).len(), 3, "{out}");
+        assert!(out.ends_with("\n… 3 more not shown (limit 1); narrow with namespace or selectors."), "{out}");
+        let out = list_output(&defs, &rows, false, false, 1, see);
+        assert!(out.contains("\n… 2 more not shown (limit 1);"), "{out}");
+        assert!(out.ends_with("(1 item you may not access was omitted.)"), "{out}");
+
+        // Nothing the agent may see.
+        let out = list_output(&defs, &rows, false, false, 10, |_| false);
+        assert_eq!(out, "No resources found.\n(4 items you may not access were omitted.)");
+        assert_eq!(list_output(&defs, &[], false, false, 10, |_| true), "No resources found.");
+    }
+
+    #[test]
+    fn usage_history_sums_up_each_series_and_sets_it_against_requests_and_limits() {
+        // 10m to 1000m, the last one 500m.
+        let cpu: Vec<(i64, f64)> =
+            (51..=100).chain(1..=50).enumerate().map(|(t, i)| (t as i64, f64::from(i) / 100.0)).collect();
+        let mib = 1024.0 * 1024.0;
+        let mem = vec![(0, 100.0 * mib), (1, 300.0 * mib), (2, 200.0 * mib)];
+        let out = usage_table(&cpu, &mem, (Some(250.0), None), (Some(256.0 * mib), Some(2048.0 * mib)), ["REQ", "LIM"]);
+        let w = words(&out);
+        assert_eq!(w[0], ["MIN", "AVG", "P95", "MAX", "LAST", "REQ", "LIM"], "{out}");
+        assert_eq!(w[1], ["cpu", "10m", "505m", "960m", "1.00", "500m", "250m", "-"], "{out}");
+        assert_eq!(w[2], ["memory", "100Mi", "200Mi", "300Mi", "300Mi", "200Mi", "256Mi", "2.00Gi"], "{out}");
+        // No samples: nothing made up.
+        let out = usage_table(&Vec::new(), &mem, (None, None), (None, None), ["REQ", "LIM"]);
+        assert_eq!(words(&out)[1], ["cpu", "-", "-", "-", "-", "-", "-", "-"], "{out}");
+    }
+
+    #[test]
+    fn a_request_that_could_not_be_checked_is_said_as_written() {
+        let r = |namespace: Option<&str>, name: Option<&str>| PlannedRequest {
+            context: "dev".into(),
+            verb: "delete".into(),
+            kind: "pods".into(),
+            namespace: namespace.map(String::from),
+            name: name.map(String::from),
+        };
+        assert_eq!(planned(&r(Some("app"), Some("web"))), "delete pods web -n app --context dev");
+        assert_eq!(planned(&r(None, None)), "delete pods --context dev");
     }
 }

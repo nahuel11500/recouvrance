@@ -281,14 +281,17 @@ async fn applied(client: &Client, objects: &[Object]) -> Vec<Section> {
     // future fail its `Send` check (rust-lang/rust#102211).
     let each: Vec<_> = shown.iter().map(|object| applied_one(client.clone(), object.clone())).collect();
     let mut sections: Vec<Section> = futures::stream::iter(each).buffered(AT_ONCE).collect().await;
-    let more = objects.len() - shown.len();
-    if more > 0 {
-        sections.push(Section {
-            title: format!("{} not worked out", plural::count(more, "more object")),
-            ..Section::default()
-        });
-    }
+    sections.extend(not_worked_out(objects.len(), shown.len()));
     sections
+}
+
+/// The objects of a manifest past those worked out, counted: `objects` in all, `shown` worked out.
+fn not_worked_out(objects: usize, shown: usize) -> Option<Section> {
+    let more = objects - shown;
+    (more > 0).then(|| Section {
+        title: format!("{} not worked out", plural::count(more, "more object")),
+        ..Section::default()
+    })
 }
 
 /// One object of a manifest as a dry run applies it.
@@ -1003,6 +1006,80 @@ mod tests {
         let p = Preview::of(vec![long(300), long(300)]);
         assert_eq!(p.sections[0].diff.len(), 300);
         assert!(p.sections[1].diff.is_empty() && p.sections[1].lines.len() == 1);
+    }
+
+    /// A Secret's values stay hidden whether the kind asked for says Secret or only the object
+    /// that came back does; a core `v1` Secret only.
+    #[test]
+    fn a_secret_is_known_by_its_kind_or_by_what_came_back() {
+        let secrets = Kind::fake("", "Secret");
+        let cms = Kind::fake("", "ConfigMap");
+        assert!(is_secret(&secrets, &json!({})));
+        assert!(is_secret(&cms, &json!({"apiVersion": "v1", "kind": "Secret"})));
+        assert!(!is_secret(&cms, &json!({"apiVersion": "v1", "kind": "ConfigMap"})));
+        assert!(!is_secret(&cms, &json!({"apiVersion": "example.com/v1", "kind": "Secret"})));
+        // A patch of what turns out to be a Secret.
+        let secret =
+            |v: &str| json!({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "db"}, "data": {"pw": v}});
+        let s = patched("Secret app/db", &cms, &secret("b2xkLXZhbHVl"), Ok(secret("bmV3LXZhbHVl")));
+        let text = Preview::of(vec![s]).text();
+        assert!(!text.contains("b2xkLXZhbHVl") && !text.contains("bmV3LXZhbHVl"), "{text}");
+        assert!(text.contains("data.pw: changed (value hidden)"), "{text}");
+    }
+
+    /// An object whose dry run failed is named, with why.
+    #[test]
+    fn a_failed_dry_run_says_which_object_and_why() {
+        let s = patched("ConfigMap app/cfg", &Kind::fake("", "ConfigMap"), &json!({}), Err(anyhow::anyhow!("denied")));
+        assert_eq!(s.title, "ConfigMap app/cfg");
+        assert_eq!(s.note.as_deref(), Some("the dry run failed: denied"));
+        assert!(s.lines.is_empty() && s.diff.is_empty());
+    }
+
+    #[test]
+    fn a_cluster_scoped_object_is_named_without_a_namespace() {
+        let mut role = Kind::fake("rbac.authorization.k8s.io", "ClusterRole");
+        role.namespaced = false;
+        assert_eq!(object_label(&role, Some("app"), "reader"), "ClusterRole reader");
+        assert_eq!(object_label(&Kind::fake("", "ConfigMap"), Some("app"), "cfg"), "ConfigMap app/cfg");
+        assert_eq!(object_label(&Kind::fake("", "ConfigMap"), None, "cfg"), "ConfigMap cfg");
+    }
+
+    #[test]
+    fn the_log_text_is_cut_on_a_character_boundary_within_its_limit() {
+        let cut = cap("é".repeat(10), 5);
+        assert_eq!(cut, "éé\n… (cut at 0 KB)");
+        assert_eq!(cap("é".repeat(2), 4), "éé");
+    }
+
+    /// Limits count what fits: a diff of exactly the lines left is shown, as are exactly
+    /// `SHOWN_NAMES` names and `SHOWN_RESOURCES` resources, and `MAX_OBJECTS` objects.
+    #[test]
+    fn what_fits_a_limit_exactly_is_shown_whole() {
+        let long =
+            |n: usize| Section { title: "o".into(), diff: vec![DiffLine::Added("x".into()); n], ..Section::default() };
+        let p = Preview::of(vec![long(DIFF_LINES), long(1)]);
+        assert_eq!(p.sections[0].diff.len(), DIFF_LINES);
+        assert!(p.sections[0].lines.is_empty());
+        assert!(p.sections[1].diff.is_empty() && p.sections[1].lines.len() == 1);
+        assert_eq!(few(&["a", "b", "c"].map(String::from)), "a, b, c");
+        let app = |n: usize| {
+            let resources: Vec<Value> = (0..n)
+                .map(|i| json!({"version": "v1", "kind": "ConfigMap", "namespace": "shop", "name": format!("c{i}"), "status": "OutOfSync", "health": {"status": "Healthy"}}))
+                .collect();
+            json!({"metadata": {"name": "web", "namespace": "argocd"}, "status": {"resources": resources}})
+        };
+        let lines = sync_section(&app(SHOWN_RESOURCES), &SyncRequest::default()).lines;
+        assert!(lines.iter().any(|l| l == &format!("out of sync: {SHOWN_RESOURCES} resources")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.starts_with("… ")), "{lines:?}");
+        let lines = sync_section(&app(SHOWN_RESOURCES + 2), &SyncRequest::default()).lines;
+        assert_eq!(lines.last().map(String::as_str), Some("… 2 more"), "{lines:?}");
+        assert_eq!(lines.iter().filter(|l| l.starts_with("ConfigMap shop/")).count(), SHOWN_RESOURCES);
+        assert_eq!(not_worked_out(MAX_OBJECTS, MAX_OBJECTS), None);
+        assert_eq!(
+            not_worked_out(MAX_OBJECTS + 3, MAX_OBJECTS).map(|s| s.title),
+            Some("3 more objects not worked out".into())
+        );
     }
 
     #[test]

@@ -2163,4 +2163,87 @@ mod tests {
         let long = client_label(Some(&Implementation::new("x".repeat(500), "9".repeat(500))), None).unwrap();
         assert!(long.chars().count() <= 2 * (MAX_CLIENT_CHARS + 1) + 1, "{long}");
     }
+
+    /// A request is said the way the rules read it, in refusals and approval banners.
+    #[test]
+    fn a_request_is_described_with_its_scope() {
+        let cms = kind("", "v1", "ConfigMap", "configmaps", true);
+        let a = access_for(&cms, "dev", Verb::Delete, Some("app".into()), Some("cfg".into()));
+        assert_eq!(describe(&a), "delete configmaps cfg -n app --context dev");
+        let all = access_for(&cms, "dev", Verb::List, None, None);
+        assert_eq!(describe(&all), "list configmaps (all namespaces / cluster) --context dev");
+        assert_eq!(read_only_reason(&a), "delete configmaps cfg -n app --context dev — context \"dev\" is read-only");
+    }
+
+    /// A cluster-scoped kind is checked as one: a namespace the agent passed for it is left
+    /// out, so a rule for that namespace doesn't cover it.
+    #[test]
+    fn a_cluster_scoped_object_is_in_no_namespace() {
+        let nodes = kind("", "v1", "Node", "nodes", false);
+        let a = access_for(&nodes, "dev", Verb::Get, Some("app".into()), Some("n1".into()));
+        assert_eq!((a.namespace.as_deref(), a.cluster_scoped), (None, true));
+        let cms = kind("", "v1", "ConfigMap", "configmaps", true);
+        let a = access_for(&cms, "dev", Verb::Get, Some("app".into()), Some("cfg".into()));
+        assert_eq!((a.namespace.as_deref(), a.cluster_scoped), (Some("app"), false));
+        assert_eq!(a.resource_aliases, ["configmaps", "configmap"]);
+        let in_app = super::super::Rule {
+            effect: Mode::Allow,
+            verbs: vec!["get".into()],
+            resources: vec!["*".into()],
+            namespaces: vec!["app".into()],
+            contexts: vec!["*".into()],
+            names: vec!["*".into()],
+            ..Default::default()
+        };
+        let p = Policy { rules: vec![in_app], ..Default::default() };
+        assert_eq!(p.decide(&a).mode, Mode::Allow);
+        let node = access_for(&nodes, "dev", Verb::Get, Some("app".into()), Some("n1".into()));
+        assert_ne!(p.decide(&node).mode, Mode::Allow);
+    }
+
+    /// A manifest's Secrets are masked in the banner and in the log's hash, whether the kind
+    /// asked for or the object itself says Secret; other objects are shown as they are.
+    #[test]
+    fn a_manifest_s_secrets_are_masked_in_the_banner_and_the_log() {
+        let secrets = kind("", "v1", "Secret", "secrets", true);
+        let cms = kind("", "v1", "ConfigMap", "configmaps", true);
+        let doc = |kind: Option<&str>, value: &str| {
+            let mut d = json!({"apiVersion": "v1", "metadata": {"name": "x"}, "data": {"key": value}});
+            if let Some(k) = kind {
+                d["kind"] = k.into();
+            }
+            d
+        };
+        let planned = |k: &Kind, d| vec![(k.clone(), Some("app".to_string()), "x".to_string(), d)];
+        for masked in [planned(&secrets, doc(None, "c2VjcmV0")), planned(&cms, doc(Some("Secret"), "c2VjcmV0"))] {
+            let summary = manifest_summary(&masked);
+            assert!(!summary.contains("c2VjcmV0"), "{summary}");
+        }
+        let shown = manifest_summary(&planned(&cms, doc(Some("ConfigMap"), "plain")));
+        assert!(shown.starts_with("Objects:\n  ConfigMap app/x\n---\n"), "{shown}");
+        assert!(shown.contains("plain") && shown.ends_with('\n') && !shown.contains("\n\n"), "{shown}");
+        // The log keeps a hash of what the banner shows: the same for a Secret whatever its
+        // values (nothing to guess them from), different for other objects.
+        for k in [&secrets, &cms] {
+            let kind_field = (k.ar.kind == "ConfigMap").then_some("Secret");
+            let one = manifest_objects(&planned(k, doc(kind_field, "b25l")));
+            let two = manifest_objects(&planned(k, doc(kind_field, "dHdv")));
+            assert_eq!(one, two);
+            assert!(one[0].starts_with(&format!("{} app/x sha256:", k.ar.kind)), "{one:?}");
+        }
+        let one = manifest_objects(&planned(&cms, doc(Some("ConfigMap"), "one")));
+        let two = manifest_objects(&planned(&cms, doc(Some("ConfigMap"), "two")));
+        assert_ne!(one, two);
+    }
+
+    /// After a refusal, the agent is told not to retry; after a timeout, to call again; after
+    /// anything else, nothing more.
+    #[test]
+    fn a_refused_call_says_what_to_do_next() {
+        assert!(rejected_hint(Answer::Rejected).contains("don't retry"));
+        assert!(rejected_hint(Answer::TimedOut).contains("Call again"));
+        for a in [Answer::Approved, Answer::SwitchedOff, Answer::Abandoned] {
+            assert_eq!(rejected_hint(a), "", "{a:?}");
+        }
+    }
 }

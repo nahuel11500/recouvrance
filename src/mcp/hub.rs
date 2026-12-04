@@ -191,14 +191,7 @@ impl Hub {
         if let Some(e) = &config_error {
             eprintln!("{e}");
         }
-        for agent in &mut config.agents {
-            agent.policy.migrate();
-            // Saved before the GitOps verbs. rules.yaml, when it exists, says itself whether
-            // its rules are that old (`rules_file::apply_upgrading`).
-            if config.version < GITOPS_VERBS_VERSION {
-                agent.policy.add_gitops_verbs();
-            }
-        }
+        upgrade_rules(&mut config);
         let audit = load_audit_tail(&audit_path());
         Arc::new(Self::new(config, audit, config_error, rules_file::path().exists()))
     }
@@ -935,6 +928,19 @@ fn reload_due(now: &Result<Option<String>, String>, failed: Option<&str>, seen: 
     }
 }
 
+/// The rules of agents.json as read, in this version's terms: settings from before rules
+/// turned into rules, and the GitOps verbs added to the rules saved before them.
+fn upgrade_rules(config: &mut Config) {
+    for agent in &mut config.agents {
+        agent.policy.migrate();
+        // Saved before the GitOps verbs. rules.yaml, when it exists, says itself whether
+        // its rules are that old (`rules_file::apply_upgrading`).
+        if config.version < GITOPS_VERBS_VERSION {
+            agent.policy.add_gitops_verbs();
+        }
+    }
+}
+
 fn rediscovery_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|t| now.duration_since(t) >= REDISCOVER_EVERY)
 }
@@ -1308,5 +1314,291 @@ mod tests {
         note_new(&mut new, many, now + NEW_CRD_FOR);
         assert_eq!(new.len(), MAX_NEW_KINDS);
         assert_eq!(new.first().map(|(k, _)| k.ar.kind.clone()), Some("K10".to_string()));
+    }
+
+    #[test]
+    fn only_crds_applied_lately_count_as_new() {
+        let cluster = Cluster::default();
+        let now = Instant::now();
+        let Some(long_ago) = now.checked_sub(NEW_CRD_FOR + Duration::from_secs(1)) else { return };
+        lock(&cluster.new_kinds).extend([(Kind::fake("a.io", "Fresh"), now), (Kind::fake("a.io", "Old"), long_ago)]);
+        let names: Vec<String> = new_kinds(&cluster).into_iter().map(|k| k.ar.kind).collect();
+        assert_eq!(names, ["Fresh"]);
+    }
+
+    fn approval(access: Access, tool: &str, dry_run: bool, once_only: bool) -> Approval {
+        Approval {
+            id: 1,
+            agent_id: agent().id,
+            agent: agent().name,
+            tool: tool.into(),
+            summary: String::new(),
+            detail: None,
+            preview: None,
+            access,
+            dry_run,
+            once_only,
+            deadline: Instant::now(),
+        }
+    }
+
+    /// "Always allow this" and "Allow for 1h" add a rule that allows the request approved, and
+    /// nothing else; the hour's rule ends after an hour. A dry run or an Argo CD sync makes no
+    /// rule (the banner then offers neither).
+    #[test]
+    fn approving_always_or_for_an_hour_allows_exactly_that_request() {
+        let delete = |name: &str| Access {
+            context: "c".into(),
+            verb: Verb::Delete,
+            resource: "configmaps".into(),
+            namespace: Some("app".into()),
+            name: Some(name.into()),
+            ..Access::default()
+        };
+        let a = approval(delete("cfg"), "delete_resource", false, false);
+        let before = jiff::Timestamp::now();
+        for (rule, hour) in [(a.as_rule(), false), (a.as_rule_for_an_hour(), true)] {
+            let rule = rule.unwrap();
+            assert_eq!(rule.effect, Mode::Allow);
+            let policy = Policy { rules: vec![rule.clone()], ..Policy::default() };
+            assert_eq!(policy.decide(&delete("cfg")).mode, Mode::Allow);
+            assert_eq!(policy.decide(&delete("other")).mode, Mode::Deny);
+            let other_ns = Access { namespace: Some("prod".into()), ..delete("cfg") };
+            assert_eq!(policy.decide(&other_ns).mode, Mode::Deny);
+            if hour {
+                let ends = rule.expires.unwrap();
+                let hour = jiff::SignedDuration::from_hours(1);
+                assert!(ends >= before + hour && ends <= jiff::Timestamp::now() + hour, "{ends}");
+            } else {
+                assert_eq!(rule.expires, None);
+            }
+        }
+        for narrower in
+            [approval(delete("cfg"), "delete_resource", true, false), approval(delete("cfg"), "gitops", false, true)]
+        {
+            assert_eq!(narrower.as_rule(), None);
+            assert_eq!(narrower.as_rule_for_an_hour(), None);
+        }
+    }
+
+    /// An Argo CD sync, terminate or rollback is approved once: its `sync` verb would allow
+    /// every prune and rollback of the Application.
+    #[test]
+    fn a_gitops_sync_is_approved_only_once() {
+        for action in ["sync", "terminate", "rollback"] {
+            assert!(Approval::only_once("gitops", &serde_json::json!({"action": action})), "{action}");
+        }
+        assert!(!Approval::only_once("gitops", &serde_json::json!({"action": "refresh"})));
+        assert!(!Approval::only_once("delete_resource", &serde_json::json!({"action": "sync"})));
+    }
+
+    #[test]
+    fn rules_saved_before_the_gitops_verbs_get_them_once() {
+        let ask_patch = || Agent {
+            policy: Policy { rules: vec![rules_file::parse_rule(Mode::Ask, "patch *").unwrap()], ..Policy::default() },
+            ..agent()
+        };
+        let verbs = |c: &Config| c.agents[0].policy.rules[0].verbs.clone();
+        let mut old = Config { agents: vec![ask_patch()], version: GITOPS_VERBS_VERSION - 1, ..Config::default() };
+        upgrade_rules(&mut old);
+        assert_eq!(verbs(&old), ["patch", "refresh", "sync", "suspend"]);
+        let mut current = Config { agents: vec![ask_patch()], version: GITOPS_VERBS_VERSION, ..Config::default() };
+        upgrade_rules(&mut current);
+        assert_eq!(verbs(&current), ["patch"]);
+    }
+
+    /// A rules.yaml whose upgrade can't be written keeps agents.json below the version that
+    /// writes the sections of agents from before 0.3.0, if it was, so they are written once
+    /// the file can be.
+    #[test]
+    fn an_unwritten_upgrade_keeps_the_sections_still_to_write() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (version, after) in [(SECTIONS_VERSION - 1, SECTIONS_VERSION - 1), (SECTIONS_VERSION, CONFIG_VERSION)] {
+            let dir = crate::mcp::test_dir();
+            std::fs::write(dir.join("rules.yaml"), "agents:\n  ci:\n    ask: [\"patch *\"]\n").unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let root = std::fs::write(dir.join("probe"), "").is_ok();
+            if !root {
+                let hub = Hub::for_test_in(Vec::new(), &dir);
+                write(&hub.config).version = version;
+                let _ = hub.apply_rules_file();
+                assert!(hub.rules_warning().is_some(), "{version}");
+                assert_eq!(hub.config().version, after, "from {version}");
+            }
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// rules.yaml saved from the app is checked first: a broken text is refused and the file
+    /// left as it was. A broken file edited by hand is reported, the rules in force stay, and
+    /// an edit in the app doesn't write over it.
+    #[test]
+    fn a_broken_rules_file_is_reported_and_never_written_over() {
+        let dir = crate::mcp::test_dir();
+        let path = dir.join("rules.yaml");
+        let hub = Hub::for_test_in(vec![agent()], &dir);
+        let rules = |text: &str| {
+            format!("version: {}\nagents:\n  claude:\n    allow: [\"{text}\"]\n", rules_file::FILE_VERSION)
+        };
+        let claude = || hub.config().agents.into_iter().find(|a| a.name == "claude").unwrap();
+        hub.save_rules_text(&rules("get pods")).unwrap();
+        assert!(hub.rules_file_active());
+        assert_eq!(hub.rules_error(), None);
+        assert_eq!(claude().policy.rules[0].verbs, ["get"]);
+        let in_force = claude().policy.rules;
+
+        assert!(hub.save_rules_text(&rules("fly pods")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), rules("get pods"));
+
+        std::fs::write(&path, rules("fly pods")).unwrap();
+        assert!(hub.apply_rules_file().is_err());
+        assert!(hub.rules_error().is_some_and(|e| !e.is_empty()));
+        assert_eq!(claude().policy.rules, in_force);
+        hub.create_agent("other".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), rules("fly pods"));
+
+        // Fixed: loaded, the error gone.
+        std::fs::write(&path, rules("list pods")).unwrap();
+        assert!(hub.apply_rules_file().unwrap());
+        assert_eq!(hub.rules_error(), None);
+        assert_eq!(claude().policy.rules[0].verbs, ["list"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_agents_json_is_reported() {
+        let hub = Hub::new(Config::default(), VecDeque::new(), Some("agents.json is corrupt".into()), false);
+        assert_eq!(hub.config_error().as_deref(), Some("agents.json is corrupt"));
+        assert_eq!(Hub::for_test(Vec::new()).config_error(), None);
+    }
+
+    /// An agent is found by its token, until the token is rotated; names are unique; a
+    /// deleted agent is gone, and only it.
+    #[test]
+    fn agents_are_found_by_their_token_and_deleted_alone() {
+        let dir = crate::mcp::test_dir();
+        let hub = Hub::for_test_in(Vec::new(), &dir);
+        let (ci, token) = hub.create_agent("ci".into()).unwrap();
+        let (bot, bot_token) = hub.create_agent("bot".into()).unwrap();
+        assert!(hub.create_agent("ci".into()).is_err());
+        let by_token = |t: &str| hub.agent_by_token(t).map(|a| a.id);
+        assert_eq!(by_token(&token), Some(ci.id.clone()));
+        assert_eq!(by_token(&bot_token), Some(bot.id.clone()));
+        assert_eq!(by_token("kv_wrong"), None);
+        let rotated = hub.rotate_token(&ci.id).unwrap();
+        assert_eq!(by_token(&token), None);
+        assert_eq!(by_token(&rotated), Some(ci.id.clone()));
+        assert_eq!(by_token(&bot_token), Some(bot.id.clone()));
+        assert!(hub.rotate_token("unknown").is_err());
+        hub.delete_agent(&ci.id).unwrap();
+        assert!(hub.agent(&ci.id).is_none() && hub.agent(&bot.id).is_some());
+        assert_eq!(by_token(&rotated), None);
+        let saved = std::fs::read_to_string(dir.join("agents.json")).unwrap();
+        assert!(saved.contains(&bot.id) && !saved.contains(&ci.id), "{saved}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn calls_past_the_per_minute_limit_are_refused() {
+        let hub = Hub::for_test(Vec::new());
+        assert!(hub.take_call("a", 2) && hub.take_call("a", 2));
+        assert!(!hub.take_call("a", 2));
+        // Each agent has its own count; 0 is no limit.
+        assert!(hub.take_call("b", 2));
+        assert!((0..100).all(|_| hub.take_call("c", 0)));
+    }
+
+    /// Turning agent access off refuses what waits for approval, and is saved; turning it on
+    /// leaves waiting requests alone.
+    #[tokio::test]
+    async fn switching_agent_access_off_refuses_what_waits() {
+        let dir = crate::mcp::test_dir();
+        let hub = Hub::for_test_in(vec![agent()], &dir);
+        let wait = ask(&hub, std::future::pending());
+        until_pending(&hub, 1).await;
+        hub.set_agents_enabled(true).unwrap();
+        assert!(hub.agents_enabled() && hub.approval_pending(1));
+        hub.set_agents_enabled(false).unwrap();
+        assert!(!hub.agents_enabled());
+        let answer = tokio::time::timeout(Duration::from_secs(1), wait).await.unwrap().unwrap();
+        assert_eq!(answer, Answer::SwitchedOff);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("agents.json")).unwrap()).unwrap();
+        assert_eq!(saved["enabled"], false);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With no window to ask in (`serve`), a request is refused at once.
+    #[tokio::test]
+    async fn with_no_window_a_request_is_refused_at_once() {
+        let hub = Hub::for_test(vec![agent()]);
+        assert!(!hub.headless());
+        hub.set_headless(true);
+        assert!(hub.headless());
+        let answer =
+            tokio::time::timeout(Duration::from_secs(1), ask(&hub, std::future::pending())).await.unwrap().unwrap();
+        assert_eq!(answer, Answer::Rejected);
+        assert!(lock(&hub.approvals).is_empty());
+    }
+
+    /// Views opened later see the server's last status, each agent's last call and the port.
+    #[test]
+    fn the_last_status_and_visits_are_kept_for_views_opened_later() {
+        let dir = crate::mcp::test_dir();
+        let hub = Hub::for_test_in(vec![agent()], &dir);
+        assert_eq!(hub.server_status(), None);
+        hub.emit(HubEvent::ServerStatus(Ok(47199)));
+        assert_eq!(hub.server_status(), Some(Ok(47199)));
+        hub.emit(HubEvent::ServerStatus(Err("port busy".into())));
+        assert_eq!(hub.server_status(), Some(Err("port busy".into())));
+        assert_eq!(hub.last_seen("a1"), None);
+        let before = jiff::Timestamp::now();
+        hub.mark_seen("a1");
+        assert!(hub.last_seen("a1").is_some_and(|t| t >= before));
+        assert_eq!(hub.last_seen("a2"), None);
+        hub.set_port(47199).unwrap();
+        assert_eq!(hub.port(), 47199);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("agents.json")).unwrap()).unwrap();
+        assert_eq!(saved["port"], 47199);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn entry(tool: &str, secs: i64) -> AuditEntry {
+        AuditEntry {
+            time: jiff::Timestamp::from_second(secs).unwrap(),
+            agent_id: "a1".into(),
+            agent: "claude".into(),
+            tool: tool.into(),
+            args: serde_json::Value::Null,
+            decision: super::super::audit::Decision::Allowed,
+            detail: String::new(),
+            duration_ms: 0,
+            result_bytes: 0,
+            session: None,
+            change: None,
+            client: None,
+            revealed: Vec::new(),
+        }
+    }
+
+    /// The activity page lists the newest entries first, the ones its filter keeps, and says
+    /// when memory is full (older entries are then on disk only).
+    #[test]
+    fn the_activity_log_lists_the_newest_entries_its_filter_keeps() {
+        let audit: VecDeque<AuditEntry> = [entry("get", 1), entry("delete", 2), entry("get", 3)].into();
+        let hub = Hub::new(Config::default(), audit, None, false);
+        let times = |v: Vec<AuditEntry>| v.iter().map(|e| e.time.as_second()).collect::<Vec<_>>();
+        assert_eq!(times(hub.recent_audit(10, |_| true)), [3, 2, 1]);
+        assert_eq!(times(hub.recent_audit(1, |e| e.tool == "get")), [3]);
+        let at = |s| Some(jiff::Timestamp::from_second(s).unwrap());
+        assert_eq!(
+            hub.audit_stats(|e| e.tool == "get"),
+            AuditStats { matching: 2, oldest: at(1), newest: at(3), full: false }
+        );
+        let full: VecDeque<AuditEntry> = (0..MAX_AUDIT_IN_MEMORY as i64).map(|s| entry("get", s)).collect();
+        let hub = Hub::new(Config::default(), full, None, false);
+        assert!(hub.audit_stats(|_| true).full);
     }
 }
