@@ -23,6 +23,8 @@ mod exec;
 #[cfg(feature = "dev")]
 #[cfg(feature = "dev")]
 pub(crate) mod experiments;
+#[cfg(test)]
+pub(crate) mod fake_api;
 pub(crate) mod files;
 mod follow;
 mod forward;
