@@ -724,7 +724,7 @@ mod tests {
         let b = ("registry.example.com/test/kept-b".to_string(), "1".to_string());
         keep(a.clone(), Ok(Status::Latest));
         keep(b.clone(), Ok(Status::NotAVersion));
-        keep(a.clone(), Ok(Status::Latest));
+        keep(a, Ok(Status::Latest));
         let (got, stale) = known(&b.0, &b.1);
         assert_eq!(got.map(|c| c.status), Some(Status::NotAVersion));
         assert!(!stale, "just read: not to read again");

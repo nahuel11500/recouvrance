@@ -1797,7 +1797,7 @@ mod tests {
     }
 
     /// An Ingress in `web` that names Service `web` twice on one port, `api` (missing), `ext`
-    /// (an ExternalName), `locked` (refused) and the TLS Secret `site-tls` twice.
+    /// (an `ExternalName`), `locked` (refused) and the TLS Secret `site-tls` twice.
     fn wide_ingress() -> Value {
         let path = |name: &str| json!({"path": format!("/{name}"), "backend": {"service": {"name": name, "port": {"number": 80}}}});
         json!({
