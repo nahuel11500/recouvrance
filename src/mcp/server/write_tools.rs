@@ -888,5 +888,62 @@ mod tests {
         // A dry run deletes nothing: said so.
         let mut dry = Op::Sync(SyncRequest { prune: true, dry_run: true, ..Default::default() });
         assert!(approval_detail(&app(), &mut dry).unwrap().starts_with("prune would delete 1"));
+        // Without prune, a sync's approval adds nothing and holds it to nothing.
+        let mut plain = Op::Sync(SyncRequest::default());
+        assert_eq!(approval_detail(&app(), &mut plain), None);
+        assert_eq!(plain, Op::Sync(SyncRequest::default()));
+    }
+
+    /// Each action writes its own operation, with the options it was given.
+    #[test]
+    fn each_argo_action_writes_its_operation() {
+        let op = |args| super::argo_op(&gitops(args));
+        let Some(Op::Sync(req)) = op(json!({"action": "sync", "prune": true, "dry_run": true})) else {
+            panic!("a sync")
+        };
+        assert!(req.prune && req.dry_run);
+        let Some(Op::Sync(req)) = op(json!({"action": "sync"})) else { panic!("a sync") };
+        assert!(!req.prune && !req.dry_run);
+        assert_eq!(
+            op(json!({"action": "rollback", "deployment_id": 2, "dry_run": true})),
+            Some(Op::Rollback { id: Some(2), dry_run: true })
+        );
+        assert_eq!(op(json!({"action": "terminate"})), Some(Op::Terminate));
+        for action in ["refresh", "hard_refresh", "diagnose"] {
+            assert_eq!(op(json!({"action": action})), None, "{action}");
+        }
+    }
+
+    /// An option given to an action that doesn't take it is refused, never ignored; given to
+    /// one that does, it goes through.
+    #[test]
+    fn gitops_options_go_only_to_the_actions_that_take_them() {
+        let misuse = |args| super::gitops_option_misuse(&gitops(args));
+        let picked = json!([{"kind": "ConfigMap", "name": "cfg"}]);
+        let fine = [
+            json!({"action": "sync", "resources": picked, "prune": true, "dry_run": true, "hooks": false}),
+            json!({"action": "rollback", "dry_run": true, "deployment_id": 3}),
+            json!({"action": "refresh", "prune": false, "dry_run": false}),
+        ];
+        for args in fine {
+            assert_eq!(misuse(args.clone()), None, "{args}");
+        }
+        let refused = [
+            (json!({"action": "rollback", "resources": picked}), "`resources` applies to `sync` only"),
+            (json!({"action": "sync", "resources": []}), "`resources` is empty"),
+            (json!({"action": "rollback", "prune": true}), "`prune` applies to `sync` only"),
+            (json!({"action": "terminate", "dry_run": true}), "`terminate` has no dry run"),
+            (json!({"action": "sync", "deployment_id": 3}), "`deployment_id` applies to `rollback` only"),
+        ];
+        for (args, why) in refused {
+            let said = misuse(args.clone());
+            assert!(said.as_deref().is_some_and(|s| s.contains(why)), "{args}: {said:?}");
+        }
+    }
+
+    /// A name no Argo CD server has is not taken for one.
+    #[tokio::test]
+    async fn a_context_is_a_server_only_by_its_name() {
+        assert!(!super::names_server(&format!("no-such-server-{}", uuid::Uuid::new_v4())).await);
     }
 }

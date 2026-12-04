@@ -328,7 +328,7 @@ async fn remove_named(client: &Client, ns: &str, name: &str, uid: Option<String>
         match deleted {
             Err(e) if transient(&e) && tries < 4 => {
                 tries += 1;
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(super::writes::RETRY_AFTER).await;
             }
             Err(e) if super::is_not_found(&e) || is_conflict(&e) => return Ok(()),
             Err(e) => return Err(e),
@@ -576,5 +576,263 @@ mod tests {
         assert!(!older(ago(60), now, deadline));
         assert!(!older(ago(COPY_SECS as i64), now, deadline));
         assert!(older(ago(COPY_SECS as i64 + 1), now, deadline));
+    }
+}
+
+/// What a copy sends to the API server, against a fake one.
+#[cfg(test)]
+mod sent {
+    use super::*;
+    use crate::k8s::fake_api::{FakeApi, status, success};
+
+    const PODS: &str = "/api/v1/namespaces/shop/pods";
+
+    /// Answers each delete with the next of `codes` (the last one again after them).
+    fn deleting(codes: Vec<u16>) -> FakeApi {
+        FakeApi::new(move |_, n| match codes.get(n - 1).or(codes.last()).copied().unwrap_or(200) {
+            200 => (200, success()),
+            code => (code, status(code, "no")),
+        })
+    }
+
+    /// A copy is deleted only while it is the pod made, trying again while the delete fails
+    /// for a reason that may pass (four times at most); gone or replaced counts as done.
+    #[tokio::test]
+    async fn a_copy_is_deleted_by_its_uid_trying_again_while_it_may_pass() {
+        let cases: [(Vec<u16>, usize, bool); 9] = [
+            (vec![200], 1, true),
+            (vec![503, 200], 2, true),
+            (vec![429, 500, 200], 3, true),
+            (vec![503], 5, false),
+            (vec![404], 1, true),
+            (vec![409], 1, true),
+            (vec![503, 404], 2, true),
+            (vec![403], 1, false),
+            (vec![400], 1, false),
+        ];
+        for (codes, tries, ok) in cases {
+            let api = deleting(codes.clone());
+            let client = api.client();
+            let removing = remove_named(&client, "shop", "copy", Some("u-1".into()));
+            let removed = tokio::time::timeout(Duration::from_secs(10), removing).await.expect("the delete ended");
+            assert_eq!(removed.is_ok(), ok, "{codes:?}: {removed:?}");
+            let asked = api.asked();
+            assert_eq!(asked.len(), tries, "{codes:?}: {asked:?}");
+            for a in &asked {
+                assert!(a.is("DELETE", &format!("{PODS}/copy")), "{a:?}");
+                assert_eq!(a.body["preconditions"]["uid"], "u-1");
+                assert!(a.body.get("dryRun").is_none(), "{a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_refused_uid_is_a_conflict_and_only_throttling_or_failures_pass() {
+        let api =
+            |code| anyhow::Error::new(kube::Error::Api(kube::core::Status::failure("x", "x").with_code(code).boxed()));
+        assert!(is_conflict(&api(409)));
+        assert!(!is_conflict(&api(404)) && !is_conflict(&api(500)));
+        for code in [429, 500, 503] {
+            assert!(transient(&api(code)), "{code}");
+        }
+        for code in [400, 403, 404, 409, 422] {
+            assert!(!transient(&api(code)), "{code}");
+        }
+        // No answer at all.
+        assert!(transient(&anyhow::Error::new(kube::Error::Service("timed out".into()))));
+        assert!(!transient(&anyhow!("not the API server's")));
+    }
+
+    fn copy_pod(name: &str, status: &Value) -> Value {
+        json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": "shop", "uid": "u-copy"},
+            "status": status})
+    }
+
+    fn running(name: &str) -> Value {
+        json!({"name": name, "image": "x", "imageID": "", "ready": true, "restartCount": 0, "state": {"running": {}}})
+    }
+
+    fn waiting(name: &str, reason: &str) -> Value {
+        json!({"name": name, "image": "x", "imageID": "", "ready": false, "restartCount": 0,
+            "state": {"waiting": {"reason": reason}}})
+    }
+
+    fn ended(name: &str, code: i32) -> Value {
+        json!({"name": name, "image": "x", "imageID": "", "ready": false, "restartCount": 0,
+            "state": {"terminated": {"exitCode": code, "reason": "Completed"}}})
+    }
+
+    /// The copy read as `statuses` say, one after the other and the last one again after them.
+    async fn wait_for(statuses: Vec<Value>) -> (Result<()>, usize) {
+        let api = FakeApi::new(move |_, n| (200, copy_pod("copy", statuses.get(n - 1).or(statuses.last()).unwrap())));
+        let pods = Api::namespaced(api.client(), "shop");
+        let waited = tokio::time::timeout(Duration::from_secs(10), wait_running(&pods, "copy")).await;
+        (waited.expect("the wait ended"), api.asked().len())
+    }
+
+    #[tokio::test]
+    async fn a_copy_runs_once_every_container_ran_twice_in_a_row() {
+        // The busybox's init container ended well; the pod was scheduled once there was room.
+        let scheduled = json!([{"type": "PodScheduled", "status": "True", "reason": "Unschedulable"}]);
+        let tools = ended(TOOLS_VOLUME, 0);
+        let status = |containers: Value| json!({"phase": "Running", "conditions": scheduled, "initContainerStatuses": [tools], "containerStatuses": containers});
+        let (waited, reads) = wait_for(vec![
+            status(json!([running("app"), waiting("proxy", "ContainerCreating")])),
+            status(json!([running("app"), running("proxy")])),
+            status(json!([running("app"), running("proxy")])),
+        ])
+        .await;
+        waited.unwrap();
+        assert_eq!(reads, 3);
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_will_not_run_says_why() {
+        let pending = |extra: Value| {
+            let mut s = json!({"phase": "Pending"});
+            s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            s
+        };
+        let cases = [
+            (
+                pending(json!({"conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+                    "message": "0/3 nodes are available"}]})),
+                "the copy can't be scheduled: 0/3 nodes are available",
+            ),
+            (
+                json!({"phase": "Failed", "reason": "Evicted", "message": "low on memory"}),
+                "the copy stopped (Failed): Evicted: low on memory",
+            ),
+            (pending(json!({"containerStatuses": [ended("app", 0)]})), "container app of the copy ended (exit code 0)"),
+            (pending(json!({"initContainerStatuses": [ended(TOOLS_VOLUME, 1)]})), "ended (exit code 1)"),
+            (
+                pending(json!({"containerStatuses": [waiting("app", "ErrImagePull")]})),
+                "container app of the copy: ErrImagePull",
+            ),
+        ];
+        for (status, why) in cases {
+            // A busybox that can't run in the image shows running for a moment, then ends.
+            let mut statuses = vec![status.clone()];
+            if why.contains("app of the copy ended") {
+                statuses.insert(0, pending(json!({"containerStatuses": [running("app")]})));
+            }
+            let (waited, _) = wait_for(statuses).await;
+            let failed = waited.unwrap_err().to_string();
+            assert!(failed.contains(why), "{failed} / {why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sweeping_deletes_only_copies_old_enough() {
+        let now = jiff::Timestamp::now();
+        let pod = |ns: &str, name: &str, age: i64| {
+            let created = (now - jiff::SignedDuration::from_secs(age)).to_string();
+            json!({"apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": name, "namespace": ns, "uid": format!("u-{name}"), "creationTimestamp": created}})
+        };
+        let list = |items: Vec<Value>| json!({"apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": items});
+        let old_copy = format!("{NAME_PREFIX}a-web");
+        let items = vec![
+            pod("shop", &old_copy, 7200),
+            pod("shop", &format!("{NAME_PREFIX}b-web"), 60),
+            // Labelled as a copy, but not named as one.
+            pod("shop", "web-1", 7200),
+        ];
+        let hour = jiff::SignedDuration::from_hours(1);
+
+        let everywhere = list(items.clone());
+        let api =
+            FakeApi::new(move |a, _| if a.method == "GET" { (200, everywhere.clone()) } else { (200, success()) });
+        assert_eq!(sweep(api.client(), Vec::new(), hour).await.unwrap(), 1);
+        let deletes = api.asked_by("DELETE");
+        assert_eq!(deletes.len(), 1, "{:?}", api.asked());
+        assert_eq!(deletes[0].path, format!("{PODS}/{old_copy}"));
+        assert_eq!(deletes[0].body["preconditions"]["uid"], format!("u-{old_copy}"));
+        assert!(api.asked()[0].is("GET", "/api/v1/pods"));
+
+        // Not allowed in every namespace: read from those the settings name, one refused
+        // keeping none of the others from being cleaned.
+        let in_shop = list(items);
+        let api = FakeApi::new(move |a, _| match (a.method.as_str(), a.path.as_str()) {
+            ("GET", PODS) => (200, in_shop.clone()),
+            ("GET", _) => (403, status(403, "forbidden")),
+            _ => (200, success()),
+        });
+        assert_eq!(sweep(api.client(), vec!["shop".into(), "other".into()], hour).await.unwrap(), 1);
+        let lists: Vec<String> = api.asked_by("GET").into_iter().map(|a| a.path).collect();
+        assert_eq!(lists, ["/api/v1/pods", PODS, "/api/v1/namespaces/other/pods"]);
+        // With no namespace named, the refusal is said.
+        assert!(sweep(api.client(), Vec::new(), hour).await.is_err());
+    }
+
+    /// A copy made, waited for, and deleted when asked, when its page goes and when the app
+    /// quits. One test: copies made are kept in one list for the whole run.
+    #[tokio::test]
+    async fn a_copy_is_deleted_by_its_uid_however_it_goes() {
+        let copies_running = json!({"phase": "Running", "containerStatuses": [running("app")], "initContainerStatuses": [ended(TOOLS_VOLUME, 0)]});
+        let api = FakeApi::new(move |a, _| match a.method.as_str() {
+            "POST" => (201, copy_pod(a.body["metadata"]["name"].as_str().unwrap(), &json!({}))),
+            "GET" => (200, copy_pod("x", &copies_running)),
+            _ => (200, success()),
+        });
+        let source = json!({"metadata": {"name": "web", "namespace": "shop"},
+            "spec": {"containers": [{"name": "app", "image": "web:1"}]}});
+        let make = || create(api.client(), source.clone(), new_name("web"), "busybox".into());
+        let deletes = || api.asked_by("DELETE");
+        let wait_deletes = |n: usize| {
+            let api = api.clone();
+            async move {
+                for _ in 0..100 {
+                    if api.asked_by("DELETE").len() >= n {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        };
+
+        let copy = make().await.unwrap();
+        assert_eq!(copy.uid, "u-copy");
+        let left = copy.ends - jiff::Timestamp::now();
+        assert!(left > jiff::SignedDuration::from_secs(COPY_SECS as i64 - 60), "{left:?}");
+        let post = &api.asked_by("POST")[0];
+        assert!(post.is("POST", PODS) && post.body["metadata"]["name"] == copy.name.as_str(), "{post:?}");
+
+        delete_now(copy.clone()).await.unwrap();
+        assert_eq!(deletes().len(), 1);
+        assert!(deletes()[0].is("DELETE", &format!("{PODS}/{}", copy.name)));
+        assert_eq!(deletes()[0].body["preconditions"]["uid"], "u-copy");
+
+        // Its page went away.
+        delete(make().await.unwrap());
+        wait_deletes(2).await;
+        assert_eq!(deletes().len(), 2);
+
+        // The app quits.
+        let copy = make().await.unwrap();
+        remove_all_now(Duration::from_secs(5));
+        wait_deletes(3).await;
+        assert!(deletes().len() >= 3);
+        assert!(deletes().iter().any(|d| d.path.ends_with(&copy.name)));
+    }
+
+    /// Copies left behind are looked for once a run for each context.
+    #[tokio::test]
+    async fn copies_left_behind_are_looked_for_once_per_context() {
+        let api =
+            FakeApi::new(|_, _| (200, json!({"apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": []})));
+        let context = format!("ctx-{}", uuid::Uuid::new_v4());
+        clean_up(&context, api.client(), Vec::new());
+        clean_up(&context, api.client(), Vec::new());
+        for _ in 0..100 {
+            if !api.asked().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let asked = api.asked();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].is("GET", "/api/v1/pods") && asked[0].has("labelSelector=recouvrance%2Fpod-copy%3Dtrue"));
     }
 }

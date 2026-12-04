@@ -709,10 +709,14 @@ async fn remove_node_shell(api: &Api<Pod>, name: &str) {
             Ok(_) => return,
             // Gone already, or refused: trying again won't help.
             Err(kube::Error::Api(e)) if e.code != 429 && e.code < 500 => return,
-            Err(_) => tokio::time::sleep(std::time::Duration::from_secs(2)).await,
+            Err(_) => tokio::time::sleep(RETRY_AFTER).await,
         }
     }
 }
+
+/// How long a delete that failed waits before it is tried again (a moment in tests).
+pub(super) const RETRY_AFTER: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 10 } else { 2000 });
 
 /// Ask Flux to reconcile now (what `flux reconcile` does).
 pub async fn flux_reconcile(client: Client, kind: Kind, ns: Option<String>, name: String) -> Result<String> {
@@ -1163,6 +1167,20 @@ mod tests {
         assert!(eviction_error(&e).starts_with("PodDisruptionBudget db refuses it"), "{}", eviction_error(&e));
     }
 
+    /// A budget's refusal is told by its causes, whatever the message's words; only the
+    /// budget's causes are said.
+    #[test]
+    fn an_eviction_refusal_reads_its_causes() {
+        let budget = ("DisruptionBudget", "The disruption budget db needs 1 healthy pods and has 1 currently");
+        let said = Some(
+            "PodDisruptionBudget db refuses it: The disruption budget db needs 1 healthy pods and has 1 currently",
+        );
+        assert_eq!(eviction_refusal(&refused(429, "Cannot evict pod.", &[budget])).as_deref(), said);
+        let other = ("FieldValueInvalid", "something else");
+        assert_eq!(eviction_refusal(&refused(429, "Cannot evict pod.", &[other, budget])).as_deref(), said);
+        assert_eq!(eviction_refusal(&refused(429, "Cannot evict pod.", &[other])), None);
+    }
+
     #[test]
     fn removing_finalizers_keeps_the_garbage_collectors_for_a_cascade() {
         let list = |l: &[&str]| l.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -1187,6 +1205,710 @@ mod tests {
         // Only an orphan delete says what it left.
         assert_eq!(Cascade::Orphan.outcome(), ", what it owns kept");
         assert_eq!(Cascade::Background.outcome(), "");
+    }
+}
+
+/// What the writes send to the API server, and how they read its answers, against a fake one.
+#[cfg(test)]
+mod sent {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::k8s::fake_api::{FakeApi, status, success};
+
+    const WEB: &str = "/apis/apps/v1/namespaces/shop/deployments/web";
+    const CFG: &str = "/api/v1/namespaces/shop/configmaps/cfg";
+
+    fn deploy() -> Kind {
+        Kind::fake("apps", "Deployment")
+    }
+
+    fn config_map() -> Kind {
+        Kind::fake("", "ConfigMap")
+    }
+
+    fn shop() -> Option<String> {
+        Some("shop".into())
+    }
+
+    fn web(rv: &str) -> Value {
+        json!({"apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "web", "namespace": "shop", "uid": "u-1", "resourceVersion": rv}})
+    }
+
+    /// The ConfigMap `shop/cfg`, deleted (held by `finalizers`) or not.
+    fn cfg(deleted: bool, finalizers: &[&str], rv: &str) -> Value {
+        let mut meta =
+            json!({"name": "cfg", "namespace": "shop", "uid": "u-1", "resourceVersion": rv, "finalizers": finalizers});
+        if deleted {
+            meta["deletionTimestamp"] = "2026-01-01T00:00:00Z".into();
+        }
+        json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta})
+    }
+
+    #[tokio::test]
+    async fn a_delete_sends_its_dry_run_uid_pin_and_cascade() {
+        let api = FakeApi::new(|_, _| (200, success()));
+        let said =
+            delete(api.client(), deploy(), shop(), "web".into(), Some("u-1".into()), true, Some(Cascade::Orphan))
+                .await
+                .unwrap();
+        assert_eq!(said, "[dry run] Deployment web deleted, what it owns kept");
+        let asked = api.asked();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].is("DELETE", WEB), "{asked:?}");
+        assert_eq!(asked[0].body["dryRun"], json!(["All"]));
+        assert_eq!(asked[0].body["preconditions"]["uid"], "u-1");
+        assert_eq!(asked[0].body["propagationPolicy"], "Orphan");
+
+        // Not a dry run, nothing to pin to, the kind's own cascade: none of them is sent.
+        let api = FakeApi::new(|_, _| (200, success()));
+        let said = delete(api.client(), deploy(), shop(), "web".into(), None, false, None).await.unwrap();
+        assert_eq!(said, "Deployment web deleted");
+        let body = &api.asked()[0].body;
+        for unset in ["dryRun", "preconditions", "propagationPolicy", "gracePeriodSeconds"] {
+            assert!(body.get(unset).is_none(), "{unset}: {body}");
+        }
+
+        // The object was replaced since it was picked: the server's refusal is the answer.
+        let api = FakeApi::new(|_, _| (409, status(409, "Precondition failed: UID in precondition: u-1")));
+        let refused = delete(api.client(), deploy(), shop(), "web".into(), Some("u-1".into()), false, None).await;
+        assert!(format!("{:#}", refused.unwrap_err()).contains("Precondition failed"));
+    }
+
+    #[tokio::test]
+    async fn a_kind_is_reached_where_it_lives() {
+        let api = FakeApi::new(|_, _| (200, success()));
+        let mut role = Kind::fake("rbac.authorization.k8s.io", "ClusterRole");
+        role.namespaced = false;
+        // A namespace given with a cluster-wide kind is not part of its path.
+        delete(api.client(), role, shop(), "admin".into(), None, false, None).await.unwrap();
+        delete(api.client(), deploy(), shop(), "web".into(), None, false, None).await.unwrap();
+        let paths: Vec<String> = api.asked().into_iter().map(|a| a.path).collect();
+        assert_eq!(paths, ["/apis/rbac.authorization.k8s.io/v1/clusterroles/admin", WEB]);
+    }
+
+    #[tokio::test]
+    async fn patches_name_their_field_manager_and_their_dry_run() {
+        let scale_of = |n: i32| {
+            json!({"apiVersion": "autoscaling/v1", "kind": "Scale", "metadata": {"name": "web", "namespace": "shop"},
+                "spec": {"replicas": n}})
+        };
+        let api = FakeApi::new(move |a, _| match a.method.as_str() {
+            "PATCH" if a.path.ends_with("/scale") => (200, scale_of(3)),
+            "GET" => (200, scale_of(4)),
+            _ => (200, web("8")),
+        });
+        let c = || api.client();
+        let labels = json!({"metadata": {"labels": {"tier": "front"}}});
+        let said = merge_patch(c(), deploy(), shop(), "web".into(), labels.clone(), true).await.unwrap();
+        assert_eq!(said, "[dry run] Deployment web patched (resourceVersion 8)");
+        let paused = json!({"spec": {"paused": true}});
+        let said = strategic_patch(c(), deploy(), shop(), "web".into(), paused.clone(), false).await.unwrap();
+        assert_eq!(said, "Deployment web patched");
+        assert_eq!(
+            rollout_restart(c(), deploy(), shop(), "web".into(), false).await.unwrap(),
+            "Deployment web restarted"
+        );
+        let said = scale(c(), deploy(), shop(), "web".into(), 3, true).await.unwrap();
+        assert_eq!(said, "[dry run] Deployment web scaled to 3 replicas");
+        assert_eq!(replicas(c(), deploy(), shop(), "web".into()).await.unwrap(), Some(4));
+
+        let asked = api.asked();
+        let [merged, strategic, restarted, scaled, read] = asked.as_slice() else { panic!("{asked:?}") };
+        for (a, dry) in [(merged, true), (strategic, false), (restarted, false), (scaled, true)] {
+            assert_eq!(a.method, "PATCH", "{a:?}");
+            assert!(a.has("fieldManager=recouvrance-agent"), "{a:?}");
+            assert_eq!(a.has("dryRun=All"), dry, "{a:?}");
+        }
+        assert_eq!((merged.path.as_str(), merged.content_type.as_str()), (WEB, "application/merge-patch+json"));
+        assert_eq!(merged.body, labels);
+        assert_eq!(strategic.content_type, "application/strategic-merge-patch+json");
+        assert_eq!(strategic.body, paused);
+        let at = restarted.body.pointer("/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt");
+        assert!(at.and_then(Value::as_str).is_some_and(|t| t.parse::<jiff::Timestamp>().is_ok()), "{restarted:?}");
+        assert_eq!(scaled.path, format!("{WEB}/scale"));
+        assert_eq!(scaled.body, json!({"spec": {"replicas": 3}}));
+        assert!(read.is("GET", &format!("{WEB}/scale")), "{read:?}");
+    }
+
+    #[tokio::test]
+    async fn applies_creates_and_replaces_say_who_wrote_them() {
+        let api = FakeApi::new(|_, _| (200, web("9")));
+        let c = || api.client();
+        let obj = web("3");
+        assert_eq!(apply(c(), deploy(), shop(), obj.clone(), true).await.unwrap(), "[dry run] Deployment web applied");
+        let back = apply_value(c(), deploy(), shop(), obj.clone(), false, true).await.unwrap();
+        assert_eq!(back["metadata"]["resourceVersion"], "9");
+        assert_eq!(create(c(), deploy(), shop(), obj.clone(), true).await.unwrap(), "[dry run] Deployment web created");
+        assert_eq!(replace(c(), deploy(), shop(), obj.clone(), false).await.unwrap(), "Deployment web updated");
+        // An object without a name is refused before anything is sent.
+        assert!(apply_value(c(), deploy(), shop(), json!({"kind": "Deployment"}), false, false).await.is_err());
+
+        let asked = api.asked();
+        let [dry_apply, forced, created, replaced] = asked.as_slice() else { panic!("{asked:?}") };
+        assert!(dry_apply.is("PATCH", WEB) && dry_apply.content_type == "application/apply-patch+yaml");
+        assert!(
+            dry_apply.has("dryRun=All")
+                && dry_apply.has("fieldManager=recouvrance-agent")
+                && dry_apply.has("fieldValidation=Strict")
+                && !dry_apply.has("force=true"),
+            "{dry_apply:?}"
+        );
+        assert_eq!(dry_apply.body, obj);
+        assert!(forced.has("force=true") && !forced.has("dryRun=All"), "{forced:?}");
+        assert!(created.is("POST", "/apis/apps/v1/namespaces/shop/deployments"), "{created:?}");
+        assert!(created.has("dryRun=All") && created.has("fieldManager=recouvrance"), "{created:?}");
+        assert!(replaced.is("PUT", WEB) && !replaced.has("dryRun=All") && replaced.has("fieldManager=recouvrance"));
+        // The version read guards against overwriting newer changes.
+        assert_eq!(replaced.body["metadata"]["resourceVersion"], "3");
+    }
+
+    #[tokio::test]
+    async fn rollbacks_and_refreshes_patch_what_they_say() {
+        let api = FakeApi::new(|_, _| (200, web("9")));
+        let c = || api.client();
+        let template = json!({"metadata": {"labels": {"app": "web", "pod-template-hash": "7d9f"}},
+            "spec": {"containers": [{"name": "app", "image": "web:1"}]}});
+        let said = rollback(c(), deploy(), shop(), "web".into(), template, true).await.unwrap();
+        assert_eq!(said, "[dry run] Deployment web rolled back");
+        let es = Kind::fake("external-secrets.io", "ExternalSecret");
+        let said = force_sync_external_secret(c(), es, shop(), "db".into(), false).await.unwrap();
+        assert_eq!(said, "ExternalSecret db: refresh asked; the operator fetches it from its store now");
+        let ks = Kind::fake("kustomize.toolkit.fluxcd.io", "Kustomization");
+        let said = flux_reconcile(c(), ks, shop(), "apps".into()).await.unwrap();
+        assert_eq!(said, "Kustomization apps patched (resourceVersion 9)");
+
+        let asked = api.asked();
+        let [rolled, refreshed, reconciled] = asked.as_slice() else { panic!("{asked:?}") };
+        assert!(rolled.is("PATCH", WEB) && rolled.has("dryRun=All") && rolled.has("fieldManager=recouvrance-agent"));
+        assert_eq!(rolled.content_type, "application/strategic-merge-patch+json");
+        // The whole template replaced, without the hash of the ReplicaSet it came from.
+        assert_eq!(
+            rolled.body,
+            json!({"spec": {"template": {"$patch": "replace", "metadata": {"labels": {"app": "web"}},
+                "spec": {"containers": [{"name": "app", "image": "web:1"}]}}}})
+        );
+        assert_eq!(refreshed.path, "/apis/external-secrets.io/v1/namespaces/shop/externalsecrets/db");
+        let at = refreshed.body["metadata"]["annotations"][FORCE_SYNC].as_str().unwrap();
+        assert!(at.parse::<i64>().is_ok() && !refreshed.has("dryRun=All"), "{refreshed:?}");
+        assert!(reconciled.body.pointer("/metadata/annotations/reconcile.fluxcd.io~1requestedAt").is_some());
+        assert!(!reconciled.has("dryRun=All") && reconciled.has("fieldManager=recouvrance-agent"));
+    }
+
+    fn budget_refusal() -> Value {
+        json!({"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 429,
+            "reason": "TooManyRequests", "message": "Cannot evict pod as it would violate the pod's disruption budget.",
+            "details": {"causes": [{"reason": "DisruptionBudget",
+                "message": "The disruption budget web needs 2 healthy pods and has 2 currently"}]}})
+    }
+
+    fn evicted() -> Value {
+        json!({"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Success", "code": 201})
+    }
+
+    #[tokio::test]
+    async fn an_eviction_sends_its_pin_and_dry_run_and_names_the_budget_that_refuses_it() {
+        let api = FakeApi::new(|a, _| match a.path.as_str() {
+            "/api/v1/namespaces/shop/pods/web-1/eviction" => (201, evicted()),
+            _ => (429, budget_refusal()),
+        });
+        let said = evict(api.client(), "shop".into(), "web-1".into(), Some("u-1".into()), true).await.unwrap();
+        assert_eq!(said, "[dry run] Pod web-1 evicted");
+        let refused = evict(api.client(), "shop".into(), "web-2".into(), None, false).await.unwrap_err();
+        assert!(refused.to_string().starts_with("PodDisruptionBudget web refuses it"), "{refused}");
+        let asked = api.asked();
+        assert!(asked[0].is("POST", "/api/v1/namespaces/shop/pods/web-1/eviction") && asked[0].has("dryRun=All"));
+        assert_eq!(asked[0].body["deleteOptions"]["preconditions"]["uid"], "u-1");
+        assert!(!asked[1].has("dryRun=All") && asked[1].body["deleteOptions"].get("preconditions").is_none());
+    }
+
+    fn row(uid: &str, created: Option<jiff::Timestamp>) -> Arc<crate::k8s::Row> {
+        Arc::new(crate::k8s::Row {
+            uid: uid.into(),
+            name: "web".into(),
+            namespace: shop(),
+            created,
+            cells: Vec::new(),
+            labels: "".into(),
+            deleting: false,
+            deleted_at: None,
+        })
+    }
+
+    fn metadata(created: jiff::Timestamp) -> Value {
+        json!({"apiVersion": "meta.k8s.io/v1", "kind": "PartialObjectMetadata",
+            "metadata": {"name": "web", "namespace": "shop", "uid": "u-real", "creationTimestamp": created.to_string()}})
+    }
+
+    #[tokio::test]
+    async fn a_row_is_deleted_only_while_it_is_the_object_listed() {
+        let listed = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let hour = jiff::SignedDuration::from_hours(1);
+        let reading = |created: jiff::Timestamp| {
+            FakeApi::new(move |a, _| if a.method == "GET" { (200, metadata(created)) } else { (200, success()) })
+        };
+        // A row listed from its cells: the object's uid is read, and pins the delete.
+        let api = reading(listed - hour);
+        let said = delete_row(api.client(), deploy(), row("shop/web", Some(listed))).await.unwrap();
+        assert_eq!(said, "Deployment web deleted");
+        let asked = api.asked();
+        assert!(asked.len() == 2 && asked[0].is("GET", WEB) && asked[1].is("DELETE", WEB), "{asked:?}");
+        assert_eq!(asked[1].body["preconditions"]["uid"], "u-real");
+        // Re-created since the list: left alone.
+        let api = reading(listed + hour);
+        let refused = delete_row(api.client(), deploy(), row("shop/web", Some(listed))).await.unwrap_err();
+        assert!(refused.to_string().contains("re-created"), "{refused}");
+        assert!(api.asked_by("DELETE").is_empty());
+        // A row with its object's uid: pinned to it, nothing read first.
+        let api = reading(listed);
+        delete_row(api.client(), deploy(), row("u-9", Some(listed))).await.unwrap();
+        let asked = api.asked();
+        assert!(asked.len() == 1 && asked[0].is("DELETE", WEB), "{asked:?}");
+        assert_eq!(asked[0].body["preconditions"]["uid"], "u-9");
+    }
+
+    /// The ConfigMap `shop/cfg` read as `reads` say, one after the other and the last one
+    /// again after them (None is a 404); its patches answered with `patches`' codes the same
+    /// way; its delete accepted.
+    fn cfg_api(reads: Vec<Option<Value>>, patches: Vec<u16>) -> FakeApi {
+        FakeApi::new(move |a, n| match a.method.as_str() {
+            "GET" => match reads.get(n - 1).or(reads.last()).cloned().flatten() {
+                Some(v) => (200, v),
+                None => (404, status(404, "not found")),
+            },
+            "PATCH" => match patches.get(n - 1).or(patches.last()).copied().unwrap_or(200) {
+                200 => (200, cfg(true, &[], "9")),
+                code => (code, status(code, "no")),
+            },
+            _ => (200, success()),
+        })
+    }
+
+    fn strip(cascade: Option<Cascade>) -> DeleteOptions {
+        DeleteOptions { strip_finalizers: true, cascade, ..DeleteOptions::default() }
+    }
+
+    async fn delete_cfg(api: &FakeApi, uid: Option<&str>, opts: DeleteOptions) -> Result<String> {
+        let deleting = delete_with(api.client(), config_map(), shop(), "cfg".into(), uid.map(Into::into), opts);
+        tokio::time::timeout(Duration::from_secs(30), deleting).await.expect("the delete ended")
+    }
+
+    #[tokio::test]
+    async fn a_forced_delete_skips_the_grace_period_and_reads_nothing() {
+        let api = cfg_api(vec![], vec![]);
+        let forced = DeleteOptions { force: true, ..DeleteOptions::default() };
+        assert_eq!(delete_cfg(&api, Some("u-1"), forced).await.unwrap(), "ConfigMap cfg deleted (forced)");
+        let asked = api.asked();
+        assert!(asked.len() == 1 && asked[0].is("DELETE", CFG), "{asked:?}");
+        assert_eq!(asked[0].body["gracePeriodSeconds"], 0);
+        assert_eq!(asked[0].body["propagationPolicy"], "Background");
+        assert_eq!(asked[0].body["preconditions"]["uid"], "u-1");
+
+        // A cascade asked for wins over the forced delete's own.
+        let api = cfg_api(vec![], vec![]);
+        let orphan = DeleteOptions { force: true, cascade: Some(Cascade::Orphan), ..DeleteOptions::default() };
+        assert_eq!(delete_cfg(&api, None, orphan).await.unwrap(), "ConfigMap cfg deleted (forced), what it owns kept");
+        let body = &api.asked()[0].body;
+        assert_eq!(body["propagationPolicy"], "Orphan");
+        assert!(body.get("preconditions").is_none(), "{body}");
+
+        // Not forced: the object's own grace period and cascade.
+        let api = cfg_api(vec![], vec![]);
+        assert_eq!(delete_cfg(&api, None, DeleteOptions::default()).await.unwrap(), "ConfigMap cfg deleted");
+        let body = &api.asked()[0].body;
+        assert!(body.get("gracePeriodSeconds").is_none() && body.get("propagationPolicy").is_none(), "{body}");
+    }
+
+    /// Stuck before the delete: its finalizers go at once, without waiting for controllers
+    /// that already had their chance.
+    #[tokio::test]
+    async fn finalizers_holding_an_object_already_stuck_go_at_once() {
+        let api = cfg_api(vec![Some(cfg(true, &["example.com/cleanup"], "5"))], vec![200]);
+        let start = Instant::now();
+        assert_eq!(delete_cfg(&api, None, strip(None)).await.unwrap(), "ConfigMap cfg deleted, finalizers removed");
+        assert!(start.elapsed() < Duration::from_secs(FINALIZER_GRACE_SECS / 2), "{:?}", start.elapsed());
+        let patches = api.asked_by("PATCH");
+        assert_eq!(patches.len(), 1, "{patches:?}");
+        assert!(patches[0].is("PATCH", CFG) && patches[0].has("fieldManager=recouvrance-agent"));
+        assert!(!patches[0].has("dryRun=All"));
+        assert_eq!(patches[0].body, json!({"metadata": {"finalizers": null}}));
+    }
+
+    /// Not stuck before the delete: its controllers get time to finish, and finalizers they
+    /// take off themselves are left to them.
+    #[tokio::test]
+    async fn finalizers_are_left_to_controllers_that_finish_in_time() {
+        let held = |deleted| Some(cfg(deleted, &["example.com/cleanup"], "5"));
+        let api = cfg_api(vec![held(false), held(true), None], vec![]);
+        assert_eq!(delete_cfg(&api, None, strip(None)).await.unwrap(), "ConfigMap cfg deleted");
+        assert!(api.asked_by("PATCH").is_empty(), "{:?}", api.asked());
+        assert_eq!(api.asked_by("GET").len(), 3, "{:?}", api.asked());
+    }
+
+    /// With a cascade, the garbage collector's own finalizers stay: written back onto the
+    /// version read, and nothing is written when they are all that is left.
+    #[tokio::test]
+    async fn the_garbage_collectors_finalizers_stay_with_a_cascade() {
+        let api = cfg_api(vec![Some(cfg(true, &["orphan"], "5"))], vec![]);
+        let said = delete_cfg(&api, None, strip(Some(Cascade::Orphan))).await.unwrap();
+        assert_eq!(said, "ConfigMap cfg deleted, what it owns kept");
+        assert!(api.asked_by("PATCH").is_empty(), "{:?}", api.asked());
+
+        let api = cfg_api(vec![Some(cfg(true, &["orphan", "example.com/cleanup"], "5"))], vec![200]);
+        let said = delete_cfg(&api, None, strip(Some(Cascade::Orphan))).await.unwrap();
+        assert_eq!(said, "ConfigMap cfg deleted, what it owns kept, finalizers removed");
+        let patches = api.asked_by("PATCH");
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].body, json!({"metadata": {"finalizers": ["orphan"], "resourceVersion": "5"}}));
+    }
+
+    /// A conflict (the list changed under it) is tried again on the object read again, twice
+    /// at most; an object gone in between is done; any other error is said.
+    #[tokio::test]
+    async fn removing_finalizers_tries_again_after_a_conflict_only() {
+        let held = |rv| Some(cfg(true, &["orphan", "example.com/cleanup"], rv));
+        let stripped = "ConfigMap cfg deleted, what it owns kept, finalizers removed";
+        let cases: [(Vec<u16>, usize, Option<&str>); 5] = [
+            (vec![409, 200], 2, Some(stripped)),
+            (vec![409, 409, 200], 3, Some(stripped)),
+            (vec![409], 3, None),
+            (vec![404], 1, Some("ConfigMap cfg deleted, what it owns kept")),
+            (vec![500], 1, None),
+        ];
+        for (codes, tries, said) in cases {
+            let api = cfg_api(vec![held("5"), held("5"), held("6"), held("7")], codes.clone());
+            let result = delete_cfg(&api, None, strip(Some(Cascade::Orphan))).await;
+            assert_eq!(result.as_deref().ok(), said, "{codes:?}: {result:?}");
+            // Each try writes onto the version it read last.
+            let versions: Vec<String> = api
+                .asked_by("PATCH")
+                .iter()
+                .map(|p| p.body["metadata"]["resourceVersion"].as_str().unwrap_or_default().to_string())
+                .collect();
+            assert_eq!(versions, ["5", "6", "7"][..tries], "{codes:?}");
+        }
+    }
+
+    fn node_shell(name: &str, phase: &str) -> Value {
+        json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": NODE_SHELL_NS},
+            "status": {"phase": phase}})
+    }
+
+    fn shells() -> String {
+        format!("/api/v1/namespaces/{NODE_SHELL_NS}/pods")
+    }
+
+    /// A node shell's API server: the create answered `create`, the pod then read in the
+    /// `phases` given (the last one again after them), its deletes answered with `deletes`'
+    /// codes the same way.
+    fn shell_api(create: u16, phases: &'static [&'static str], deletes: Vec<u16>) -> FakeApi {
+        FakeApi::new(move |a, n| match a.method.as_str() {
+            "POST" if create < 300 => (create, node_shell(a.body["metadata"]["name"].as_str().unwrap(), "Pending")),
+            "POST" => (create, status(create, "no")),
+            "GET" => (200, node_shell("x", phases.get(n - 1).or(phases.last()).unwrap())),
+            _ => match deletes.get(n - 1).or(deletes.last()).copied().unwrap_or(200) {
+                200 => (200, success()),
+                code => (code, status(code, "no")),
+            },
+        })
+    }
+
+    async fn start_shell(api: &FakeApi, dry_run: bool) -> Result<String> {
+        let creating = create_node_shell(api.client(), "node-1".into(), "busybox".into(), dry_run);
+        tokio::time::timeout(Duration::from_secs(20), creating).await.expect("the node shell started or failed")
+    }
+
+    #[tokio::test]
+    async fn a_node_shell_runs_on_its_node_and_a_dry_run_leaves_nothing() {
+        let api = shell_api(201, &["Pending"], vec![]);
+        let said = start_shell(&api, true).await.unwrap();
+        assert!(said.starts_with("[dry run] node shell pod recouvrance-node-shell-"), "{said}");
+        assert!(said.ends_with(&format!(" accepted on {NODE_SHELL_NS}")), "{said}");
+        let asked = api.asked();
+        assert!(asked.len() == 1 && asked[0].is("POST", &shells()) && asked[0].has("dryRun=All"), "{asked:?}");
+        assert_eq!(asked[0].body["spec"]["nodeName"], "node-1");
+
+        // Started: its name once it runs, and nothing deleted.
+        let api = shell_api(201, &["Pending", "Running"], vec![]);
+        let name = start_shell(&api, false).await.unwrap();
+        let asked = api.asked();
+        assert!(!asked[0].has("dryRun=All"));
+        assert_eq!(asked[0].body["metadata"]["name"], name.as_str());
+        assert!(name.starts_with("recouvrance-node-shell-"), "{name}");
+        assert_eq!(api.asked_by("GET").len(), 2, "{asked:?}");
+        assert!(api.asked_by("DELETE").is_empty(), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn a_node_shell_that_ends_is_deleted() {
+        let ended: [&'static [&'static str]; 2] = [&["Failed"], &["Succeeded"]];
+        for phases in ended {
+            let api = shell_api(201, phases, vec![]);
+            let failed = start_shell(&api, false).await.unwrap_err();
+            assert!(failed.to_string().contains(&format!("node shell pod ended ({})", phases[0])), "{failed}");
+            let deletes = api.asked_by("DELETE");
+            assert_eq!(deletes.len(), 1, "{:?}", api.asked());
+            let name = api.asked()[0].body["metadata"]["name"].as_str().unwrap().to_string();
+            assert_eq!(deletes[0].path, format!("{}/{name}", shells()));
+            assert_eq!(deletes[0].body["gracePeriodSeconds"], 0);
+        }
+    }
+
+    /// A create that failed may have stored the pod all the same: it is deleted unless the
+    /// server refused it (or it was a dry run), trying again while the delete fails for a
+    /// reason that may pass.
+    #[tokio::test]
+    async fn a_node_shell_whose_create_failed_is_deleted_unless_refused() {
+        let cases: [(u16, Vec<u16>, bool, usize); 6] = [
+            (403, vec![], false, 0),
+            (500, vec![200], true, 0),
+            (500, vec![500, 200], false, 2),
+            (504, vec![429, 200], false, 2),
+            (504, vec![404], false, 1),
+            (500, vec![403], false, 1),
+        ];
+        for (create, deletes, dry_run, expected) in cases {
+            let api = shell_api(create, &["Pending"], deletes.clone());
+            assert!(start_shell(&api, dry_run).await.is_err());
+            let asked = api.asked_by("DELETE");
+            assert_eq!(asked.len(), expected, "{create} {deletes:?} dry_run={dry_run}: {asked:?}");
+        }
+    }
+
+    /// Its page closed while it started: the pod is deleted once it exists.
+    #[tokio::test]
+    async fn a_node_shell_nobody_waits_for_is_deleted() {
+        let api = shell_api(201, &["Pending", "Pending", "Running"], vec![]);
+        let creating = create_node_shell(api.client(), "node-1".into(), "busybox".into(), false);
+        assert!(tokio::time::timeout(Duration::from_millis(100), creating).await.is_err());
+        for _ in 0..100 {
+            if !api.asked_by("DELETE").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let deletes = api.asked_by("DELETE");
+        assert_eq!(deletes.len(), 1, "{:?}", api.asked());
+        let name = api.asked()[0].body["metadata"]["name"].as_str().unwrap().to_string();
+        assert_eq!(deletes[0].path, format!("{}/{name}", shells()));
+    }
+
+    fn pod_of(name: &str, ephemeral: Value) -> Value {
+        json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": "shop"},
+            "status": {"phase": "Running", "ephemeralContainerStatuses": ephemeral}})
+    }
+
+    fn container_status(name: &str, state: Value) -> Value {
+        json!({"name": name, "image": "busybox", "imageID": "", "ready": false, "restartCount": 0, "state": state})
+    }
+
+    const EPHEMERAL: &str = "/api/v1/namespaces/shop/pods/web/ephemeralcontainers";
+
+    #[tokio::test]
+    async fn a_debug_container_targets_the_container_asked() {
+        let api = FakeApi::new(|_, _| (200, pod_of("web", json!([]))));
+        for (target, sent) in [(Some("app"), Some("app")), (Some(""), None), (None, None)] {
+            let said = add_debug_container(
+                api.client(),
+                "shop".into(),
+                "web".into(),
+                "busybox:1.37".into(),
+                target.map(Into::into),
+                true,
+            )
+            .await
+            .unwrap();
+            assert!(said.starts_with("[dry run] debug container debugger-") && said.ends_with(" accepted"), "{said}");
+            let asked = api.asked();
+            let patch = asked.last().unwrap();
+            assert!(patch.is("PATCH", EPHEMERAL) && patch.has("dryRun=All"), "{patch:?}");
+            assert_eq!(patch.content_type, "application/strategic-merge-patch+json");
+            let container = &patch.body["spec"]["ephemeralContainers"][0];
+            assert_eq!(container["image"], "busybox:1.37");
+            assert_eq!(container.get("targetContainerName").and_then(Value::as_str), sent, "{target:?}");
+        }
+        // A dry run waits for nothing.
+        assert!(api.asked_by("GET").is_empty());
+    }
+
+    /// Refused by Pod Security, the container is sent again with what the level that refused
+    /// asks for, then waited for until it, not another one, runs.
+    #[tokio::test]
+    async fn a_debug_container_refused_by_pod_security_is_secured_and_waited_for() {
+        let api = FakeApi::new(|a, n| match a.method.as_str() {
+            "PATCH" if n == 1 => {
+                (403, status(403, "pods \"web\" is forbidden: violates PodSecurity \"baseline:latest\": privileged"))
+            }
+            "PATCH" => (200, pod_of("web", json!([]))),
+            _ => {
+                let other = container_status("debugger-old", json!({"terminated": {"exitCode": 1, "reason": "Error"}}));
+                let ours = container_status("debugger-abc", json!({"running": {}}));
+                (200, pod_of("web", json!([other, ours])))
+            }
+        });
+        let container = json!({"name": "debugger-abc", "image": "busybox"});
+        let adding =
+            add_ephemeral(api.client(), "shop".into(), "web".into(), container, |level| json!({"level": level}), false);
+        let added = tokio::time::timeout(Duration::from_secs(10), adding).await.unwrap().unwrap();
+        assert_eq!(added, "debugger-abc");
+        let patches = api.asked_by("PATCH");
+        assert_eq!(patches.len(), 2, "{patches:?}");
+        assert!(patches[0].body["spec"]["ephemeralContainers"][0].get("securityContext").is_none());
+        assert_eq!(patches[1].body["spec"]["ephemeralContainers"][0]["securityContext"], json!({"level": "baseline"}));
+        assert!(patches.iter().all(|p| !p.has("dryRun=All")));
+    }
+
+    #[tokio::test]
+    async fn a_manual_job_is_its_cronjob_s_template_owned_by_it() {
+        let cronjob = json!({"apiVersion": "batch/v1", "kind": "CronJob",
+            "metadata": {"name": "backup", "namespace": "shop", "uid": "cj-1"},
+            "spec": {"schedule": "0 * * * *", "jobTemplate": {
+                "metadata": {"labels": {"app": "backup"}, "annotations": {"team": "data"}},
+                "spec": {"template": {"spec": {"containers": [{"name": "b", "image": "backup:1"}], "restartPolicy": "Never"}}}}}});
+        let api = FakeApi::new(move |a, _| match a.method.as_str() {
+            "GET" => (200, cronjob.clone()),
+            _ => (
+                201,
+                json!({"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": a.body["metadata"]["name"]}}),
+            ),
+        });
+        let said = trigger_cronjob_named(api.client(), "shop".into(), "backup".into(), "backup-manual-1".into(), true)
+            .await
+            .unwrap();
+        assert_eq!(said, "[dry run] Job backup-manual-1 created from CronJob backup");
+        let said = trigger_cronjob(api.client(), "shop".into(), "backup".into()).await.unwrap();
+        assert!(said.starts_with("Job backup-manual-") && said.ends_with(" created from CronJob backup"), "{said}");
+
+        assert!(api.asked()[0].is("GET", "/apis/batch/v1/namespaces/shop/cronjobs/backup"));
+        let posts = api.asked_by("POST");
+        let job = &posts[0];
+        assert!(job.is("POST", "/apis/batch/v1/namespaces/shop/jobs"), "{job:?}");
+        assert!(job.has("dryRun=All") && job.has("fieldManager=recouvrance") && !posts[1].has("dryRun=All"));
+        let meta = &job.body["metadata"];
+        assert_eq!(meta["name"], "backup-manual-1");
+        assert_eq!(meta["namespace"], "shop");
+        assert_eq!(meta["labels"], json!({"app": "backup"}));
+        assert_eq!(meta["annotations"], json!({"team": "data", "cronjob.kubernetes.io/instantiate": "manual"}));
+        assert_eq!(
+            meta["ownerReferences"],
+            json!([{"apiVersion": "batch/v1", "kind": "CronJob", "name": "backup", "uid": "cj-1", "controller": true}])
+        );
+        assert_eq!(job.body["spec"]["template"]["spec"]["containers"][0]["image"], "backup:1");
+    }
+
+    #[test]
+    fn a_manual_job_is_named_after_its_cronjob() {
+        assert_eq!(manual_job_prefix("backup"), "backup-manual-");
+        assert_eq!(manual_job_prefix(&"a".repeat(60)), format!("{}-manual-", "a".repeat(40)));
+        let name = manual_job_name("backup");
+        let number = name.strip_prefix("backup-manual-").unwrap();
+        assert!(number.parse::<u32>().is_ok_and(|n| n < 100_000), "{name}");
+    }
+
+    fn pod_on_node(name: &str, owner: Option<(&str, Option<bool>)>, extra: &Value) -> Value {
+        let mut pod = json!({"apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": name, "namespace": "shop"}, "spec": {"nodeName": "node-1", "containers": []},
+            "status": {"phase": "Running"}});
+        if let Some((kind, controller)) = owner {
+            pod["metadata"]["ownerReferences"] =
+                json!([{"apiVersion": "apps/v1", "kind": kind, "name": "owner", "uid": "o", "controller": controller}]);
+        }
+        if let Some(a) = extra.get("annotations") {
+            pod["metadata"]["annotations"] = a.clone();
+        }
+        if let Some(p) = extra.get("phase") {
+            pod["status"]["phase"] = p.clone();
+        }
+        pod
+    }
+
+    /// Node `node-1`, running a DaemonSet's pod, a static pod, a finished one, two no
+    /// controller manages, and three a ReplicaSet does (`web-2`'s eviction refused).
+    fn node_api() -> FakeApi {
+        FakeApi::new(|a, _| match (a.method.as_str(), a.path.as_str()) {
+            ("PATCH", _) => (200, json!({"apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}})),
+            ("GET", _) => {
+                let rs = Some(("ReplicaSet", Some(true)));
+                let none = json!({});
+                let items = [
+                    pod_on_node("agent", Some(("DaemonSet", Some(true))), &none),
+                    pod_on_node(
+                        "static",
+                        Some(("Node", Some(true))),
+                        &json!({"annotations": {"kubernetes.io/config.mirror": "x"}}),
+                    ),
+                    pod_on_node("done", rs, &json!({"phase": "Succeeded"})),
+                    pod_on_node("bare", None, &none),
+                    pod_on_node("loose", Some(("ReplicaSet", None)), &none),
+                    pod_on_node("web-1", rs, &none),
+                    pod_on_node("web-2", rs, &none),
+                    pod_on_node("cache-0", rs, &none),
+                ];
+                (200, json!({"apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": items}))
+            }
+            (_, "/api/v1/namespaces/shop/pods/web-2/eviction") => (429, budget_refusal()),
+            _ => (201, evicted()),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_drain_cordons_then_evicts_only_what_a_controller_brings_back() {
+        let api = node_api();
+        let keep = |_: &str, name: &str| (name == "cache-0").then(|| "denied".to_string());
+        let d = drain_report(api.client(), "node-1".into(), || None, keep).await.unwrap();
+        assert_eq!((d.evicted, d.skipped), (1, 3));
+        let unmanaged: Vec<&str> = d.unmanaged.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(unmanaged, ["bare", "loose"]);
+        assert_eq!(d.refused.len(), 1);
+        assert_eq!(d.refused[0].1, "web-2");
+        assert!(d.refused[0].2.starts_with("PodDisruptionBudget web refuses it"), "{:?}", d.refused);
+        assert_eq!(d.kept, [("shop".to_string(), "cache-0".to_string(), "denied".to_string())]);
+        let asked = api.asked();
+        assert!(asked[0].is("PATCH", "/api/v1/nodes/node-1") && asked[0].has("fieldManager=recouvrance-agent"));
+        assert_eq!(asked[0].body, json!({"spec": {"unschedulable": true}}));
+        assert!(asked[1].is("GET", "/api/v1/pods") && asked[1].has("fieldSelector=spec.nodeName%3Dnode-1"));
+        let posts = api.asked_by("POST");
+        let evicted: Vec<&str> = posts.iter().map(|a| a.path.as_str()).collect();
+        assert_eq!(
+            evicted,
+            ["/api/v1/namespaces/shop/pods/web-1/eviction", "/api/v1/namespaces/shop/pods/web-2/eviction"]
+        );
+
+        let api = node_api();
+        let said = drain(api.client(), "node-1".into(), || None).await.unwrap();
+        assert!(said.starts_with("Node node-1 cordoned; 2 pods evicted, 3 skipped"), "{said}");
+        // Stopped: the node stays cordoned, nothing is evicted.
+        let api = node_api();
+        let stopped = drain(api.client(), "node-1".into(), || Some("write mode is off".into())).await.unwrap_err();
+        assert_eq!(
+            stopped.to_string(),
+            "drain of node-1 stopped after 0 evictions: write mode is off; the node stays cordoned"
+        );
+        assert!(api.asked_by("POST").is_empty() && api.asked_by("PATCH").len() == 1);
+    }
+
+    #[tokio::test]
+    async fn controller_revisions_are_read_from_the_cluster() {
+        let revision = |name: &str, owner: &str| {
+            json!({"apiVersion": "apps/v1", "kind": "ControllerRevision", "revision": 3,
+                "metadata": {"name": name, "namespace": "shop", "ownerReferences": [
+                    {"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db", "uid": owner}]},
+                "data": {"spec": {"template": {"spec": {"containers": []}}}}})
+        };
+        let list = json!({"apiVersion": "v1", "kind": "List", "metadata": {},
+            "items": [revision("db-1", "a"), revision("other-1", "b")]});
+        let api = FakeApi::new(move |_, _| (200, list.clone()));
+        let revisions = controller_revisions(api.client(), "shop".into(), "a".into()).await.unwrap();
+        let names: Vec<&str> = revisions.iter().filter_map(|r| r["metadata"]["name"].as_str()).collect();
+        assert_eq!(names, ["db-1"]);
+        assert!(api.asked()[0].is("GET", "/apis/apps/v1/namespaces/shop/controllerrevisions"));
+        // A list that fails is an error, not "no revisions".
+        let api = FakeApi::new(|_, _| (403, status(403, "forbidden")));
+        assert!(controller_revisions(api.client(), "shop".into(), "a".into()).await.is_err());
     }
 }
 

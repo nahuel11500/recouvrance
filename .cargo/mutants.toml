@@ -19,6 +19,7 @@ exclude_globs = [
     "src/overview/access.rs",
     # Dev-only: the `dev` feature's tools and the snapshot harness's hooks.
     "src/dev/**",
+    "src/k8s/experiments.rs",
     "demo.rs",
     # Test fakes and demo data.
     "src/k8s/argo/api/fake.rs",
