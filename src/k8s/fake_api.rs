@@ -88,7 +88,7 @@ impl tower::Service<http::Request<kube::client::Body>> for FakeApi {
         let this = self.clone();
         Box::pin(async move {
             let (parts, body) = req.into_parts();
-            let bytes = body.collect().await.map(http_body_util::Collected::to_bytes).unwrap_or_default();
+            let bytes = body.collect().await.map_or_default(http_body_util::Collected::to_bytes);
             let asked = Asked {
                 method: parts.method.to_string(),
                 path: parts.uri.path().to_string(),
