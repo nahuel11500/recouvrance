@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::Summary;
-use super::diagnosis::{Diagnosis, Finding, Res, SyncEffect, sync_effects};
+use super::diagnosis::{Res, SyncEffect, sync_effects};
 use super::server::{Change, GitDiff, encode};
 use crate::json::{arr_at as arr, nonempty_at as s, time_at as time};
 use crate::status::Tone;
@@ -74,7 +74,7 @@ pub struct State {
     pub degraded: Vec<String>,
     pub tone: Tone,
     /// What the resource tree holds in trouble that Argo CD's health leaves out (the objects
-    /// its resources made): `3 Degraded below`.
+    /// its resources made): `3 resources: Error`. They are listed in Problems.
     pub below: Option<String>,
 }
 
@@ -93,8 +93,12 @@ impl State {
         if self.health == "Degraded" {
             return;
         }
-        let status = if bad.iter().all(|r| r.status == first.status) { first.status.as_str() } else { "in trouble" };
-        self.below = Some(format!("{} {status} below", bad.len()));
+        let resources = crate::plural::count(bad.len(), "resource");
+        self.below = Some(if bad.iter().all(|r| r.status == first.status) {
+            format!("{resources}: {}", first.status)
+        } else {
+            format!("{resources} in trouble")
+        });
     }
 }
 
@@ -412,6 +416,12 @@ pub struct Pod {
     pub res: Res,
     pub status: String,
     pub tone: Tone,
+    /// Its containers ready (`1/2`), its restarts and its node, as Argo CD's tree says them;
+    /// when it was created.
+    pub ready: Option<String>,
+    pub restarts: Option<String>,
+    pub node: Option<String>,
+    pub created: Option<String>,
 }
 
 /// The Problems card.
@@ -463,7 +473,10 @@ fn rank(t: Tone) -> u8 {
 /// grouped under the object at the top of their owners), then the other objects Degraded. The
 /// tree holds only live objects: what is missing comes from the Application's status (see
 /// [`missing_rows`]). The worst first.
-pub fn problems_from_tree(app: &Value, tree: &Value) -> Problems {
+///
+/// A pod on its way (pending, creating its containers, running not ready yet) is starting for
+/// `problems::START_GRACE`, as on the Problems page: not in trouble yet; past it, in trouble.
+pub fn problems_from_tree(app: &Value, tree: &Value, now: Timestamp) -> Problems {
     let nodes = arr(tree, "/nodes");
     let by_uid: HashMap<&str, &Value> = nodes.iter().filter_map(|n| Some((s(n, "/uid")?, n))).collect();
     // The object at the top of a node's owners (itself when it has none known).
@@ -482,9 +495,26 @@ pub fn problems_from_tree(app: &Value, tree: &Value) -> Problems {
     // By top: (the top's node, its pods, those in trouble with their state).
     let mut groups: BTreeMap<String, Group<'_>> = BTreeMap::new();
     for n in nodes.iter().filter(|n| s(n, "/kind") == Some("Pod") && s(n, "/group").unwrap_or("").is_empty()) {
-        let (status, tone) = pod_state(n);
-        let trouble = matches!(tone, Tone::Bad | Tone::Busy);
-        out.pods.push(Pod { res: res_of_node(n), status: status.clone(), tone });
+        let (status, mut tone) = pod_state(n);
+        // On its way: starting for a few minutes, stuck past them (a creation unknown counts
+        // as long ago).
+        let on_its_way = tone == Tone::Busy && (crate::problems::starting(&status) || status == "Not ready");
+        let young = on_its_way
+            && time(n, "/createdAt").is_some_and(|t| now.as_second() - t.as_second() <= crate::problems::START_GRACE);
+        if on_its_way && !young {
+            tone = Tone::Bad;
+        }
+        let trouble = tone == Tone::Bad || (tone == Tone::Busy && !young);
+        let said = |name: &str| info(n, name).map(String::from);
+        out.pods.push(Pod {
+            res: res_of_node(n),
+            status: status.clone(),
+            tone,
+            ready: said("Containers"),
+            restarts: said("Restart Count"),
+            node: said("Node"),
+            created: s(n, "/createdAt").map(String::from),
+        });
         let g = groups.entry(top(n)).or_default();
         g.0 += 1;
         if trouble {
@@ -849,6 +879,9 @@ pub struct Dot {
     pub revision: String,
     pub at: Option<Timestamp>,
     pub by: Option<String>,
+    /// How long it took, in seconds: `deployStartedAt` to `deployedAt`, or the failed
+    /// operation's start to its end; unknown when Argo CD doesn't say both.
+    pub took: Option<i64>,
 }
 
 /// The History card: the last deployments, oldest first, and the last sync when it failed
@@ -858,10 +891,50 @@ pub struct History {
     pub dots: Vec<Dot>,
     pub succeeded: usize,
     pub failed: usize,
+    /// Of the failed, those only this app's journal knows (`add_failures`): Argo CD forgets a
+    /// failure once a sync succeeds after it.
+    pub seen_failed: usize,
+    /// How long a sync usually takes, in seconds (`sync_phases::usual`).
+    pub usual: Option<i64>,
     /// Every deployment of the history, oldest first, as compared (see `sync_diff`).
     pub entries: Vec<super::sync_diff::Entry>,
     /// The Application's sources now: what any revision is rendered with.
     pub spec: super::sync_diff::Spec,
+}
+
+impl History {
+    /// Add the syncs this app saw fail (`journal::failures`), each at its end among the
+    /// deployments, keeping the last `n`: Argo CD keeps only those that succeeded, and its last
+    /// operation (already a dot when it failed, not added twice). `seen_failed` counts those
+    /// shown that only the journal knows.
+    pub fn add_failures(&mut self, failures: &[super::journal::Failure], n: usize) {
+        // The failure Argo CD still says (its last operation), when it does.
+        let argo: Vec<Option<Timestamp>> = self.dots.iter().filter(|d| !d.ok).map(|d| d.at).collect();
+        for f in failures.iter().filter(|f| f.finished.is_none() || !argo.contains(&f.finished)) {
+            self.dots.push(Dot {
+                id: None,
+                ok: false,
+                revision: f.revision.clone(),
+                at: f.finished,
+                by: f.by.clone(),
+                took: f.took,
+            });
+        }
+        // By when they ended; one that doesn't say, last.
+        self.dots.sort_by_key(|d| d.at.map_or(i64::MAX, Timestamp::as_second));
+        let extra = self.dots.len().saturating_sub(n);
+        self.dots.drain(..extra);
+        self.failed = self.dots.iter().filter(|d| !d.ok).count();
+        self.succeeded = self.dots.len() - self.failed;
+        self.seen_failed = self.dots.iter().filter(|d| !d.ok && !argo.contains(&d.at)).count();
+    }
+}
+
+/// The seconds from `start` to `end` of `v`, both read; none when either is missing or the
+/// end comes first.
+fn took(v: &Value, start: &str, end: &str) -> Option<i64> {
+    let secs = time(v, end)?.as_second() - time(v, start)?.as_second();
+    (secs >= 0).then_some(secs)
 }
 
 pub fn history(app: &Value, n: usize) -> History {
@@ -873,6 +946,7 @@ pub fn history(app: &Value, n: usize) -> History {
             revision: super::revisions(h).unwrap_or_default(),
             at: time(h, "/deployedAt"),
             by: h.get("initiatedBy").and_then(who),
+            took: took(h, "/deployStartedAt", "/deployedAt"),
         })
         .collect();
     if let Some(op) = app.pointer("/status/operationState")
@@ -895,6 +969,7 @@ pub fn history(app: &Value, n: usize) -> History {
                 revision,
                 at,
                 by: op.pointer("/operation/initiatedBy").and_then(who),
+                took: took(op, "/startedAt", "/finishedAt"),
             });
         }
     }
@@ -903,7 +978,9 @@ pub fn history(app: &Value, n: usize) -> History {
     History {
         succeeded: dots.len() - failed,
         failed,
+        seen_failed: 0,
         dots,
+        usual: super::sync_phases::usual(app),
         entries: super::sync_diff::entries(app),
         spec: super::sync_diff::Spec::of(app),
     }
@@ -919,7 +996,7 @@ pub fn sync_rows(
     tree: Option<&Value>,
 ) -> Vec<SyncRow> {
     let healths = views::healths(app, tree);
-    let waves = views::all_waves(app, managed);
+    let waves = all_waves(app, managed);
     views::sync_rows(steps, &waves, |st| {
         healths.get(&(st.kind.clone(), st.namespace.clone(), st.name.clone())).cloned()
     })
@@ -1013,6 +1090,8 @@ pub struct Read {
     /// Why the Application couldn't be read now (one line), when it is a list's copy: its
     /// tree, diff and commits then aren't asked.
     pub note: Option<String>,
+    /// What the journal saw of its last operation (`journal::op_times`): the time of each wave.
+    pub journal: Option<super::journal::OpTimes>,
 }
 
 /// The first line of an error with text, to say it in one line.
@@ -1024,7 +1103,15 @@ impl Read {
     /// The Application as a feed holds it (its list's copy), when reading it failed with `why`:
     /// its tree, diff and commits aren't asked, and the note says why in one line.
     pub fn held(app: Value, why: &str) -> Self {
-        Self { app, tree: None, diff: None, managed: None, commits: Vec::new(), note: Some(first_line(why)) }
+        Self {
+            app,
+            tree: None,
+            diff: None,
+            managed: None,
+            commits: Vec::new(),
+            note: Some(first_line(why)),
+            journal: None,
+        }
     }
 }
 
@@ -1033,8 +1120,6 @@ impl Read {
 pub struct Cards {
     pub summary: Summary,
     pub state: State,
-    /// What the diagnosis finds wrong (State's Why).
-    pub findings: Vec<Finding>,
     pub versions: Versions,
     pub deployed: Vec<(Deployed, Option<Result<Commit, String>>)>,
     pub problems: Problems,
@@ -1043,6 +1128,8 @@ pub struct Cards {
     pub last_sync: Option<LastSync>,
     /// The last sync by phase, for the Sync dialog.
     pub sync_phases: Option<super::sync_phases::SyncPhases>,
+    /// The last sync wave by wave, for the Sync card and dialog.
+    pub sync_waves: Option<super::sync_waves::SyncWaves>,
     pub diff: DiffSummary,
     /// Argo CD's diff, to show whole; or why it couldn't be read.
     pub git_diff: Option<Result<GitDiff, String>>,
@@ -1071,9 +1158,22 @@ pub struct Cards {
     pub sync_rows: Vec<SyncRow>,
     /// What the Details panel says.
     pub details: Details,
+    /// The CronJobs' schedules and states, from their live state (`crons`), by namespace and
+    /// name; empty when the managed resources weren't read.
+    pub crons: HashMap<(String, String), crons::CronSpec>,
+    /// The runs the cluster keeps of each CronJob (`crons::runs_by_cron`): indices into `nodes`.
+    pub cron_runs: HashMap<(String, String), Vec<usize>>,
 }
 
 impl Cards {
+    /// The Sync card's color: Argo CD's own word on the sync and the health. Objects in
+    /// trouble that only the tree shows (`State::below`, a CronJob's failed Job) leave it as
+    /// it is: the sync went well, and they have their line on the card and their rows in
+    /// Problems. The Application's tab and its environment still count them (`State::tone`).
+    pub fn sync_tone(&self) -> Tone {
+        super::attention(&self.summary)
+    }
+
     /// Whether finding no problem means there is none: the resource tree was read, or the
     /// Application is Healthy. From a status without health per resource (Argo CD 3 keeps it
     /// in the tree), finding nothing says nothing.
@@ -1085,7 +1185,7 @@ impl Cards {
     pub fn of(read: Read, seen: Option<&[String]>, now: Timestamp) -> Self {
         let app = &read.app;
         let tree = read.tree.as_ref().and_then(|t| t.as_ref().ok());
-        let problems = tree.map_or_else(|| problems_from_status(app), |t| problems_from_tree(app, t));
+        let problems = tree.map_or_else(|| problems_from_status(app), |t| problems_from_tree(app, t, now));
         let diff = match &read.diff {
             Some(Ok(d)) => diff_from_git(d),
             _ => diff_from_status(app),
@@ -1106,20 +1206,28 @@ impl Cards {
         let sync_rows =
             last_sync.as_ref().map_or_else(Vec::new, |l| sync_rows(app, &l.steps, read.managed.as_ref(), tree));
         let sync_phases = last_sync.as_ref().and_then(|l| super::sync_phases::of(app, &l.steps, tree));
+        let sync_waves = last_sync.as_ref().and_then(|l| {
+            let waves = all_waves(app, read.managed.as_ref());
+            super::sync_waves::of(app, &l.steps, &waves, read.journal.as_ref())
+        });
+        let nodes = tree.map_or_else(|| views::nodes_from_status(app), views::nodes_from_tree);
+        let cron_runs = crons::runs_by_cron(&nodes);
         Self {
             summary,
             state,
-            findings: Diagnosis::of(app, now).findings,
             versions: versions(app, seen),
             deployed: deployed.into_iter().zip(commits).collect(),
             problems,
-            nodes: tree.map_or_else(|| views::nodes_from_status(app), views::nodes_from_tree),
+            nodes,
+            cron_runs,
             operation: views::operation(app),
             sync_rows,
             details: views::details(app),
+            crons: read.managed.as_ref().map_or_default(|m| crons::of_managed(m, now, &jiff::tz::TimeZone::system())),
             tree_error: read.tree.and_then(Result::err),
             last_sync,
             sync_phases,
+            sync_waves,
             diff,
             git_diff: read.diff,
             // Worked out here, off the UI thread, with every line.
@@ -1134,10 +1242,11 @@ impl Cards {
     }
 }
 
+pub mod crons;
 mod read;
 pub(in crate::k8s::argo) use read::extras;
 mod views;
-pub use views::{Category, Details, Node, Operation, SyncRow, failed_first, health_tone, sections};
+pub use views::{Category, Details, Node, Operation, SyncRow, all_waves, failed_first, health_tone, sections};
 
 /// A made-up example, for the developer tools' snapshots and the tests.
 #[cfg(any(test, feature = "dev"))]

@@ -58,6 +58,18 @@ fn ratio(s: &str) -> Option<(i64, i64)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
+/// Seconds a pod may take to start before it counts as a problem: pending, its containers
+/// being created, its init containers running. The environment page of Argo CD follows it too.
+pub const START_GRACE: i64 = 300;
+
+/// Whether a pod in `status` (kubectl's Status column, or Argo CD's word) is on its way: fine
+/// at first, a problem past `START_GRACE` since it was created. `Init:1/2` is init containers
+/// running; `Init:<reason>` is one failing, not starting.
+pub fn starting(status: &str) -> bool {
+    matches!(status, "Pending" | "SchedulingGated" | "ContainerCreating" | "PodInitializing")
+        || status.strip_prefix("Init:").is_some_and(|r| ratio(r).is_some())
+}
+
 fn older_than(row: &Row, secs: i64) -> bool {
     since(row.created, secs)
 }
@@ -96,9 +108,9 @@ pub fn judge_pod(defs: &[ColumnDef], row: &Row) -> Option<(Severity, String)> {
         // (CrashLoopBackOff, Error, ImagePullBackOff…) is one failing.
         s if s.strip_prefix("Init:").is_some_and(|r| ratio(r).is_none()) => Some((Severity::Critical, s.into())),
         s if s.starts_with("Init:") => {
-            older_than(row, 300).then(|| (Severity::Warning, format!("{s} for more than 5 minutes")))
+            older_than(row, START_GRACE).then(|| (Severity::Warning, format!("{s} for more than 5 minutes")))
         }
-        "Pending" | "SchedulingGated" | "ContainerCreating" | "PodInitializing" if older_than(row, 300) => {
+        "Pending" | "SchedulingGated" | "ContainerCreating" | "PodInitializing" if older_than(row, START_GRACE) => {
             Some((Severity::Warning, format!("{status} for more than 5 minutes")))
         }
         // From the deletion (its grace period's end), not the creation.
@@ -106,7 +118,7 @@ pub fn judge_pod(defs: &[ColumnDef], row: &Row) -> Option<(Severity, String)> {
             Some((Severity::Warning, STUCK_TERMINATING.into()))
         }
         "Running" => match ratio(c("Ready")) {
-            Some((r, t)) if r < t && older_than(row, 300) => {
+            Some((r, t)) if r < t && older_than(row, START_GRACE) => {
                 Some((Severity::Warning, format!("running but {r}/{t} containers ready")))
             }
             _ if restarts >= 5 && c("Restarts").contains("ago") && !c("Restarts").contains('d') => {

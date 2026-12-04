@@ -145,7 +145,7 @@ fn the_state_says_a_failed_or_running_sync_over_the_comparison() {
 
 #[test]
 fn problems_are_grouped_by_workload_from_the_tree() {
-    let p = problems_from_tree(&app("example-prod"), &example::tree("example-prod", now()));
+    let p = problems_from_tree(&app("example-prod"), &example::tree("example-prod", now()), now());
     let rows: Vec<_> =
         p.rows.iter().map(|r| (r.status.as_str(), r.res.kind.as_str(), r.res.name.as_str(), r.pods)).collect();
     assert_eq!(
@@ -158,13 +158,40 @@ fn problems_are_grouped_by_workload_from_the_tree() {
     );
     assert_eq!((p.pods.len(), p.troubled), (12, 3));
     assert_eq!(p.rows[0].tone, Tone::Bad);
-    assert_eq!(p.rows[2].tone, Tone::Busy);
+    // Pending for 9 minutes: past starting, stuck.
+    assert_eq!(p.rows[2].tone, Tone::Bad);
     // Since the oldest pod in trouble, and why from the pod's own message.
     assert_eq!(p.rows[0].since, Some(Timestamp::from_second(now().as_second() - 12 * 60).unwrap()));
     assert!(p.rows[0].why.as_deref().is_some_and(|w| w.contains("back-off")));
     assert!(p.rows[1].why.as_deref().is_some_and(|w| w.starts_with("No metric")));
-    let fine = problems_from_tree(&app("example-staging"), &example::tree("example-staging", now()));
+    let fine = problems_from_tree(&app("example-staging"), &example::tree("example-staging", now()), now());
     assert!(fine.rows.is_empty() && fine.troubled == 0 && fine.pods.len() == 12);
+}
+
+/// A pod on its way (pending, creating its containers, init containers running, running not
+/// ready) is starting for five minutes, as on the Problems page: not in trouble, no row; past
+/// them, in trouble. One failing (`ImagePullBackOff`) is in trouble at once.
+#[test]
+fn a_pod_starting_for_long_is_in_trouble() {
+    let pod = |name: &str, reason: &str, health: &str, mins: i64| {
+        json!({"kind": "Pod", "name": name, "namespace": "n", "uid": name,
+            "info": [{"name": "Status Reason", "value": reason}], "health": {"status": health},
+            "createdAt": Timestamp::from_second(now().as_second() - mins * 60).unwrap().to_string()})
+    };
+    let tree = json!({"nodes": [
+        pod("young", "ContainerCreating", "Progressing", 2),
+        pod("init", "Init:0/2", "Progressing", 1),
+        pod("stuck", "Pending", "Progressing", 12),
+        pod("unready", "Running", "Progressing", 20),
+        pod("pull", "ImagePullBackOff", "Degraded", 1),
+    ]});
+    let p = problems_from_tree(&json!({}), &tree, now());
+    let tone = |name: &str| p.pods.iter().find(|x| x.res.name == name).map(|x| x.tone);
+    assert_eq!((tone("young"), tone("init")), (Some(Tone::Busy), Some(Tone::Busy)));
+    assert_eq!((tone("stuck"), tone("unready"), tone("pull")), (Some(Tone::Bad), Some(Tone::Bad), Some(Tone::Bad)));
+    let rows: Vec<&str> = p.rows.iter().map(|r| r.res.name.as_str()).collect();
+    assert_eq!(rows.len(), 3, "{rows:?}: the young ones have none");
+    assert_eq!(p.troubled, 3);
 }
 
 #[test]
@@ -175,7 +202,7 @@ fn a_pod_running_but_not_ready_is_in_trouble() {
         {"kind": "Pod", "name": "q", "namespace": "n", "uid": "q",
             "info": [{"name": "Status Reason", "value": "Completed"}], "health": {"status": "Healthy"}},
     ]});
-    let p = problems_from_tree(&json!({}), &tree);
+    let p = problems_from_tree(&json!({}), &tree, now());
     assert_eq!(p.rows.len(), 1);
     assert_eq!(
         (p.rows[0].status.as_str(), p.rows[0].res.name.as_str(), p.rows[0].pods),
@@ -250,6 +277,60 @@ fn history_shows_deployments_and_a_failed_sync_after_them() {
     assert_eq!(h.dots.last().and_then(|d| d.id), Some(15));
 }
 
+/// Each bar of History is as tall as its sync took: from Argo CD's two times, none when one
+/// is missing or comes in the wrong order (never a made-up length).
+#[test]
+fn history_says_how_long_each_sync_took() {
+    let a = json!({"status": {
+        "history": [
+            {"id": 1, "deployStartedAt": "2026-11-30T10:00:00Z", "deployedAt": "2026-11-30T10:03:46Z"},
+            {"id": 2, "deployedAt": "2026-11-30T11:00:00Z"},
+            {"id": 3, "deployStartedAt": "2026-11-30T12:05:00Z", "deployedAt": "2026-11-30T12:00:00Z"},
+        ],
+        "operationState": {"phase": "Failed", "startedAt": "2026-11-30T13:00:00Z",
+                           "finishedAt": "2026-11-30T13:15:00Z"},
+    }});
+    let h = history(&a, 10);
+    let took: Vec<Option<i64>> = h.dots.iter().map(|d| d.took).collect();
+    assert_eq!(took, [Some(226), None, None, Some(900)]);
+    assert_eq!(h.usual, Some(226));
+}
+
+/// The syncs this app saw fail join the deployments, each at its end, the last `n` kept; one
+/// Argo CD still says (its last operation) isn't added twice, nor counted as seen here only.
+#[test]
+fn history_shows_the_failures_this_app_saw() {
+    use crate::k8s::argo::journal::Failure;
+    let a = json!({"status": {
+        "history": [
+            {"id": 1, "deployedAt": "2026-11-30T10:00:00Z"},
+            {"id": 2, "deployedAt": "2026-11-30T12:00:00Z"},
+            {"id": 3, "deployedAt": "2026-11-30T14:00:00Z"},
+        ],
+        "operationState": {"phase": "Failed", "startedAt": "2026-11-30T15:00:00Z",
+                           "finishedAt": "2026-11-30T15:10:00Z"},
+    }});
+    let failure = |started: &str, finished: &str| Failure {
+        started: started.into(),
+        finished: finished.parse().ok(),
+        took: Some(60),
+        by: Some("ana".into()),
+        revision: "abc".into(),
+    };
+    let seen = [
+        failure("2026-11-30T08:00:00Z", "2026-11-30T08:01:00Z"),
+        failure("2026-11-30T11:00:00Z", "2026-11-30T11:01:00Z"),
+        // Argo CD's own last operation, seen by the journal too.
+        failure("2026-11-30T15:00:00Z", "2026-11-30T15:10:00Z"),
+    ];
+    let mut h = history(&a, 5);
+    h.add_failures(&seen, 5);
+    let ok: Vec<bool> = h.dots.iter().map(|d| d.ok).collect();
+    // The oldest failure falls out of the five; the one at 11:01 sits between two deployments.
+    assert_eq!(ok, [true, false, true, true, false]);
+    assert_eq!((h.succeeded, h.failed, h.seen_failed), (3, 2, 1));
+}
+
 #[test]
 fn every_example_makes_its_cards() {
     for env in ENVIRONMENTS {
@@ -260,7 +341,9 @@ fn every_example_makes_its_cards() {
         assert!(cards.deployed[0].1.as_ref().is_some_and(Result::is_ok), "{env}");
     }
     let prod = Cards::of(example::read("example-prod", now()), None, now());
-    assert!(!prod.findings.is_empty());
+    assert!(
+        !crate::k8s::argo::diagnosis::Diagnosis::of(&example::app("example-prod", now()), now()).findings.is_empty()
+    );
     assert_eq!(prod.diff.total(), 7);
 }
 
@@ -281,13 +364,13 @@ fn what_is_missing_is_a_problem_with_a_tree() {
     resources.push(json!({"kind": "ConfigMap", "namespace": "shop", "name": "old", "status": "OutOfSync",
         "requiresPruning": true}));
     let tree = example::tree("example-staging", now());
-    let p = problems_from_tree(&staging, &tree);
+    let p = problems_from_tree(&staging, &tree, now());
     let rows: Vec<(&str, &str)> = p.rows.iter().map(|r| (r.status.as_str(), r.res.name.as_str())).collect();
     assert_eq!(rows, [("Missing", "flags"), ("Missing", "metrics")]);
     assert!(p.rows.iter().all(|r| r.tone == Tone::Bad && r.why.is_some()));
     // Synced by hand, what isn't deployed yet is expected.
     staging["spec"]["syncPolicy"] = json!({});
-    assert!(problems_from_tree(&staging, &tree).rows.is_empty());
+    assert!(problems_from_tree(&staging, &tree, now()).rows.is_empty());
 }
 
 /// Argo CD 3 keeps no health in the status: with no tree, finding nothing isn't "nothing
@@ -306,6 +389,7 @@ fn a_status_without_health_says_nothing_either_way() {
         managed: None,
         commits: Vec::new(),
         note: Some("no server".into()),
+        journal: None,
     };
     let cards = Cards::of(read(prod), None, now());
     assert!(cards.problems.rows.is_empty() && !cards.clean_is_known(), "Degraded, nothing found: unknown");
@@ -423,7 +507,7 @@ proptest! {
             }
             nodes.push(pod);
         }
-        let p = problems_from_tree(&json!({}), &json!({"nodes": nodes}));
+        let p = problems_from_tree(&json!({}), &json!({"nodes": nodes}), now());
         let in_trouble = pods.iter().filter(|(_, r)| matches!(*r, 1 | 2)).count();
         prop_assert_eq!(p.pods.len(), pods.len());
         prop_assert_eq!(p.troubled, in_trouble);
@@ -588,7 +672,8 @@ fn the_sync_diff_reads_by_component() {
 }
 
 /// Argo CD says Healthy, counting only the resources it manages; a Job a CronJob made is
-/// Degraded in the tree: the State takes the worst, says how many below, and the tile is Bad.
+/// Degraded in the tree: the State takes the worst and says how many, where to see them; the
+/// Application's tab is Bad, the Sync card keeps Argo CD's color.
 #[test]
 fn a_degraded_object_below_makes_a_healthy_state_bad() {
     let a = app("example-staging");
@@ -605,11 +690,13 @@ fn a_degraded_object_below_makes_a_healthy_state_bad() {
         managed: None,
         commits: Vec::new(),
         note: None,
+        journal: None,
     };
     let cards = Cards::of(read(tree), None, now());
     assert_eq!(cards.state.health, "Healthy");
     assert_eq!(cards.state.tone, Tone::Bad);
-    assert_eq!(cards.state.below.as_deref(), Some("1 Degraded below"));
+    assert_eq!(cards.state.below.as_deref(), Some("1 resource: Degraded"));
+    assert_ne!(cards.sync_tone(), Tone::Bad);
     assert!(cards.nodes.iter().any(|n| n.res.name == "nightly-1" && n.in_trouble()));
     // Nothing in trouble below: as Argo CD says.
     let cards = Cards::of(read(json!({"nodes": []})), None, now());

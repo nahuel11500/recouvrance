@@ -44,7 +44,7 @@ Useful variables: `RECOUVRANCE_PAGE` (`apply`, `settings`, `cluster`, `access`, 
 shows the Argo CD dashboard on a made-up example, no real data (`argo-example-expired`: after its
 login expired; `argo-example-view:resources`, or `sync`, `history`, `details`: one of its
 views; `argo-example-view:all`: its Overview with every part unfolded; `argo-example-sync:running`, `:failed`
-or `:done`: its Sync dialog; `argo-example-dialog:why`, or `diff`, `problems`, `pods`, `history`: one of
+or `:done`: its Sync dialog, `:running-card` the Overview during that sync, `:running-stop` what Stop the sync says of it; `argo-example-dialog:diff`, or `problems`, `pods`, `jobs`, `jobs-failed`, `history`: one of
 its details in its dialog), `page:argo,argo-journal-example`
 its sync journal, `page:argo,argo-example-list` its list of environments,
 `page:argo,argo-example-overview` its overview, `page:argo,argo-example-diff` a grouped diff, and

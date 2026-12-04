@@ -4,7 +4,8 @@
 //!
 //! The hosts and their tokens are those the user already has: the GitLab CLI's (`glab`,
 //! `config.yml`: each host's `token`, `api_host`, `api_protocol` and
-//! `container_registry_domains`), the GitHub CLI's (`gh`, `hosts.yml`: `oauth_token`), and the
+//! `container_registry_domains`; a snap of glab keeps it under `~/snap/glab/current`), the
+//! GitHub CLI's (`gh`, `hosts.yml`: `oauth_token`), and the
 //! `GITLAB_TOKEN` (for glab's default host) and `GH_TOKEN` / `GITHUB_TOKEN` (for github.com)
 //! variables. They are only read. A token kept in the system keyring is not: with none, nothing
 //! is shown. Only https is used, redirects are not followed, and a token never shows in an
@@ -15,6 +16,9 @@
 //! `owner/repo` on GitHub. A GitLab whose registry domains name the image's registry is
 //! asked first, then the other GitLab hosts. Each answer is kept for the session (a commit
 //! doesn't change), a project that doesn't have it too; a failure is asked again after a while.
+//!
+//! A GitLab project's tags stand for its image's when the image's registry can't be read
+//! (`registry`): the newest release is that of its git tags.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -184,26 +188,37 @@ fn github_api(name: &str) -> String {
     if name == "github.com" { "https://api.github.com".into() } else { format!("https://{name}/api/v3") }
 }
 
-/// A CLI's config file: under `$<var>` when set, else `$XDG_CONFIG_HOME/<dir>/<file>`.
-fn config_file(var: &str, dir: &str, file: &str) -> PathBuf {
+/// A CLI's config file: under `$<var>` when set, else `$XDG_CONFIG_HOME/<dir>/<file>`; when
+/// that file isn't there, the one a snap of the CLI keeps (`~/snap/<snap>/current/.config`:
+/// a snap has its own home).
+fn config_file(var: &str, snap: &str, dir: &str, file: &str) -> PathBuf {
     if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) {
         return PathBuf::from(d).join(file);
     }
-    std::env::var_os("XDG_CONFIG_HOME")
+    let home = crate::paths::home();
+    let usual = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|d| !d.is_empty())
-        .map_or_else(|| crate::paths::home().join(".config"), PathBuf::from)
+        .map_or_else(|| home.join(".config"), PathBuf::from)
         .join(dir)
-        .join(file)
+        .join(file);
+    or_snap(usual, home.join("snap").join(snap).join("current").join(".config").join(dir).join(file))
+}
+
+/// `usual` when it is there or `snapped` isn't: a snap's file only stands in for a missing one.
+fn or_snap(usual: PathBuf, snapped: PathBuf) -> PathBuf {
+    if !usual.exists() && snapped.exists() { snapped } else { usual }
 }
 
 /// The git hosts set up on this machine (see the module's doc).
 pub fn hosts() -> Vec<Host> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
-    let mut out =
-        glab_hosts(&read(config_file("GLAB_CONFIG_DIR", "glab-cli", "config.yml")), env("GITLAB_TOKEN").as_deref());
+    let mut out = glab_hosts(
+        &read(config_file("GLAB_CONFIG_DIR", "glab", "glab-cli", "config.yml")),
+        env("GITLAB_TOKEN").as_deref(),
+    );
     out.extend(gh_hosts(
-        &read(config_file("GH_CONFIG_DIR", "gh", "hosts.yml")),
+        &read(config_file("GH_CONFIG_DIR", "gh", "gh", "hosts.yml")),
         env("GH_TOKEN").or_else(|| env("GITHUB_TOKEN")).as_deref(),
     ));
     out
@@ -310,16 +325,22 @@ fn commit_url(host: &Host, project: &str, sha: &str) -> String {
     }
 }
 
-/// How long to wait for a host, and the most read of an answer.
+/// How long to wait for a host, and the most read of an answer (a page of tags holds their
+/// commits' messages).
 const TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_BYTES: usize = 1024 * 1024;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// Ask `host` for `project`'s commit `sha`: Ok(None) when it hasn't it (404, or no access).
 async fn ask(host: &Host, project: &str, sha: &str) -> Result<Option<Commit>, String> {
+    Ok(get_json(host, commit_url(host, project, sha)).await?.and_then(|v| parse_commit(host.forge, &v)))
+}
+
+/// GET `url` on `host`'s API with its token: Ok(None) when it hasn't it (404, or no access).
+async fn get_json(host: &Host, url: String) -> Result<Option<Value>, String> {
     let fetch = async {
         let client = crate::k8s::argo::api::http_client(false).map_err(|e| format!("{e:#}"))?;
         let mut req = http::Request::builder()
-            .uri(commit_url(host, project, sha))
+            .uri(url)
             .header("user-agent", "recouvrance")
             .header("authorization", format!("Bearer {}", host.token.0));
         req = match host.forge {
@@ -341,13 +362,55 @@ async fn ask(host: &Host, project: &str, sha: &str) -> Result<Option<Commit>, St
             .map_err(|_| format!("{}'s answer was cut", host.name))?;
         let v: Value =
             serde_json::from_slice(&body.to_bytes()).map_err(|_| format!("{}'s answer isn't JSON", host.name))?;
-        Ok(parse_commit(host.forge, &v))
+        Ok(Some(v))
     };
     let out = tokio::time::timeout(TIMEOUT, fetch)
         .await
         .unwrap_or_else(|_| Err(format!("{} did not answer within {} s", host.name, TIMEOUT.as_secs())));
     // Whatever failed, the token is never said.
     out.map_err(|e| e.replace(&host.token.0, "[token]"))
+}
+
+/// A tag of a project, as its host says it: its name, and when its commit was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub name: String,
+    pub created: Option<jiff::Timestamp>,
+}
+
+/// The tags of a GitLab `repository/tags` answer: each one's name and its commit's date.
+pub fn parse_tags(v: &Value) -> Vec<Tag> {
+    v.as_array().map_or_default(|list| {
+        list.iter()
+            .filter_map(|t| {
+                let name = t.get("name")?.as_str()?.to_string();
+                let created = t.pointer("/commit/created_at").and_then(Value::as_str).and_then(|d| d.parse().ok());
+                Some(Tag { name, created })
+            })
+            .collect()
+    })
+}
+
+/// The tags of the project of `repo` (an image repository), the 100 updated last, on the
+/// first GitLab host set up here that has it (in `candidates`' order), with that host's name.
+/// None when no GitLab host is set up or none has the project; why when asking failed. Read
+/// only.
+pub async fn tags(repo: &str) -> Option<Result<(String, Vec<Tag>), String>> {
+    let hosts = tokio::task::spawn_blocking(hosts).await.unwrap_or_default();
+    let mut failed = None;
+    for (h, project) in candidates(repo, &hosts) {
+        let host = &hosts[h];
+        if host.forge != Forge::GitLab {
+            continue;
+        }
+        let url = format!("{}/projects/{}/repository/tags?per_page=100&order_by=updated", host.api, encode(&project));
+        match get_json(host, url).await {
+            Ok(Some(v)) if v.is_array() => return Some(Ok((host.name.clone(), parse_tags(&v)))),
+            Ok(_) => {}
+            Err(e) => failed = Some(e),
+        }
+    }
+    failed.map(Err)
 }
 
 /// A failure is asked again after this.
@@ -423,6 +486,35 @@ mod tests {
             registries: registries.iter().map(ToString::to_string).collect(),
             token: Token("t".into()),
         }
+    }
+
+    #[test]
+    fn a_snapped_cli_s_config_stands_in_only_for_a_missing_one() {
+        let dir = std::env::temp_dir().join(format!("recouvrance-git-host-{}", std::process::id()));
+        let (usual, snapped) = (dir.join("usual.yml"), dir.join("snapped.yml"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(or_snap(usual.clone(), snapped.clone()), usual, "neither there: the usual one");
+        std::fs::write(&snapped, "hosts: {}").unwrap();
+        assert_eq!(or_snap(usual.clone(), snapped.clone()), snapped, "only the snap's: it");
+        std::fs::write(&usual, "hosts: {}").unwrap();
+        assert_eq!(or_snap(usual.clone(), snapped), usual, "both: the usual one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_gitlab_tag_list_gives_each_name_and_its_commit_s_date() {
+        let v = serde_json::json!([
+            {"name": "v26.11.37", "commit": {"created_at": "2026-11-30T17:40:00.000+01:00"}},
+            {"name": "v26.11.36"},
+            {"commit": {"created_at": "2026-11-30T10:00:00Z"}},
+        ]);
+        let tags = parse_tags(&v);
+        assert_eq!(tags.len(), 2, "a tag without a name is left out");
+        assert_eq!(tags[0].name, "v26.11.37");
+        assert_eq!(tags[0].created, "2026-11-30T16:40:00Z".parse().ok());
+        assert_eq!((tags[1].name.as_str(), tags[1].created), ("v26.11.36", None));
+        assert!(parse_tags(&serde_json::json!({"message": "404 Project Not Found"})).is_empty());
     }
 
     #[test]

@@ -205,8 +205,15 @@ impl AppView {
                     page.update(cx, |p, cx| p.demo_sync_dialog(&which, window, cx));
                 }
             }
-            // The example's dashboard with a detail open in its dialog: `argo-example-dialog:why`
-            // (or `diff`, `problems`, `pods`, `history`).
+            // Its Sync popup: `argo-example-sync-popup:plain` (or `prune`, `advanced`, `dry`).
+            other if other.starts_with("argo-example-sync-popup:") => {
+                if let Route::Argo(page) = self.route().clone() {
+                    let how = other["argo-example-sync-popup:".len()..].to_string();
+                    page.update(cx, |p, cx| p.demo_sync_popup(&how, window, cx));
+                }
+            }
+            // The example's dashboard with a detail open in its dialog: `argo-example-dialog:diff`
+            // (or `problems`, `pods`, `jobs`, `jobs-failed`, `history`).
             other if other.starts_with("argo-example-dialog:") => {
                 if let Route::Argo(page) = self.route().clone() {
                     let which = other["argo-example-dialog:".len()..].to_string();
