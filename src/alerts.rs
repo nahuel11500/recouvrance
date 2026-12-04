@@ -1531,4 +1531,106 @@ mod tests {
             prop_assert_eq!(cut.threshold(), Some((op, n)));
         }
     }
+
+    #[test]
+    fn a_pod_s_owners_by_their_kubectl_kind() {
+        let pod = serde_json::json!({"metadata": {"labels": {"pod-template-hash": "5d8f"}, "ownerReferences": [
+            {"kind": "StatefulSet", "name": "db"}, {"kind": "ReplicaSet", "name": "web-5d8f"}, {"kind": "Widget", "name": "w1"}]}});
+        assert_eq!(
+            pod_owners(&pod),
+            [("statefulsets.apps", "db".to_string()), ("deployments.apps", "web".to_string())]
+        );
+    }
+
+    #[test]
+    fn escaped_quotes_stay_in_their_string() {
+        // A `"` escaped in a label value neither ends it nor lets a `#` start a comment.
+        let (expr, cut) = chart_expr(r##"errors{path="a\"#b"} > 1"##);
+        assert_eq!((expr.as_str(), cut.threshold()), (r##"errors{path="a\"#b"}"##, Some((">", 1.0))));
+        let (expr, cut) = chart_expr(r#"errors{path="a\"}"} > 1"#);
+        assert_eq!((expr.as_str(), cut.threshold()), (r#"errors{path="a\"}"}"#, Some((">", 1.0))));
+    }
+
+    #[test]
+    fn names_with_set_operators_inside_are_one_word() {
+        for name in ["errors_or_failures", "job:and:rate5m"] {
+            let (expr, cut) = chart_expr(&format!("{name} > 1"));
+            assert_eq!((expr.as_str(), cut.set_op, cut.threshold()), (name, None, Some((">", 1.0))));
+        }
+    }
+
+    #[test]
+    fn label_names_promql_takes_as_they_are() {
+        for name in ["instance", "_private", "a_b9"] {
+            assert!(plain_label(name), "{name}");
+        }
+        for name in ["", "9lives", "a-b", "été", "a.b"] {
+            assert!(!plain_label(name), "{name}");
+        }
+    }
+
+    use crate::k8s::fake_api::{FakeApi, list, refused as refusal};
+
+    /// A cluster with a Prometheus in `obs`, whose rules come from `rules`.
+    fn prometheus(rules: (u16, Value)) -> FakeApi {
+        const PROXY: &str = "/api/v1/namespaces/obs/services/prometheus:9090/proxy";
+        FakeApi::by_path(move |path| match path {
+            "/api/v1/services" => {
+                list(vec![serde_json::json!({"metadata": {"name": "prometheus", "namespace": "obs"}})])
+            }
+            "/api/v1/namespaces/obs/services/prometheus" => (
+                200,
+                serde_json::json!({"apiVersion": "v1", "kind": "Service",
+                "metadata": {"name": "prometheus", "namespace": "obs"}, "spec": {"ports": [{"port": 9090}]}}),
+            ),
+            p if p == format!("{PROXY}/api/v1/rules") => rules.clone(),
+            p if p == format!("{PROXY}/api/v1/query_range") => (
+                200,
+                serde_json::json!({"status": "success",
+                "data": {"resultType": "matrix", "result": [{"metric": {}, "values": [[60, "0.75"]]}]}}),
+            ),
+            _ => refusal(404),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_alert_s_detail_is_its_rule_and_a_chart_of_it() {
+        let rule = |labels: Value| {
+            serde_json::json!({"type": "alerting", "name": "HighErrors", "query": "rate(errors[5m]) > 0.5",
+                "duration": 300, "labels": labels, "annotations": {}})
+        };
+        let rules = (
+            200,
+            serde_json::json!({"status": "success", "data": {"groups": [{"rules": [
+            rule(serde_json::json!({})), rule(serde_json::json!({"severity": "critical"}))]}]}}),
+        );
+        let api = prometheus(rules);
+        let firing = alert(&[("alertname", "HighErrors"), ("severity", "critical"), ("namespace", "shop")]);
+        let context = "alerts-detail-test".to_string();
+        let shown = detail(context.clone(), api.client(), firing.clone()).await.unwrap();
+        // The rule with the most labels on the alert.
+        let found = shown.rule.unwrap();
+        assert_eq!(found.labels.get("severity").map(String::as_str), Some("critical"));
+        assert_eq!(found.for_secs, 300);
+        let chart = shown.chart.unwrap();
+        assert_eq!(chart.threshold, Some((">".to_string(), 0.5)));
+        assert_eq!(chart.series, Ok(vec![(60, 0.75)]));
+        let asked = api.urls();
+        let range = asked.iter().find(|a| a.contains("query_range")).unwrap();
+        assert!(range.contains("&step=90"), "{range}");
+        // The rules are read once a few minutes.
+        detail(context, api.client(), firing).await.unwrap();
+        assert_eq!(api.paths().iter().filter(|p| p.ends_with("/api/v1/rules")).count(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rules_that_cannot_be_read_say_why() {
+        let firing = alert(&[("alertname", "HighErrors")]);
+        let api = prometheus(refusal(404));
+        let why = detail("alerts-no-rules-test".into(), api.client(), firing.clone()).await.unwrap_err();
+        assert_eq!(why, "this Prometheus doesn't serve its rules");
+        let api = prometheus(refusal(403));
+        let why = detail("alerts-refused-rules-test".into(), api.client(), firing).await.unwrap_err();
+        assert!(!why.contains("doesn't serve"), "{why}");
+    }
 }

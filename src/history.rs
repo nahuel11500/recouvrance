@@ -1313,3 +1313,96 @@ mod tests {
         })
     }
 }
+
+#[cfg(test)]
+mod summary_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn nulls_go_at_every_level() {
+        let mut v = json!({"a": null, "b": {"c": null, "d": 1}, "e": [{"f": null, "g": 2}]});
+        drop_nulls(&mut v);
+        assert_eq!(v, json!({"b": {"d": 1}, "e": [{"g": 2}]}));
+    }
+
+    #[test]
+    fn the_kinds_that_keep_revisions() {
+        for kind in ["Deployment", "StatefulSet", "DaemonSet"] {
+            assert!(rolls_out(&Kind::fake("apps", kind)), "{kind}");
+        }
+        assert!(!rolls_out(&Kind::fake("apps", "ReplicaSet")));
+        assert!(!rolls_out(&Kind::fake("batch", "Job")));
+    }
+
+    #[test]
+    fn a_registry_port_is_no_tag() {
+        assert_eq!(image_change("registry:5000/team/app:v1", "registry:5000/team/app:v2"), "app:v1 → v2");
+        assert_eq!(
+            image_change("registry:5000/team/app", "registry:5000/team/app:v2"),
+            "registry:5000/team/app → registry:5000/team/app:v2"
+        );
+    }
+
+    #[test]
+    fn a_short_diff_counts_what_it_leaves_out() {
+        let diff = Diff { before: json!({"a": 1, "b": 2}), after: json!({"a": 3, "b": 4}) };
+        assert_eq!(diff.short(4).lines().count(), 4, "{}", diff.short(4));
+        assert!(!diff.short(4).contains("more changed lines"));
+        assert!(diff.short(3).ends_with("… 1 more changed lines"), "{}", diff.short(3));
+    }
+
+    #[test]
+    fn a_template_summary_says_each_change_once() {
+        let template = |image: &str, init: &str, extra: &[(&str, i64)]| {
+            let mut t = json!({"spec": {"containers": [{"name": "app", "image": image}],
+                "initContainers": [{"name": "migrate", "image": init}]}});
+            for (k, v) in extra {
+                t["spec"][*k] = json!(v);
+            }
+            t
+        };
+        let before = template("app:1", "tool:1", &[]);
+        // An init container's new image is said once, as an image.
+        let after = template("app:1", "tool:2", &[]);
+        assert_eq!(template_summary(Some(&before), &after), "migrate: tool:1 → 2");
+        let many = [("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 1), ("f", 1), ("g", 1)];
+        let after = template("app:2", "tool:1", &many);
+        assert_eq!(
+            template_summary(Some(&before), &after),
+            "app: app:1 → 2; changed spec.a, spec.b, spec.c, spec.d, spec.e (+2 more)"
+        );
+    }
+
+    #[test]
+    fn the_apps_controller_that_owns_an_object() {
+        let owned = |kind: &str| {
+            json!({"metadata": {"ownerReferences": [
+                {"apiVersion": "apps/v1", "kind": kind, "name": "web", "uid": "u", "controller": true}]}})
+        };
+        for kind in ["ReplicaSet", "Deployment", "StatefulSet", "DaemonSet"] {
+            let (k, name, uid) = controller_of(&owned(kind)).unwrap();
+            assert_eq!((k.ar.kind.as_str(), name.as_str(), uid.as_str()), (kind, "web", "u"));
+        }
+        assert!(controller_of(&owned("Job")).is_none());
+    }
+
+    #[test]
+    fn owner_uids_are_cut_after_eight_characters() {
+        assert_eq!(field_segment(r#"k:{"uid":"12345678"}"#), "[12345678]");
+        assert_eq!(field_segment(r#"k:{"uid":"123456789"}"#), "[12345678…]");
+    }
+
+    #[test]
+    fn fields_fold_into_their_parent_past_six() {
+        let p = |s: &str| s.split('.').map(String::from).collect::<Vec<_>>();
+        let six: Vec<Vec<String>> = ["a.b", "a.c", "d.e", "f", "g", "h"].map(p).to_vec();
+        assert_eq!(fields_summary(&six), "a.b, a.c, d.e, f, g, h");
+        let seven: Vec<Vec<String>> = ["a.b", "a.c", "d.e", "f", "g", "h", "i"].map(p).to_vec();
+        assert_eq!(fields_summary(&seven), "a, d.e, f, g, h, i");
+        // Nothing to fold: the first six, and how many more.
+        let flat: Vec<Vec<String>> = ["a", "b", "c", "d", "e", "f", "g", "h"].map(p).to_vec();
+        assert_eq!(fields_summary(&flat), "a, b, c, d, e, f (+2 more)");
+    }
+}

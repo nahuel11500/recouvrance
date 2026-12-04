@@ -576,3 +576,53 @@ proptest! {
         prop_assert!(texts(&d)[0].starts_with("pod template changed (pods restart): checksum/"), "{:?}", texts(&d));
     }
 }
+
+#[test]
+fn fields_images_and_values_as_said() {
+    assert_eq!(super::field_name("metadata.labels.app"), "label app");
+    assert_eq!(super::field_name("metadata.annotations.example.io/role"), "annotation example.io/role");
+    assert_eq!(super::field_name("spec.paused"), "spec.paused");
+    let moved =
+        Fact::Image { from_repo: "a/web".into(), from_tag: "1".into(), to_repo: "b/web".into(), to_tag: "2".into() };
+    assert_eq!(moved.text(), "image a/web:1 → b/web:2");
+    assert_eq!(super::short(Some(&json!("x".repeat(60)))).map(|s| s.len()), Some(60));
+    assert_eq!(super::short(Some(&json!("x".repeat(61)))), None);
+    assert_eq!(super::short(Some(&json!("two\nlines"))), None);
+    assert_eq!(parse_image("registry:5000/team/web:1.2"), ("registry:5000/team/web", Some("1.2"), None));
+    assert_eq!(parse_image("web:1.2@sha256:abc"), ("web", Some("1.2"), Some("sha256:abc")));
+    let doc = json!({"a": [10, 20]});
+    assert_eq!(super::value_at(&doc, &[Seg::Key("a".into()), Seg::Index(1)]), Some(&json!(20)));
+    assert!(super::in_pod_template(&[Seg::Key("spec".into()), Seg::Key("template".into())]));
+    assert!(!super::in_pod_template(&[Seg::Key("metadata".into()), Seg::Key("template".into())]));
+    assert!(!super::in_pod_template(&[Seg::Key("spec".into()), Seg::Key("replicas".into())]));
+}
+
+#[test]
+fn a_digest_is_noise_only_when_both_sides_have_one_and_the_tag_moved() {
+    let noise = |b: &str, a: &str| super::image_fact(b, a).map(|f| f.1);
+    assert_eq!(noise("web:1@sha256:aaa", "web:2@sha256:bbb"), Some(true));
+    assert_eq!(noise("web:1@sha256:aaa", "web:2"), Some(false));
+    assert_eq!(noise("web:1", "web:2@sha256:bbb"), Some(false));
+    assert_eq!(noise("web:1", "web:1"), None);
+}
+
+#[test]
+fn a_number_is_replicas_only_under_that_name() {
+    let mut slow = deployment("web", "1", 2, json!([]));
+    slow["spec"]["minReadySeconds"] = json!(5);
+    let mut slower = slow.clone();
+    slower["spec"]["minReadySeconds"] = json!(10);
+    let d = compare(&objects([slow]), &objects([slower]));
+    assert!(!texts(&d).is_empty() && texts(&d).iter().all(|t| !t.starts_with("replicas")), "{:?}", texts(&d));
+}
+
+#[test]
+fn a_template_fact_keeps_its_checksum_folded() {
+    let web = |sum: &str, value: &str| {
+        let mut d = deployment("web", "1", 2, json!([{"name": "MODE", "value": value}]));
+        d["spec"]["template"]["metadata"]["annotations"] = json!({"checksum/config": sum});
+        d
+    };
+    let d = compare(&objects([web("aaa", "a")]), &objects([web("bbb", "b")]));
+    assert_eq!(texts(&d), ["env MODE: a → b"]);
+}

@@ -268,7 +268,118 @@ pub fn yaml_path_at(text: &str, line: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{doc_kind_at, yaml_path_at};
+    use std::sync::Arc;
+
+    use serde_json::{Value, json};
+
+    use super::{Schema, doc_kind_at, key_of, yaml_path_at};
+
+    /// An OpenAPI document with apps/v1 Deployment, and kinds alike to tell it from.
+    fn document() -> Value {
+        let gvk = |group: &str, version: &str, kind: &str| json!([{"group": group, "version": version, "kind": kind}]);
+        json!({"components": {"schemas": {
+            "a.StatefulSet": {"description": "a StatefulSet", "x-kubernetes-group-version-kind": gvk("apps", "v1", "StatefulSet")},
+            "b.Deployment": {"description": "another group's", "x-kubernetes-group-version-kind": gvk("example.com", "v1", "Deployment")},
+            "c.Deployment": {"description": "an older version", "x-kubernetes-group-version-kind": gvk("apps", "v1beta1", "Deployment")},
+            "d.Deployment": {
+                "description": "the Deployment", "type": "object", "required": ["spec"],
+                "x-kubernetes-group-version-kind": gvk("apps", "v1", "Deployment"),
+                "properties": {"spec": {"description": "Spec of it", "allOf": [{"$ref": "#/components/schemas/e.Spec"}]}},
+            },
+            "e.Spec": {"description": "inner", "type": "object", "required": ["selector"], "properties": {
+                "containers": {"type": "array", "items": {"$ref": "#/components/schemas/f.Container"}},
+                "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+                "mixed": {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": {"type": "string"}},
+                "port": {"x-kubernetes-int-or-string": true},
+                "raw": {"x-kubernetes-preserve-unknown-fields": true},
+                "selector": {"type": "object"},
+                "untyped": {},
+            }},
+            "f.Container": {"type": "object", "required": ["name"], "properties": {
+                "image": {"type": "string"},
+                "name": {"type": "string", "description": "Its name."},
+            }},
+        }}})
+    }
+
+    fn path(p: &[&str]) -> Vec<String> {
+        p.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_kind_is_found_by_group_version_and_kind() {
+        let doc = Arc::new(document());
+        let root = |api_version: &str, kind: &str| {
+            Schema::find(doc.clone(), api_version, kind).and_then(|s| s.explain(&[])).map(|e| e.field.description)
+        };
+        assert_eq!(root("apps/v1", "Deployment").as_deref(), Some("the Deployment"));
+        assert_eq!(root("apps/v1beta1", "Deployment").as_deref(), Some("an older version"));
+        assert_eq!(root("v1", "Deployment"), None);
+    }
+
+    #[test]
+    fn fields_are_explained_with_their_types() {
+        let schema = Schema::find(Arc::new(document()), "apps/v1", "Deployment").unwrap();
+        let spec = schema.explain(&path(&["spec"])).unwrap();
+        // The outer description wins over the one it refers to.
+        assert_eq!((spec.field.type_name.as_str(), spec.field.description.as_str()), ("object", "Spec of it"));
+        assert!(spec.field.required);
+        let types: Vec<(&str, &str, bool)> =
+            spec.children.iter().map(|f| (f.name.as_str(), f.type_name.as_str(), f.required)).collect();
+        assert_eq!(
+            types,
+            [
+                ("selector", "object", true),
+                ("containers", "[]object", false),
+                ("labels", "map[string]string", false),
+                ("mixed", "object", false),
+                ("port", "int-or-string", false),
+                ("raw", "any", false),
+                ("untyped", "object", false),
+            ]
+        );
+        // Through a list's items.
+        let name = schema.explain(&path(&["spec", "containers", "0", "name"])).unwrap();
+        assert_eq!((name.field.type_name.as_str(), name.field.required), ("string", true));
+        assert_eq!(name.field.description, "Its name.");
+        let container = schema.explain(&path(&["spec", "containers"])).unwrap();
+        assert_eq!(container.children.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["name", "image"]);
+        // A number in a path that is not a list stays where it is.
+        let labels = schema.explain(&path(&["spec", "labels", "0"])).unwrap();
+        assert_eq!(labels.field.type_name, "map[string]string");
+        assert!(schema.explain(&path(&["spec", "nothing"])).is_none());
+    }
+
+    #[test]
+    fn keys_are_single_words() {
+        assert_eq!(key_of("name: web"), Some("name"));
+        assert_eq!(key_of("\"quoted\": x"), Some("quoted"));
+        assert_eq!(key_of("two words: x"), None);
+        assert_eq!(key_of(": x"), None);
+        assert_eq!(key_of("#note: x"), None);
+        assert_eq!(key_of("no colon"), None);
+    }
+
+    #[test]
+    fn blank_lines_do_not_end_a_path() {
+        assert_eq!(yaml_path_at("spec:\n\n  replicas: 2\n", 2), ["spec", "replicas"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_document_is_read_once_through_the_index() {
+        let api = crate::k8s::fake_api::FakeApi::by_path(|path| match path {
+            "/openapi/v3" => {
+                (200, json!({"paths": {"apis/apps/v1": {"serverRelativeURL": "/openapi/v3/apis/apps/v1?hash=1"}}}))
+            }
+            "/openapi/v3/apis/apps/v1" => (200, document()),
+            _ => crate::k8s::fake_api::refused(404),
+        });
+        let doc = super::document("schema-doc-test", api.client(), "apps/v1").await.unwrap();
+        assert_eq!(*doc, document());
+        super::document("schema-doc-test", api.client(), "apps/v1").await.unwrap();
+        assert_eq!(api.urls().len(), 2, "{:?}", api.urls());
+        assert!(super::document("schema-doc-test", api.client(), "batch/v1").await.is_err());
+    }
 
     #[test]
     fn paths() {

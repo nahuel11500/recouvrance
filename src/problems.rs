@@ -618,6 +618,88 @@ mod tests {
         assert_eq!(judge(&node, &d, &row(&["n", "Ready"])), None);
     }
 
+    /// A row of `cells` created `secs` ago.
+    fn aged(cells: &[&str], secs: i64) -> Row {
+        let mut r = row(cells);
+        r.created = ago(secs);
+        r
+    }
+
+    #[test]
+    fn workloads_short_of_ready_pods_once_started() {
+        let deploy = kind("apps", "Deployment");
+        let d = defs(&["Name", "Ready", "Up-to-date", "Available", "Age"]);
+        let at = |ready: &str, secs: i64| judge(&deploy, &d, &aged(&["x", ready, "3", "1", "1h"], secs));
+        assert_eq!(at("1/3", 3600), Some((Severity::Warning, "1/3 ready".into())));
+        // A rollout or scale-up under way.
+        assert_eq!(at("1/3", 10), None);
+        assert_eq!(at("3/3", 3600), None);
+        assert_eq!(at("0/3", 10).map(|j| j.0), Some(Severity::Critical));
+
+        let ds = kind("apps", "DaemonSet");
+        let d = defs(&["Name", "Desired", "Current", "Ready", "Up-to-date", "Available", "Age"]);
+        let at = |desired: &str, ready: &str, secs: i64| {
+            judge(&ds, &d, &aged(&["x", desired, desired, ready, desired, ready, "1h"], secs))
+        };
+        assert_eq!(at("3", "1", 3600), Some((Severity::Warning, "1/3 ready".into())));
+        assert_eq!(at("3", "0", 3600), Some((Severity::Critical, "0/3 ready".into())));
+        assert_eq!(at("3", "3", 3600), None);
+        assert_eq!(at("3", "1", 10), None);
+        assert_eq!(at("0", "0", 3600), None);
+    }
+
+    #[test]
+    fn claims_and_jobs() {
+        let pvc = kind("", "PersistentVolumeClaim");
+        let d = defs(&["Name", "Status", "Volume"]);
+        assert_eq!(judge(&pvc, &d, &aged(&["x", "Pending", ""], 3600)), Some((Severity::Warning, "Pending".into())));
+        assert_eq!(judge(&pvc, &d, &aged(&["x", "Pending", ""], 10)), None);
+        assert_eq!(judge(&pvc, &d, &aged(&["x", "Bound", "pv-1"], 3600)), None);
+
+        let job = kind("batch", "Job");
+        let d = defs(&["Name", "Status", "Completions"]);
+        // A failure of the last day; an older one is history.
+        assert_eq!(judge(&job, &d, &aged(&["x", "Failed", "0/1"], 3600)), Some((Severity::Warning, "failed".into())));
+        assert_eq!(judge(&job, &d, &aged(&["x", "Failed", "0/1"], 2 * 86400)), None);
+        assert_eq!(judge(&job, &d, &aged(&["x", "Complete", "1/1"], 3600)), None);
+        // A kind with no rule.
+        assert_eq!(judge(&kind("", "ConfigMap"), &d, &aged(&["x", "Failed", ""], 3600)), None);
+    }
+
+    #[test]
+    fn a_cronjob_run_failing_is_a_warning_not_an_outage() {
+        let d = defs(&["Name", "Ready", "Status", "Restarts"]);
+        let at = |name: &str, status: &str| {
+            let mut r = row(&["x", "0/1", status, "0"]);
+            r.name = name.into();
+            judge_pod(&d, &r)
+        };
+        assert_eq!(
+            at("backup-29865060-4ps6h", "OOMKilled"),
+            Some((Severity::Warning, "CronJob run failed (OOMKilled)".into()))
+        );
+        assert_eq!(
+            at("backup-29865060-4ps6h", "Error"),
+            Some((Severity::Warning, "CronJob run failed (Error)".into()))
+        );
+        // A pod of a ReplicaSet (a short hash) or a name with a short number is no CronJob run.
+        assert_eq!(at("web-1234-abcde", "OOMKilled"), Some((Severity::Critical, "OOMKilled".into())));
+        assert_eq!(at("web-7d9f8b6c4-abcde", "OOMKilled"), Some((Severity::Critical, "OOMKilled".into())));
+        assert_eq!(at("web-1234-abcde", "Error"), Some((Severity::Warning, "exited with an error".into())));
+    }
+
+    #[test]
+    fn restarts_count_only_when_many_and_recent() {
+        let d = defs(&["Name", "Ready", "Status", "Restarts"]);
+        let at = |restarts: &str| judge_pod(&d, &row(&["x", "1/1", "Running", restarts]));
+        assert_eq!(at("2 (5m ago)"), None);
+        assert_eq!(at("4 (5m ago)"), None);
+        assert_eq!(at("5 (5m ago)"), Some((Severity::Warning, "5 restarts, last 5m ago".into())));
+        // Days ago: settled.
+        assert_eq!(at("12 (2d3h ago)"), None);
+        assert_eq!(at("6 (2d ago)"), None);
+    }
+
     #[test]
     fn tainted_nodes_are_warnings_once_started() {
         let node = kind("", "Node");

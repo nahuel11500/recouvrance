@@ -303,6 +303,34 @@ mod tests {
     }
 
     #[test]
+    fn descriptors_read_as_their_schedules() {
+        let from = date(2026, 11, 24).at(10, 30, 15, 0); // a Tuesday
+        for (descriptor, at) in [
+            ("@yearly", date(2027, 1, 1).at(0, 0, 0, 0)),
+            ("@annually", date(2027, 1, 1).at(0, 0, 0, 0)),
+            ("@monthly", date(2026, 12, 1).at(0, 0, 0, 0)),
+            ("@weekly", date(2026, 11, 29).at(0, 0, 0, 0)),
+            ("@daily", date(2026, 11, 25).at(0, 0, 0, 0)),
+            ("@midnight", date(2026, 11, 25).at(0, 0, 0, 0)),
+            ("@hourly", date(2026, 11, 24).at(11, 0, 0, 0)),
+            ("@HOURLY", date(2026, 11, 24).at(11, 0, 0, 0)),
+        ] {
+            assert_eq!(next(descriptor, from), Some(at), "{descriptor}");
+        }
+        assert!(Cron::parse("@reboot").unwrap_err().contains("is not a schedule this reads"));
+    }
+
+    #[test]
+    fn a_time_five_years_away_is_still_found() {
+        // 2100 is no leap year: from March 2099, the next 29 February is in 2104, five years on.
+        assert_eq!(next("0 0 29 2 *", date(2099, 3, 1).at(0, 0, 0, 0)), Some(date(2104, 2, 29).at(0, 0, 0, 0)));
+        assert_eq!(next("0 0 29 2 *", date(2098, 3, 1).at(0, 0, 0, 0)), None);
+        // And back: from March 2101, the last one was in 2096.
+        assert_eq!(prev("0 0 29 2 *", date(2101, 3, 1).at(0, 0, 0, 0)), Some(date(2096, 2, 29).at(0, 0, 0, 0)));
+        assert_eq!(prev("0 0 29 2 *", date(2102, 3, 1).at(0, 0, 0, 0)), None);
+    }
+
+    #[test]
     fn a_schedule_that_does_not_read_says_why() {
         for bad in [
             "",

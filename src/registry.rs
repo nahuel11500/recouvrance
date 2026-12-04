@@ -199,7 +199,7 @@ async fn creds(host: &str) -> Option<Creds> {
         Source::Login(c) => Some(c),
         Source::None => None,
         Source::Helper(name) => {
-            if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
+            if !helper_name_ok(&name) {
                 return None;
             }
             let mut cmd = crate::process::tokio_command(format!("docker-credential-{name}"));
@@ -211,8 +211,7 @@ async fn creds(host: &str) -> Option<Creds> {
             let mut child = cmd.spawn().ok()?;
             if let Some(mut stdin) = child.stdin.take() {
                 use tokio::io::AsyncWriteExt as _;
-                let server = if host == "registry-1.docker.io" { "https://index.docker.io/v1/" } else { host };
-                stdin.write_all(server.as_bytes()).await.ok()?;
+                stdin.write_all(helper_server(host).as_bytes()).await.ok()?;
             }
             let out = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output()).await.ok()?.ok()?;
             out.status.success().then(|| helper_answer(&out.stdout)).flatten()
@@ -257,6 +256,17 @@ pub fn challenge(header: &str) -> Option<Challenge> {
         rest = next.trim_start().trim_start_matches(',').trim_start();
     }
     Some(Challenge { scheme: scheme.to_lowercase(), params })
+}
+
+/// Whether a credential helper named in the Docker config may be run as
+/// `docker-credential-<name>`: a plain name, never a path.
+fn helper_name_ok(name: &str) -> bool {
+    name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// The server a credential helper is asked about: Docker Hub by its historical address.
+fn helper_server(host: &str) -> &str {
+    if host == "registry-1.docker.io" { "https://index.docker.io/v1/" } else { host }
 }
 
 /// The tags of a `tags/list` answer (`{"name": …, "tags": […]}`; `null` is none).
@@ -706,5 +716,43 @@ mod tests {
         keep(fresh.clone(), Err("down".into()));
         assert_eq!(known(&fresh.0, &fresh.1).0.unwrap().status, Status::Failed("down".into()));
         assert!(known("registry.example.com/test/unknown", "1").1, "never read: to read");
+    }
+
+    #[test]
+    fn an_answer_is_kept_for_a_while_beside_the_others() {
+        let a = ("registry.example.com/test/kept-a".to_string(), "1".to_string());
+        let b = ("registry.example.com/test/kept-b".to_string(), "1".to_string());
+        keep(a.clone(), Ok(Status::Latest));
+        keep(b.clone(), Ok(Status::NotAVersion));
+        keep(a, Ok(Status::Latest));
+        let (got, stale) = known(&b.0, &b.1);
+        assert_eq!(got.map(|c| c.status), Some(Status::NotAVersion));
+        assert!(!stale, "just read: not to read again");
+        // A failure after a failure says the new one.
+        let c = ("registry.example.com/test/kept-c".to_string(), "1".to_string());
+        keep(c.clone(), Err("first".into()));
+        keep(c.clone(), Err("second".into()));
+        let got = known(&c.0, &c.1).0.unwrap();
+        assert_eq!((got.status, got.stale), (Status::Failed("second".into()), None));
+    }
+
+    #[test]
+    fn only_a_plain_helper_name_is_run() {
+        for name in ["desktop", "ecr-login", "gcloud", "osxkeychain", "pass_2.0"] {
+            assert!(helper_name_ok(name), "{name}");
+        }
+        for name in ["../evil", "a/b", "a b", "x;rm", "$(id)"] {
+            assert!(!helper_name_ok(name), "{name}");
+        }
+        assert_eq!(helper_server("registry-1.docker.io"), "https://index.docker.io/v1/");
+        assert_eq!(helper_server("ghcr.io"), "ghcr.io");
+    }
+
+    #[test]
+    fn a_tag_list_and_where_it_comes_from() {
+        assert_eq!(tags_of(br#"{"name": "web", "tags": null}"#), Ok(vec![]));
+        assert!(tags_of(br#"{"tags": null}"#).is_err());
+        assert_eq!(host_of("https://ghcr.io/v2/team/web/tags/list"), "ghcr.io");
+        assert_eq!(MAX_BYTES, 8 << 20);
     }
 }

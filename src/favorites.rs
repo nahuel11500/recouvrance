@@ -987,3 +987,51 @@ mod properties {
         }
     }
 }
+
+#[cfg(test)]
+mod entry_tests {
+    use super::{FavApp, FavNamespace, FavObject, Favorite, from_bytes};
+
+    /// An entry missing any of the fields it needs is dropped, whichever one it is.
+    #[test]
+    fn an_entry_needs_every_field() {
+        let text = br#"{
+            "views": [{"name": "v", "kind": "", "namespaces": [], "filter": ""},
+                      {"name": "", "kind": "pods", "namespaces": [], "filter": ""}],
+            "objects": [{"context": "", "kind": "pods", "name": "a"}, {"context": "c", "kind": "", "name": "a"},
+                        {"context": "c", "kind": "pods", "name": ""}, {"context": "c", "kind": "pods", "name": "a", "namespace": ""}],
+            "applications": [{"argocd": "", "namespace": "argocd", "name": "a"}, {"argocd": "x", "namespace": "", "name": "a"},
+                             {"argocd": "x", "namespace": "argocd", "name": ""}, {"argocd": "x", "namespace": "argocd", "name": "a", "context": ""}]
+        }"#;
+        let (s, lost) = from_bytes(text).unwrap();
+        assert!(lost);
+        assert!(s.views.is_empty(), "{:?}", s.views);
+        assert!(s.objects.is_empty(), "{:?}", s.objects);
+        assert!(s.applications.is_empty(), "{:?}", s.applications);
+    }
+
+    #[test]
+    fn a_favorite_s_name_and_what_it_is() {
+        let object = Favorite::Object(FavObject {
+            context: "prod".into(),
+            kind: "deployments.apps".into(),
+            namespace: Some("web".into()),
+            name: "api".into(),
+        });
+        assert_eq!((object.title(), object.what()), ("api".to_string(), "deployments · web · prod".to_string()));
+        let namespace = Favorite::Namespace(FavNamespace { context: "prod".into(), namespace: "web".into() });
+        assert_eq!((namespace.title(), namespace.what()), ("web".to_string(), "namespace · prod".to_string()));
+        let app = Favorite::Application(FavApp {
+            argocd: "context:hub".into(),
+            namespace: "argocd".into(),
+            name: "shop".into(),
+            context: None,
+        });
+        assert_eq!(app.title(), "shop");
+        assert_eq!(app.what(), "Argo CD Application · argocd · hub");
+        assert_eq!(
+            (Favorite::Context("prod".into()).title(), Favorite::Context("prod".into()).what()),
+            ("prod".to_string(), "context".to_string())
+        );
+    }
+}

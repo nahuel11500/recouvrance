@@ -1140,6 +1140,150 @@ mod tests {
         assert_eq!(out, b"abc");
     }
 
+    #[test]
+    fn each_class_has_its_own_label() {
+        let all =
+            [Class::Discovery, Class::List, Class::Watch, Class::Metrics, Class::Logs, Class::Stream, Class::Write];
+        let labels: HashSet<&str> = all.iter().map(|c| c.label()).collect();
+        assert_eq!(labels.len(), all.len());
+        assert_eq!(Class::List.label(), "Lists and reads");
+        assert_eq!(Class::Stream.label(), "Shells and forwards");
+    }
+
+    #[test]
+    fn a_clock_set_back_counts_in_the_latest_minute_and_old_minutes_go() {
+        let mut s = Stats::default();
+        s.record(Duration::from_millis(5), false, 100);
+        s.record(Duration::from_millis(5), true, 95);
+        assert_eq!(s.recent.len(), 1);
+        let points = per_minute([&s], 100);
+        assert_eq!(points.last().map(|p| (p.0, p.1.count, p.1.errors)), Some((100, 2, 1)));
+        // An hour on, minute 100 is out of the window and dropped.
+        s.record(Duration::from_millis(5), false, 100 + WINDOW);
+        assert_eq!(s.recent.iter().map(|m| m.0).collect::<Vec<_>>(), [100 + WINDOW]);
+    }
+
+    #[test]
+    fn a_quiet_meter_still_draws_two_minutes() {
+        let points = per_minute([&Stats::default()], 100);
+        assert_eq!(points.iter().map(|p| p.0).collect::<Vec<_>>(), [99, 100]);
+    }
+
+    #[test]
+    fn the_minute_is_the_clock_s() {
+        let now = jiff::Timestamp::now().as_second().div_euclid(60);
+        assert!((now_minute() - now).abs() <= 1, "{} vs {now}", now_minute());
+    }
+
+    #[test]
+    fn of_two_as_heavy_the_latest_is_listed() {
+        let mut list = Vec::new();
+        list_heavy(&mut list, heavy("/api/v1/pods", 5));
+        let mut later = heavy("/api/v1/pods", 5);
+        later.headers = Duration::from_millis(7);
+        list_heavy(&mut list, later.clone());
+        assert_eq!(list, [later]);
+        // A full list: a new kind as heavy as the lightest takes its place.
+        let mut list: Vec<Heavy> = (0..HEAVIEST).map(|i| heavy(&format!("/api/v1/kind{i}"), 5)).collect();
+        list_heavy(&mut list, heavy("/api/v1/newest", 5));
+        assert_eq!(list.len(), HEAVIEST);
+        assert!(list.iter().any(|h| h.path == "/api/v1/newest"));
+    }
+
+    #[test]
+    fn a_minute_out_of_the_window_is_not_read_back() {
+        let flow = Flow::new("shop".into(), Class::Watch);
+        flow.add(40, 5);
+        assert!(flow.recent(100).next().is_none());
+        assert_eq!(flow.recent(99).collect::<Vec<_>>(), [(40, 5)]);
+    }
+
+    #[test]
+    fn a_lighter_answer_is_listed_while_the_list_has_room() {
+        let flow = Flow::new("shop".into(), Class::List);
+        let sent = |path: &str| Sent {
+            method: Method::GET,
+            path: path.into(),
+            start: Instant::now(),
+            headers: Duration::ZERO,
+        };
+        flow.end(sent("/api/v1/nodes"), 0, 10, None);
+        flow.end(sent("/api/v1/namespaces"), 0, 5, None);
+        assert_eq!(ends(&flow).1.iter().map(|h| h.bytes).collect::<Vec<_>>(), [10, 5]);
+    }
+
+    #[test]
+    fn a_counted_body_says_what_its_inner_one_says() {
+        let flow = Arc::new(Flow::new("shop".into(), Class::List));
+        let full = counted(Full::new(Bytes::from_static(b"abc")), &flow);
+        assert!(!full.is_end_stream());
+        assert_eq!(full.size_hint().exact(), Some(3));
+        let empty = counted(Empty::<Bytes>::new(), &flow);
+        assert!(empty.is_end_stream());
+        assert_eq!(empty.size_hint().exact(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn writes_to_a_counted_stream_pass_through() {
+        use std::io::IoSlice;
+        use tokio::io::AsyncWrite as _;
+        let flow = Arc::new(Flow::new("shop".into(), Class::Stream));
+        let tally = opened_stream(&flow, "/api/v1/namespaces/shop/pods/web-1/portforward");
+        let (tunnel, mut pod) = tokio::io::duplex(64);
+        let vectored = tunnel.is_write_vectored();
+        let mut upstream = tally.count(tunnel);
+        assert_eq!(upstream.is_write_vectored(), vectored);
+        let n = upstream.write_vectored(&[IoSlice::new(b"ab"), IoSlice::new(b"c")]).await.unwrap();
+        assert!(n >= 2, "{n}");
+        upstream.flush().await.unwrap();
+        upstream.shutdown().await.unwrap();
+        let mut got = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), pod.read_to_end(&mut got))
+            .await
+            .expect("the end is passed on")
+            .unwrap();
+        assert_eq!(&got[..], &b"abc"[..n]);
+        assert_eq!(flow.total.load(Ordering::Relaxed), 0, "what is sent does not count");
+    }
+
+    /// A server that is never ready.
+    struct Busy;
+
+    impl tower::Service<http::Request<()>> for Busy {
+        type Response = http::Response<Empty<Bytes>>;
+        type Error = &'static str;
+        type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Err("busy"))
+        }
+
+        fn call(&mut self, _req: http::Request<()>) -> Self::Future {
+            std::future::ready(Ok(http::Response::new(Empty::new())))
+        }
+    }
+
+    #[test]
+    fn the_meter_is_ready_when_its_server_is() {
+        use tower::{Layer as _, Service as _};
+        let mut meter = MeterLayer { context: "busy".into() }.layer(Busy);
+        let waker = futures::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(meter.poll_ready(&mut cx), Poll::Ready(Err("busy"))));
+    }
+
+    #[tokio::test]
+    async fn a_class_with_requests_and_no_bytes_is_shown() {
+        use k8s_openapi::api::core::v1::Pod;
+        use tower::Layer as _;
+        let layer = MeterLayer { context: "empty-answers".into() }.layer(Answers(http::StatusCode::OK));
+        let pods = kube::Api::<Pod>::namespaced(kube::Client::new(layer, "default"), "shop");
+        let _ = pods.get("web-1").await;
+        let read = snapshot(now_minute());
+        let stats = read.classes.iter().find(|(c, k, _)| c == "empty-answers" && *k == Class::List);
+        assert_eq!(stats.map(|(_, _, s)| (s.count, s.bytes)), Some((1, 0)));
+    }
+
     fn heavy(path: &str, bytes: u64) -> Heavy {
         Heavy {
             context: "shop".into(),

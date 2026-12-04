@@ -557,3 +557,177 @@ mod tests {
         assert_eq!((charted.len(), total), (super::MAX_CHART_PODS, super::MAX_CHART_PODS + 5));
     }
 }
+
+#[cfg(test)]
+mod query_tests {
+    use serde_json::{Value, json};
+
+    use crate::k8s::fake_api::{FakeApi, list, refused};
+
+    const PROXY: &str = "/api/v1/namespaces/obs/services/prom:9090/proxy";
+
+    /// A matrix answer: one series per (labels, points).
+    fn matrix(series: &[(Value, &[(i64, &str)])]) -> (u16, Value) {
+        let result: Vec<Value> = series
+            .iter()
+            .map(|(metric, points)| json!({"metric": metric, "values": points.iter().map(|(t, v)| json!([t, v])).collect::<Vec<_>>()}))
+            .collect();
+        (200, json!({"status": "success", "data": {"resultType": "matrix", "result": result}}))
+    }
+
+    /// A Prometheus answering CPU, memory and GPU range queries, and an instant one.
+    fn prometheus() -> FakeApi {
+        FakeApi::by_query(|path, query| {
+            let Some(api) = path.strip_prefix(PROXY) else { return refused(404) };
+            match api {
+                "/api/v1/query" => (
+                    200,
+                    json!({"status": "success", "data": {"resultType": "vector",
+                    "result": [{"metric": {"pod": "web-1"}, "value": [1, "2.5"]}]}}),
+                ),
+                "/api/v1/query_range" if query.contains("container_cpu_usage") => matrix(&[
+                    (json!({"container": "app"}), &[(60, "0.5"), (120, "0.25")]),
+                    (json!({"container": "proxy"}), &[(60, "0.125")]),
+                ]),
+                "/api/v1/query_range" if query.contains("container_memory_working_set") => matrix(&[
+                    (json!({"container": "app"}), &[(60, "100")]),
+                    (json!({"container": "init"}), &[(60, "7")]),
+                ]),
+                "/api/v1/query_range" if query.contains("avg%28DCGM_FI_DEV_GPU_UTIL") => {
+                    matrix(&[(json!({}), &[(60, "40")])])
+                }
+                "/api/v1/query_range" if query.contains("count%28DCGM_FI_DEV_GPU_UTIL") => {
+                    matrix(&[(json!({}), &[(60, "2")])])
+                }
+                "/api/v1/query_range" if query.contains("DCGM_FI_DEV_FB_USED") => {
+                    matrix(&[(json!({}), &[(60, "100")])])
+                }
+                "/api/v1/query_range" if query.contains("DCGM_FI_DEV_FB_FREE") => matrix(&[(json!({}), &[(60, "50")])]),
+                "/api/v1/query_range" if query.contains("broken") => {
+                    (200, json!({"status": "error", "error": "parse error"}))
+                }
+                _ => refused(404),
+            }
+        })
+    }
+
+    /// A query's parameter, as asked.
+    fn param(asked: &str, name: &str) -> String {
+        let query = asked.split_once('?').map_or("", |q| q.1);
+        query.split('&').find_map(|p| p.strip_prefix(&format!("{name}="))).unwrap_or_default().to_string()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_range_asks_for_its_minutes_and_adds_up_its_series() {
+        let api = prometheus();
+        let target = "obs/prom:9090".to_string();
+        let cpu = r#"sum by (container) (rate(container_cpu_usage_seconds_total{}[5m]))"#.to_string();
+        let by = super::range_by(api.client(), target.clone(), cpu.clone(), 30, 15, "container").await.unwrap();
+        assert_eq!(by["app"], [(60, 0.5), (120, 0.25)]);
+        assert_eq!(by["proxy"], [(60, 0.125)]);
+        let asked = api.urls();
+        let (start, end): (i64, i64) =
+            (param(&asked[0], "start").parse().unwrap(), param(&asked[0], "end").parse().unwrap());
+        assert_eq!(end - start, 30 * 60);
+        assert_eq!(end % 15, 0);
+        assert_eq!(param(&asked[0], "step"), "15");
+        assert_eq!(super::range(api.client(), target.clone(), cpu, 30, 15).await.unwrap(), [(60, 0.625), (120, 0.25)]);
+        let failed = super::range(api.client(), target.clone(), "broken".into(), 30, 15).await.unwrap_err();
+        assert!(failed.to_string().contains("parse error"), "{failed}");
+        let samples = super::instant(api.client(), target, "up".into()).await.unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!((samples[0].0["pod"].as_str(), samples[0].1), ("web-1", 2.5));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pod_s_containers_in_millicores_and_bytes() {
+        let api = prometheus();
+        let usage = super::container_usage(api.client(), "obs/prom:9090".into(), "shop", "web-1", 60).await.unwrap();
+        assert_eq!(usage["app"], (vec![(60, 500.0), (120, 250.0)], vec![(60, 100.0)]));
+        assert_eq!(usage["proxy"], (vec![(60, 125.0)], vec![]));
+        // Memory only: an init container that ran a moment.
+        assert_eq!(usage["init"], (vec![], vec![(60, 7.0)]));
+        // About 120 points over the hour: a step of 30 s.
+        assert!(api.urls().iter().all(|a| param(a, "step") == "30"), "{:?}", api.urls());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn usage_of_pods_a_node_and_the_cluster() {
+        let api = prometheus();
+        let target = || "obs/prom:9090".to_string();
+        let expected = (vec![(60, 0.625), (120, 0.25)], vec![(60, 107.0)]);
+        assert_eq!(super::node_usage(api.client(), target(), "n1", 120).await.unwrap(), expected);
+        assert!(
+            api.urls().iter().all(|a| param(a, "step") == "60" && a.contains("node%3D%22n1%22")),
+            "{:?}",
+            api.urls()
+        );
+        assert_eq!(super::cluster_usage(api.client(), target(), 120).await.unwrap(), expected);
+        let pods = ["web-1".to_string()];
+        assert_eq!(super::pod_usage(api.client(), target(), "shop", &pods, 120).await.unwrap(), expected);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gpu_memory_in_bytes_with_its_total() {
+        let api = prometheus();
+        let gpu = super::gpu_usage(api.client(), "obs/prom:9090".into(), super::GpuScope::Cluster, 60).await.unwrap();
+        let mib = 1024.0 * 1024.0;
+        assert_eq!(gpu.util, [(60, 40.0)]);
+        assert_eq!(gpu.mem, [(60, 100.0 * mib)]);
+        assert_eq!(gpu.mem_total, Some(150.0 * mib));
+        assert_eq!(gpu.gpus, 2);
+    }
+
+    /// A cluster with Services named like Prometheus servers.
+    fn services(names: &'static [(&'static str, &'static str)]) -> FakeApi {
+        FakeApi::by_path(move |path| match path {
+            "/api/v1/services" => {
+                list(names.iter().map(|(ns, name)| json!({"metadata": {"name": name, "namespace": ns}})).collect())
+            }
+            p => {
+                let Some((ns, name)) = p.strip_prefix("/api/v1/namespaces/").and_then(|r| r.split_once("/services/"))
+                else {
+                    return refused(404);
+                };
+                (
+                    200,
+                    json!({"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": ns},
+                    "spec": {"ports": [{"port": 8080}, {"port": 9090}]}}),
+                )
+            }
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_best_known_prometheus_is_found() {
+        let found = |names: &'static [(&'static str, &'static str)]| async move {
+            super::find(services(names).client()).await.unwrap()
+        };
+        assert_eq!(
+            found(&[
+                ("a", "prometheus-server"),
+                ("obs", "x-kube-prometheus-stack-prometheus"),
+                ("b", "prometheus-adapter")
+            ])
+            .await,
+            Some("obs/x-kube-prometheus-stack-prometheus:9090".to_string())
+        );
+        // Of two as good, the first listed.
+        assert_eq!(
+            found(&[("a", "prometheus-operated"), ("b", "prometheus-operated")]).await,
+            Some("a/prometheus-operated:9090".to_string())
+        );
+        assert_eq!(found(&[("b", "prometheus-adapter"), ("c", "grafana")]).await, None);
+        // Found once a cluster, by its context.
+        let api = services(&[("mon", "prometheus")]);
+        assert_eq!(
+            super::target("prom-test-found", api.client()).await.unwrap(),
+            Some("mon/prometheus:9090".to_string())
+        );
+        assert_eq!(
+            super::target("prom-test-found", api.client()).await.unwrap(),
+            Some("mon/prometheus:9090".to_string())
+        );
+        assert_eq!(api.paths().iter().filter(|p| *p == "/api/v1/services").count(), 1);
+    }
+}

@@ -96,8 +96,12 @@ pub fn explain_metrics_error(e: anyhow::Error, what: &str) -> anyhow::Error {
 /// After a failed poll: wait (doubling up to 5 minutes), then try again.
 pub(super) async fn retry_wait(failures: &mut u32) {
     *failures = failures.saturating_add(1);
-    let secs = 15u64.saturating_mul(1 << (*failures - 1).min(5)).min(300);
-    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(retry_secs(*failures))).await;
+}
+
+/// The wait after the `failures`th failure in a row (from 1): 15 s, doubling up to 5 minutes.
+fn retry_secs(failures: u32) -> u64 {
+    15u64.saturating_mul(1 << (failures - 1).min(5)).min(300)
 }
 
 /// While the list showing these metrics is hidden, poll nothing.
@@ -439,6 +443,37 @@ mod quantity_tests {
         assert_eq!(short_cpu(128_000.0), "128");
     }
 
+    #[test]
+    fn short_figures_at_their_unit_changes() {
+        let mi = 1024f64 * 1024.0;
+        assert_eq!(short_cpu(999.4), "999m");
+        assert_eq!(short_cpu(999.5), "1.00");
+        assert_eq!(short_cpu(9_994.0), "9.99");
+        assert_eq!(short_cpu(9_995.0), "10.0");
+        assert_eq!(short_cpu(99_950.0), "100");
+        assert_eq!(short_bytes(5.0 * mi), "5Mi");
+        assert_eq!(short_bytes(1023.4 * mi), "1023Mi");
+        assert_eq!(short_bytes(1023.5 * mi), "1.00Gi");
+        // Past the last unit, the figure grows rather than the unit.
+        assert_eq!(short_bytes(2f64.powi(70)), "1048576Pi");
+    }
+
+    #[test]
+    fn cores_in_words() {
+        use super::format_cores;
+        assert_eq!(format_cores(999.0), "999m");
+        assert_eq!(format_cores(1000.0), "1 core");
+        assert_eq!(format_cores(1500.0), "1.5 cores");
+        assert_eq!(format_cores(9_990.0), "9.99 cores");
+        assert_eq!(format_cores(188_000.0), "188 cores");
+    }
+
+    #[test]
+    fn retries_back_off_up_to_five_minutes() {
+        let waits: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 40].into_iter().map(super::retry_secs).collect();
+        assert_eq!(waits, [15, 30, 60, 120, 240, 300, 300, 300]);
+    }
+
     proptest! {
         /// Every figure fits the usage column: at most six characters, for any usage up
         /// to an exabyte and ten thousand cores.
@@ -527,5 +562,75 @@ mod resources_tests {
         let waiting = serde_json::json!({"status": {"phase": "Pending"},
             "spec": {"containers": [{"resources": {"requests": {"cpu": "4"}}}]}});
         assert_eq!(pods_allocated(&[pod, done, waiting], "cpu"), (2000.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod reads_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::k8s::fake_api::{FakeApi, list, refused as refusal};
+
+    fn refused(code: u16) -> anyhow::Error {
+        kube::Error::Api(kube::core::Status::failure("refused", "Refused").with_code(code).boxed()).into()
+    }
+
+    #[test]
+    fn an_agent_is_told_what_is_missing_or_down() {
+        let text = |code| explain_metrics_error(refused(code), "node metrics").to_string();
+        assert_eq!(text(404), "no node metrics: metrics-server is not installed in this cluster");
+        assert!(text(503).starts_with("no node metrics: metrics-server is unavailable"), "{}", text(503));
+        assert!(!text(403).contains("metrics-server"), "{}", text(403));
+    }
+
+    #[test]
+    fn pods_allocated_adds_up_every_pod() {
+        let pod = |cpu: &str| {
+            json!({"spec": {"nodeName": "n1", "containers": [
+                {"resources": {"requests": {"cpu": cpu}, "limits": {"cpu": cpu}}}]}})
+        };
+        assert_eq!(pods_allocated(&[pod("1"), pod("500m")], "cpu"), (1500.0, 1500.0));
+    }
+
+    fn nodes() -> FakeApi {
+        FakeApi::by_path(|path| match path {
+            "/api/v1/nodes" => list(vec![
+                json!({"metadata": {"name": "n1"}, "status": {"allocatable": {"cpu": "4", "memory": "8Gi"}}}),
+                json!({"metadata": {"name": "n2"}, "status": {"allocatable": {"cpu": "2", "memory": "4Gi"}}}),
+            ]),
+            "/apis/metrics.k8s.io/v1beta1/nodes" => list(vec![
+                json!({"metadata": {"name": "n1"}, "usage": {"cpu": "1500m", "memory": "2Gi"}}),
+                // A node metrics-server knows that the list doesn't: left out.
+                json!({"metadata": {"name": "gone"}, "usage": {"cpu": "1", "memory": "1Gi"}}),
+            ]),
+            "/api/v1/nodes/n1/proxy/stats/summary" => (200, json!({"node": {"nodeName": "n1"}})),
+            "/apis/resource.k8s.io/v1beta2/resourceslices" => list(vec![json!({"metadata": {"name": "gpu"}})]),
+            _ => refusal(404),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn node_usage_sets_use_against_allocatable() {
+        let usage = node_usage(nodes().client()).await.unwrap();
+        let gi = 1024f64.powi(3);
+        assert_eq!(usage["n1"], ((1500.0, 2.0 * gi), (4000.0, 8.0 * gi)));
+        assert_eq!(usage["n2"], ((0.0, 0.0), (2000.0, 4.0 * gi)));
+        assert_eq!(usage.len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_s_stats_and_device_slices() {
+        let api = nodes();
+        assert_eq!(node_stats(api.client(), "n1".into()).await, Some(json!({"node": {"nodeName": "n1"}})));
+        assert_eq!(node_stats(api.client(), "n2".into()).await, None);
+        // The first version served, by the node's name.
+        let slices = resource_slices(api.client(), "n1".into()).await;
+        assert_eq!(slices, [json!({"metadata": {"name": "gpu"}})]);
+        let asked: Vec<String> = api.urls().into_iter().filter(|p| p.contains("resourceslices")).collect();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked.iter().all(|p| p.contains("spec.nodeName%3Dn1")), "{asked:?}");
+        let none = FakeApi::by_path(|_| refusal(404));
+        assert!(resource_slices(none.client(), "n1".into()).await.is_empty());
     }
 }

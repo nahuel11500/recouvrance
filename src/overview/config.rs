@@ -612,4 +612,45 @@ mod tests {
         assert_eq!(crate::certs::days_text(0), "less than a day");
         assert_eq!(crate::certs::days_text(3), "3 days");
     }
+
+    #[test]
+    fn schema_types_read_like_go() {
+        use super::schema_type;
+        use serde_json::json;
+        assert_eq!(schema_type(&json!({"type": "array", "items": {"type": "string"}})), "[]string");
+        assert_eq!(
+            schema_type(&json!({"type": "object", "additionalProperties": {"type": "integer"}})),
+            "map[string]integer"
+        );
+        assert_eq!(schema_type(&json!({"type": "object", "additionalProperties": true})), "object");
+        assert_eq!(schema_type(&json!({"type": "object"})), "object");
+        assert_eq!(schema_type(&json!({"x-kubernetes-int-or-string": true})), "int-or-string");
+        assert_eq!(schema_type(&json!({"x-kubernetes-preserve-unknown-fields": true})), "any");
+        assert_eq!(schema_type(&json!({})), "-");
+    }
+
+    #[test]
+    fn a_crd_s_spec_fields_two_levels_deep() {
+        use serde_json::json;
+        let crd = json!({"spec": {"versions": [{"name": "v1", "storage": true, "schema": {"openAPIV3Schema": {
+        "properties": {"spec": {"type": "object", "required": ["size"], "properties": {
+            "size": {"type": "integer", "description": "How many.\nMore words."},
+            "volumes": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {
+                "name": {"type": "string"},
+                "source": {"type": "object", "properties": {"path": {"type": "string"}}},
+            }}},
+        }}}}}}]}});
+        let all = super::crd_rows(&crd);
+        let rows: Vec<(usize, &str, &str, bool, &str)> =
+            all.iter().map(|(d, n, t, r, desc)| (*d, n.as_str(), t.as_str(), *r, desc.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                (0, "size", "integer", true, "How many."),
+                (0, "volumes", "[]object", false, ""),
+                (1, "name", "string", true, ""),
+                (1, "source", "object", false, ""),
+            ]
+        );
+    }
 }
