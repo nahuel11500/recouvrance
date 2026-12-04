@@ -252,7 +252,12 @@ fn exec_lock(cmd: String) -> Arc<tokio::sync::Mutex<()>> {
 /// Each call gets its own file, so concurrent uses never share or overwrite one. It is
 /// removed when dropped: keep it alive as long as the process using it.
 pub fn private_kubeconfig(context: &str, namespace: Option<&str>, purpose: &str) -> Result<TempFile> {
-    let mut kc = kubeconfig()?;
+    let kc = only_context(kubeconfig()?, context, namespace);
+    Ok(TempFile::in_runtime_dir(purpose, "yaml", crate::yaml::to_string(&kc)?.as_bytes())?)
+}
+
+/// `kc` with only `context` (selected, in `namespace` when given), its cluster and its user.
+fn only_context(mut kc: Kubeconfig, context: &str, namespace: Option<&str>) -> Kubeconfig {
     kc.current_context = Some(context.to_string());
     // Only this context, its cluster and its user: a plugin or helm never sees other clusters' credentials.
     kc.contexts.retain(|c| c.name == context);
@@ -267,7 +272,7 @@ pub fn private_kubeconfig(context: &str, namespace: Option<&str>, purpose: &str)
             }
         }
     }
-    Ok(TempFile::in_runtime_dir(purpose, "yaml", crate::yaml::to_string(&kc)?.as_bytes())?)
+    kc
 }
 
 /// Longest ServiceAccount token lifetime handed out, in hours.
@@ -513,5 +518,37 @@ echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","s
         for said in [crate::k8s::error_chain(&e), format!("{e:#}"), format!("{e:?}"), format!("{e:#?}")] {
             assert!(!said.contains("1234") && !said.contains("user"), "{said}");
         }
+    }
+
+    /// A tool given a private kubeconfig sees one context, its cluster and its user: never
+    /// another cluster's credentials, even with a cluster or user of the same name missing.
+    #[test]
+    fn a_private_kubeconfig_holds_one_context_only() {
+        let kc = Kubeconfig::from_yaml(
+            "clusters: [{name: a, cluster: {server: 'https://a'}}, {name: b, cluster: {server: 'https://b'}}]\n\
+             users: [{name: ua, user: {token: ta}}, {name: ub, user: {token: tb}}]\n\
+             contexts: [{name: ctx-a, context: {cluster: a, user: ua, namespace: one}}, {name: ctx-b, context: {cluster: b, user: ub}}]\n\
+             current-context: ctx-b\n",
+        )
+        .unwrap();
+        let names = |kc: &Kubeconfig| {
+            (
+                kc.contexts.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+                kc.clusters.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+                kc.auth_infos.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
+            )
+        };
+        let only = super::only_context(kc.clone(), "ctx-a", None);
+        assert_eq!(names(&only), (vec!["ctx-a".to_string()], vec!["a".to_string()], vec!["ua".to_string()]));
+        assert_eq!(only.current_context.as_deref(), Some("ctx-a"));
+        let namespace = |kc: &Kubeconfig| kc.contexts[0].context.as_ref().and_then(|c| c.namespace.clone());
+        assert_eq!(namespace(&only).as_deref(), Some("one"));
+        let only = super::only_context(kc.clone(), "ctx-a", Some("two"));
+        assert_eq!(namespace(&only).as_deref(), Some("two"));
+        let only = super::only_context(kc.clone(), "ctx-b", Some("two"));
+        assert_eq!(names(&only), (vec!["ctx-b".to_string()], vec!["b".to_string()], vec!["ub".to_string()]));
+        // A context not there: nothing of the others.
+        let only = super::only_context(kc, "gone", None);
+        assert_eq!(names(&only), (vec![], vec![], vec![]));
     }
 }
