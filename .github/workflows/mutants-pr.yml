@@ -68,7 +68,7 @@ jobs:
           CARGO_INCREMENTAL: 1
         run: |
           status=0
-          cargo mutants --in-place --no-shuffle -vV --in-diff "$RUNNER_TEMP/pr.diff" || status=$?
+          cargo mutants --in-place --workspace --no-shuffle -vV --in-diff "$RUNNER_TEMP/pr.diff" || status=$?
           case $status in
             0) ;;
             2|3) echo "::warning::Some mutants survived: see the job summary" ;;

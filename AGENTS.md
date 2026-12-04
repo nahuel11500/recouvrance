@@ -167,11 +167,11 @@ copy; if one doesn't fit, extend it.
   Building apply; `--in-place` reuses the target dir instead of copying the tree):
 
   ```bash
-  CARGO_BUILD_JOBS=$(( $(nproc) / 2 )) cargo mutants --in-place -f crates/recouvrance-core/src/podspec.rs
+  CARGO_BUILD_JOBS=$(( $(nproc) / 2 )) cargo mutants --in-place --workspace -f crates/recouvrance-core/src/podspec.rs
   ```
 
   The mutants no test caught are in `mutants.out/missed.txt`: add a test that fails on each
-  one, or leave it when the change can't matter. `cargo mutants --list -f <file>` counts them
+  one, or leave it when the change can't matter. `cargo mutants --list --workspace -f <file>` counts them
   without building. CI runs it on each PR's diff (*Mutants (PR)*, advisory: the missed ones
   are in its job summary) and over the whole tree every Saturday (*Mutants (weekly)*, in
   shards; the *Missed mutants* job lists them all).

@@ -94,7 +94,7 @@ jobs:
           SHARD: ${{ matrix.k }}/${{ needs.plan.outputs.shards }}
         run: |
           status=0
-          cargo mutants --in-place --shard "$SHARD" || status=$?
+          cargo mutants --in-place --workspace --shard "$SHARD" || status=$?
           case $status in
             0|2|3) ;;
             *) exit $status ;;
