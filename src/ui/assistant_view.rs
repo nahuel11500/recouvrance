@@ -82,7 +82,10 @@ impl AssistantView {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map_or_default(|md| {
                 vec![
-                    Entry::User("Why are five Elasticsearch pods not ready?".into()),
+                    // Long enough to wrap in the docked panel.
+                    Entry::User(
+                        "Why are five Elasticsearch pods not ready, and can you check they come back on the node once it is uncordoned?".into(),
+                    ),
                     Entry::Assistant(
                         [
                             (
@@ -374,7 +377,11 @@ impl Render for AssistantView {
                     h_flex()
                         .justify_end()
                         .child(
+                            // `min_w_0` lets the bubble shrink to the panel so a long question
+                            // wraps; without it the row keeps it on one line and the right
+                            // alignment pushes its start out past the left edge.
                             div()
+                                .min_w_0()
                                 .max_w(px(720.))
                                 .px_3()
                                 .py_2()
