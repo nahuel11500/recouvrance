@@ -11,15 +11,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::InputState;
+use gpui_kit::component::radio::Radio;
+use gpui_kit::component::table::TableState;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 
 use super::{ArgoView, Key, key};
 use crate::k8s;
-use crate::k8s::argo::components;
 use crate::k8s::argo::dashboard::{self, Cards, Problem};
 use crate::k8s::argo::diagnosis::span_text;
 use crate::k8s::argo::sync_diff::{self, Entry};
@@ -37,31 +39,35 @@ pub(super) use versions::changes_table;
 mod columns;
 mod dialogs;
 mod env_page;
+mod list_table;
+mod overview;
+mod panel;
 mod sync_dialog;
+mod sync_popup;
 mod versions;
+mod waves;
 
-/// A status tile's width, before it grows to share its row: four side by side on a wide
-/// window, two pairs on a narrow one.
-const TILE: f32 = 230.;
-/// A tile's width, at least.
-const TILE_MIN: f32 = 190.;
-/// The Versions and History panels' widths, before they grow to share their row.
-const VERSIONS: f32 = 520.;
-const HISTORY: f32 = 360.;
 /// An environment's entry, at most.
 const ENV_MAX: f32 = 360.;
 /// How often the tab shown is read while a sync runs.
 const RUNNING_EVERY: Duration = Duration::from_secs(3);
-/// Problems listed in the Problems panel, one line each, before `+N more`.
-const PROBLEMS_SHOWN: usize = 6;
+/// The problems' table: its columns' widths.
+const PROBLEM_STATUS: f32 = 178.;
+const PROBLEM_NAME: f32 = 230.;
+const PROBLEM_PODS: f32 = 90.;
+const PROBLEM_SINCE: f32 = 90.;
+/// The Problems card's list: six rows, then it scrolls inside the card.
+const PROBLEMS_H: f32 = 6. * PROBLEM_ROW_H;
+/// A problem's row, on one line.
+const PROBLEM_ROW_H: f32 = 44.;
+/// The column of `Events & logs →`.
+const PROBLEM_ACTION: f32 = 130.;
 /// Names listed in a line, at most.
 const NAMES_SHOWN: usize = 4;
 /// Lines of one resource's diff shown, at most.
 const DIFF_LINES: usize = 400;
 /// Lines of a summary shown, at most.
 const GROUPS_SHOWN: usize = 50;
-/// Changes said on hovering the Sync diff card, at most.
-const CHANGES_TIP: usize = 12;
 /// Resources listed, at most.
 const ROWS_SHOWN: usize = 200;
 
@@ -84,21 +90,29 @@ struct Compare {
     open: HashSet<ObjectKey>,
 }
 
-/// Where a smart diff shows on the dashboard: the comparison of two deployments, or what a
-/// sync would change. Each has its own noise switch and resources unfolded.
+/// Where a smart diff shows on the dashboard with its own noise switch and resources unfolded:
+/// the comparison of two deployments (the Sync diff's details have their own view).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiffAt {
     Compare,
-    Sync,
 }
 
 impl DiffAt {
     fn id(self) -> &'static str {
         match self {
             Self::Compare => "argo-dash-cmp",
-            Self::Sync => "argo-dash-sync",
         }
     }
+}
+
+/// Where the Overview's lists that scroll inside their card are, kept from frame to frame:
+/// their scrollbars read them.
+#[derive(Default)]
+struct Scrolls {
+    jobs: ScrollHandle,
+    problems: ScrollHandle,
+    /// Sync diff's columns: to update, to create, to delete.
+    diff: [ScrollHandle; 3],
 }
 
 /// The dashboard open on the page.
@@ -133,8 +147,8 @@ pub(super) struct Dashboard {
     sync_open: HashSet<ObjectKey>,
     /// Made-up environments and their cards (the developer tools' example): nothing is read.
     example: Option<Vec<(String, Arc<Cards>)>>,
-    /// A deployment picked, waiting for a second to compare it with.
-    picked: Option<i64>,
+    /// The two deployments History compares, From then To, as picked; None: the two newest.
+    range: Option<(i64, i64)>,
     /// The two deployments compared.
     compare: Option<Compare>,
     /// Their sources' diff, worked out off the UI thread.
@@ -149,6 +163,33 @@ pub(super) struct Dashboard {
     filters: ViewFilters,
     /// The assistant can be asked (Claude Code or an API key is set up), as seen on opening.
     assistant: bool,
+    /// The tab of the Problems dialog (all, broken, warnings) and of the Pods dialog (all, in
+    /// trouble, starting): its counts filter the list, as the Overview's counts open it.
+    problems_tab: usize,
+    pods_tab: usize,
+    jobs_tab: usize,
+    /// Where the Overview's lists are scrolled, for their scrollbars.
+    scrolls: Scrolls,
+    /// The tables of the Pods and CronJobs dialogs, made when first opened: the widths given
+    /// to their columns stay while the page is open.
+    pods_table: Option<Entity<TableState<list_table::ListTable>>>,
+    jobs_table: Option<Entity<TableState<list_table::ListTable>>>,
+    /// The Sync diff dialog: its tab (all, to update, to create, to delete) and the component
+    /// whose details it shows in its place (with a way back, and to the previous and next).
+    diff_tab: usize,
+    diff_focus: Option<usize>,
+    /// Its details' view: each resource's fields (false), or its YAML side by side; and its
+    /// noise shown (it is hidden, counted, by default).
+    diff_yaml: bool,
+    diff_noise: bool,
+    /// The Events & logs panel's object and what was read of it, while it is open.
+    panel: Option<panel::Panel>,
+    /// The Sync popup's own state (its word typed, its options unfolded, its dry run), while
+    /// it is open.
+    sync_popup: Option<sync_popup::SyncPopup>,
+    /// The `Filter by name` box of the list dialog open (Problems, Pods, Jobs): kept across its
+    /// tabs, new (empty) each time one opens.
+    list_filter: Option<Entity<InputState>>,
 }
 
 impl Dashboard {
@@ -171,7 +212,7 @@ impl Dashboard {
             diff_details: HashSet::new(),
             sync_open: HashSet::new(),
             example: None,
-            picked: None,
+            range: None,
             compare: None,
             sources_load: Default::default(),
             manifests_load: Default::default(),
@@ -180,13 +221,25 @@ impl Dashboard {
             details_tab: DetailsTab::default(),
             filters: ViewFilters::default(),
             assistant: crate::assistant::backend().is_some(),
+            problems_tab: 0,
+            pods_tab: 0,
+            jobs_tab: 0,
+            scrolls: Scrolls::default(),
+            pods_table: None,
+            jobs_table: None,
+            diff_tab: 0,
+            diff_focus: None,
+            diff_yaml: false,
+            diff_noise: false,
+            panel: None,
+            sync_popup: None,
+            list_filter: None,
         }
     }
 
     /// Close the comparison, its reads dropped.
     fn close_compare(&mut self) {
         self.compare = None;
-        self.picked = None;
         self.sources_load.cancel();
         self.manifests_load.cancel();
     }
@@ -366,10 +419,16 @@ impl ArgoView {
         let exec = cx.background_executor().clone();
         let seen_key = k.clone();
         let work = async move {
-            let read = read.await?;
+            let mut read = read.await?;
             let cards = exec.spawn(async move {
+                // When the app saw each wave of the last sync (it reads the journal once).
+                let started = read.app.pointer("/status/operationState/startedAt").and_then(serde_json::Value::as_str);
+                read.journal = started.and_then(|s| argo::journal::op_times(&seen_key, s));
                 let seen = dashboard::seen_images(&seen_key, &read.app);
-                Cards::of(read, seen.as_deref(), Timestamp::now())
+                let mut cards = Cards::of(read, seen.as_deref(), Timestamp::now());
+                // Argo CD forgets a failed sync once one succeeds: those this app saw join them.
+                cards.history.add_failures(&argo::journal::failures(&seen_key), dashboard::HISTORY_DOTS);
+                cards
             });
             Ok::<_, String>(Arc::new(cards.await))
         };
@@ -464,7 +523,7 @@ impl ArgoView {
     /// Compare the deployments `from` and `to` (ids, the older first) of the tab shown: their
     /// sources, and their manifests read now (each revision's kept once read). Both are worked
     /// out off the UI thread; a newer comparison replaces this one's reads.
-    fn open_compare(&mut self, from: i64, to: i64, cx: &mut Context<Self>) {
+    pub(super) fn open_compare(&mut self, from: i64, to: i64, cx: &mut Context<Self>) {
         let Some(Ok(cards)) = self.dashboard.as_ref().and_then(Dashboard::shown) else { return };
         let entry = |id: i64| cards.history.entries.iter().find(|e| e.id == id).cloned();
         let (Some(a), Some(b)) = (entry(from), entry(to)) else { return };
@@ -475,7 +534,6 @@ impl ArgoView {
             Err(why) => (Box::pin(async move { Err(why) }), Vec::new()),
         };
         let Some(d) = &mut self.dashboard else { return };
-        d.picked = None;
         d.compare =
             Some(Compare { from, to, sources: None, manifests: None, notes, noise: false, open: HashSet::new() });
         let sources = cx.background_executor().spawn(async move {
@@ -509,15 +567,22 @@ impl ArgoView {
         }
     }
 
-    /// Pick a deployment to compare: the second picked opens the comparison of the two.
-    fn pick(&mut self, id: i64, cx: &mut Context<Self>) {
+    /// Pick `id` as History's From (`from`) or To: From stays older than To, the other end
+    /// moving next to it when it would not.
+    fn pick_end(&mut self, from: bool, id: i64, cx: &mut Context<Self>) {
         let Some(d) = &mut self.dashboard else { return };
-        let picked = d.picked;
-        match picked {
-            Some(p) if p == id => d.picked = None,
-            Some(p) => return self.open_compare(p.min(id), p.max(id), cx),
-            None => d.picked = Some(id),
-        }
+        let Some(Ok(c)) = d.shown() else { return };
+        let ids: Vec<i64> = c.history.entries.iter().map(|e| e.id).collect();
+        let Some((a, b)) = d.range.or_else(|| default_range(&ids)) else { return };
+        let at = |x: i64| ids.iter().position(|i| *i == x);
+        let (Some(i), Some(ia), Some(ib)) = (at(id), at(a), at(b)) else { return };
+        d.range = Some(if from {
+            if i < ib { (id, b) } else { (id, ids.get(i + 1).copied().unwrap_or(id)) }
+        } else if i > ia {
+            (a, id)
+        } else {
+            (i.checked_sub(1).and_then(|j| ids.get(j).copied()).unwrap_or(id), id)
+        });
         cx.notify();
     }
 
@@ -525,13 +590,11 @@ impl ArgoView {
     /// its resource `key`.
     fn toggle_smart(&mut self, at: DiffAt, key: Option<ObjectKey>, cx: &mut Context<Self>) {
         let Some(d) = &mut self.dashboard else { return };
-        // The Sync diff hides its noise for good: said in a sentence.
         let (noise, open) = match at {
             DiffAt::Compare => match d.compare.as_mut() {
                 Some(c) => (Some(&mut c.noise), &mut c.open),
                 None => return,
             },
-            DiffAt::Sync => (None, &mut d.sync_open),
         };
         match key {
             None => {
@@ -558,7 +621,16 @@ impl ArgoView {
         let tabs = sections
             .iter()
             .zip([example::ENVIRONMENTS[1], example::ENVIRONMENTS[0], example::ENVIRONMENTS[2]])
-            .map(|(name, env)| (name.to_string(), Arc::new(Cards::of(example::read(env, now), None, now))))
+            .map(|(name, env)| {
+                let mut cards = Cards::of(example::read(env, now), None, now);
+                if *name == "workload" {
+                    let (nodes, managed) = example_crons(now);
+                    cards.nodes.extend(nodes);
+                    cards.cron_runs = dashboard::crons::runs_by_cron(&cards.nodes);
+                    cards.crons = dashboard::crons::of_managed(&managed, now, &jiff::tz::TimeZone::system());
+                }
+                (name.to_string(), Arc::new(cards))
+            })
             .collect();
         // A made-up newer release of `api` in its registry: its chip turns red.
         crate::registry::pretend(
@@ -601,18 +673,25 @@ impl ArgoView {
     }
 
     /// The made-up example with one of its details open in its dialog: `why`, `diff`
-    /// (every component unfolded), `problems`, `pods`, `history`.
+    /// (every component unfolded), `problems`, `pods`, `jobs` (`jobs-failed`: on its Failed
+    /// tab), `history`.
     #[cfg(feature = "dev")]
     pub fn demo_dashboard_dialog(&mut self, which: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.dashboard.as_ref().is_none_or(|d| d.example.is_none()) {
             self.demo_dashboard(cx);
         }
+        if which == "jobs-failed" {
+            self.open_detail_tab(Detail::Jobs, 1, window, cx);
+            cx.notify();
+            return;
+        }
         let detail = match which {
             "diff" => Detail::SyncDiff,
             "problems" => Detail::Problems,
             "pods" => Detail::Pods,
+            "jobs" => Detail::Jobs,
             "history" => Detail::History,
-            _ => Detail::Why,
+            _ => return,
         };
         self.open_detail(detail, window, cx);
         if detail == Detail::SyncDiff
@@ -761,7 +840,9 @@ impl ArgoView {
             .size_full()
             .gap_2()
             .child(header)
-            .child(environments)
+            // The page shows the environment's main Application (its workload, first); the
+            // others' row only shows when one of them was opened, to go back.
+            .when(d.tab != 0, |v| v.child(environments))
             .child(actions)
             .children(failed.map(|f| div().text_xs().text_color(theme.warning).child(selectable(f))))
             .child(div().id("argo-dash-body").flex_1().min_h_0().overflow_y_scroll().child(body))
@@ -832,38 +913,6 @@ impl ArgoView {
         }))
     }
 
-    /// The three status tiles (they stack on a narrow window), the Problems panel always
-    /// under them, then the Versions and History panels. A card says little: its details
-    /// open in a dialog, from its bordered button.
-    fn cards(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> AnyElement {
-        let tiles = h_flex()
-            .flex_wrap()
-            .items_stretch()
-            .gap_3()
-            .child(self.state_card(c, cx))
-            .child(self.last_sync_card(d, c, cx))
-            .child(self.diff_card(c, cx));
-        let problems = self.problems_panel(d, c, cx);
-        v_flex()
-            .gap_3()
-            .pb_4()
-            .when_some(c.note.as_ref(), |v, why| {
-                let line = format!("Not read now ({why}): shown as the Applications list has it.");
-                v.child(div().text_xs().text_color(cx.theme().warning).child(selectable(line)))
-            })
-            .child(tiles)
-            .child(problems)
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_3()
-                    .child(self.versions_card(d, c, cx).flex_grow(3.).flex_basis(px(VERSIONS)))
-                    .child(self.history_card(d, c, cx).flex_grow(2.).flex_basis(px(HISTORY))),
-            )
-            .into_any_element()
-    }
-
     /// A link that unfolds a part of a card, or folds it.
     fn toggle_link(&self, id: &str, part: &str, label: &str, d: &Dashboard, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = d.is_open(part);
@@ -875,145 +924,6 @@ impl ArgoView {
     /// The button that opens `detail` in its dialog.
     fn detail_opener(&self, id: &'static str, label: &str, detail: Detail, cx: &mut Context<Self>) -> Button {
         detail_button(id, label).on_click(cx.listener(move |this, _, window, cx| this.open_detail(detail, window, cx)))
-    }
-
-    /// The sync state in big, its color; one line of cause (the first resource Degraded and how
-    /// many others, or the health); `Why? ↗` when the diagnosis finds something.
-    fn state_card(&self, c: &Cards, cx: &mut Context<Self>) -> Div {
-        let s = &c.state;
-        let theme = cx.theme().clone();
-        let sync_tone = match s.sync.as_str() {
-            "Sync Failed" => Tone::Bad,
-            "Syncing" => Tone::Busy,
-            other => argo::sync_tone(other, c.summary.automated),
-        };
-        let health_color = argo::listed_health_tone(&s.health, c.summary.automated).color(cx);
-        let cause = match (s.degraded.first(), &s.below) {
-            (Some(first), _) => {
-                let more = match s.degraded.len() {
-                    1 => String::new(),
-                    n => format!(" +{}", n - 1),
-                };
-                Some(format!("{first} Degraded{more}"))
-            }
-            (None, Some(below)) => Some(below.clone()),
-            (None, None) => None,
-        };
-        let calm = c.findings.is_empty() && cause.is_none() && s.health == "Healthy" && c.clean_is_known();
-        let line = match cause {
-            Some(text) => div().min_w_0().truncate().text_color(theme.danger).child(selectable(text)),
-            None if calm => div().text_color(theme.muted_foreground).child("Healthy · Nothing wrong."),
-            None => div().min_w_0().truncate().text_color(health_color).child(selectable(s.health.clone())),
-        };
-        let line = with_tip("argo-dash-state-line", state_tip(s)).min_w_0().text_sm().child(line);
-        let why = (!c.findings.is_empty()).then(|| self.detail_opener("argo-dash-why", "Why?", Detail::Why, cx));
-        tile("State", Some(s.tone), cx)
-            .child(figure(s.sync.clone(), sync_tone.color(cx)))
-            .child(line)
-            .child(div().flex_1())
-            .children(why.map(|w| h_flex().child(w)))
-    }
-
-    fn last_sync_card(&self, _d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        let Some(s) = &c.last_sync else {
-            return tile("Last sync", None, cx).child(figure("Never".into(), muted));
-        };
-        let now = Timestamp::now();
-        let mut facts = Vec::new();
-        if let Some(t) = s.finished.or(s.started) {
-            facts.push(format!("{} ago", k8s::age(t)));
-        }
-        if let Some(by) = &s.by {
-            facts.push(format!("by {by}"));
-        }
-        if let Some(secs) = s.seconds(now) {
-            facts.push(if s.running {
-                format!("running for {}", span_text(secs))
-            } else {
-                format!("took {}", span_text(secs))
-            });
-        }
-        if let Some(r) = &s.revision {
-            facts.push(short_revision(r));
-        }
-        // A selective sync: some resources only, not added to Argo CD's history.
-        if let Some((n, total)) = s.selective {
-            facts.push(format!("selective: {n} of {}", crate::plural::count(total, "resource")));
-        }
-        let progress = (s.running && !s.steps.is_empty()).then(|| {
-            let share = s.done as f32 / s.steps.len() as f32;
-            v_flex().gap_0p5().child(div().text_xs().child(format!("{} of {} steps", s.done, s.steps.len()))).child(
-                div()
-                    .h(px(4.))
-                    .w_full()
-                    .rounded_full()
-                    .bg(theme.muted)
-                    .child(div().h_full().w(relative(share)).rounded_full().bg(theme.warning)),
-            )
-        });
-        // Argo CD says the same of every sync that went well: only another message is shown.
-        let message = s.message.clone().filter(|_| s.tone != Tone::Good);
-        // One entry to the sync: its phases, what it waits for, the table and the journal.
-        let open = self.sync_dialog_button(s.running, cx);
-        tile("Last sync", Some(s.tone), cx)
-            .child(figure(s.phase.clone(), s.tone.color(cx)))
-            .child(div().text_xs().text_color(muted).child(selectable(facts.join(" · "))))
-            .when_some(message, |v, m| v.child(div().text_xs().line_clamp(3).child(selectable(m))))
-            .children(progress)
-            .child(h_flex().child(open))
-    }
-
-    /// How many changes a sync would make, by component, then their list in one line
-    /// (`~ api · + search · – old`); the prune verdict under it whenever something differs;
-    /// `show ↗` for the Sync diff dialog.
-    fn diff_card(&self, c: &Cards, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        let diff = &c.diff;
-        let total = diff.total();
-        // Read from the Application's status, not Argo CD's diff: said on hover, with why.
-        let tip = match &c.git_diff {
-            Some(Err(e)) => Some(format!("Argo CD's diff couldn't be read ({e}): from the Application's status.")),
-            _ if !diff.from_argo && total > 0 => Some("From the Application's status.".to_string()),
-            _ => None,
-        };
-        let from_status = tip.map(|tip| hint("argo-dash-diff-source", "from status", tip, cx));
-        // A list's copy holds no resources: what differs isn't known, only that something does.
-        if total == 0 && c.note.is_some() && c.summary.sync != "Synced" {
-            return tile("Sync diff", None, cx)
-                .child(figure(c.summary.sync.clone(), muted))
-                .child(div().text_sm().text_color(muted).child("What differs wasn't read."));
-        }
-        if total == 0 && c.components.is_empty() {
-            return tile("Sync diff", Some(Tone::Good), cx)
-                .child(figure("In sync".into(), theme.success))
-                .child(div().text_sm().text_color(muted).child("Nothing to sync: the cluster matches git."))
-                .child(div().flex_1())
-                .children(from_status.map(|h| h_flex().child(h)));
-        }
-        let n = c.components.len().max(1);
-        let tone = if c.summary.automated { Tone::Busy } else { Tone::Done };
-        let list = if c.components.is_empty() { diff.text() } else { components::one_line(&c.components) };
-        // On hover, what changes, each change once with where.
-        let mut said: Vec<String> = c.changes.iter().take(CHANGES_TIP).map(|g| g.text.clone()).collect();
-        if c.changes.len() > CHANGES_TIP {
-            said.push(format!("+{} more", c.changes.len() - CHANGES_TIP));
-        }
-        let list_tip = if said.is_empty() { list.clone() } else { format!("{list}\n\n{}", said.join("\n")) };
-        let show = self.detail_opener("argo-dash-diff", "show", Detail::SyncDiff, cx);
-        tile("Sync diff", Some(tone), cx)
-            .child(figure(
-                crate::plural::count(n, "change"),
-                if tone == Tone::Done { theme.foreground } else { tone.color(cx) },
-            ))
-            .child(
-                with_tip("argo-dash-diff-list", list_tip).min_w_0().truncate().text_sm().text_color(muted).child(list),
-            )
-            .child(prune_banner("argo-dash-prune", &c.prune, true, cx))
-            .child(div().flex_1())
-            .child(h_flex().gap_2().items_center().child(show).children(from_status))
     }
 
     /// The problems, always under the tiles: one line each (status, name, kind, pods, for how
@@ -1028,36 +938,24 @@ impl ArgoView {
         let known_clean = c.clean_is_known();
         let k = d.current().cloned();
         let reaches = k.as_ref().and_then(|k| self.find(k)).is_some_and(|a| a.on.is_some());
-        let pods = (p.from_tree && !p.pods.is_empty())
-            .then(|| self.detail_opener("argo-dash-all-pods", "all pods", Detail::Pods, cx));
         let tree_unread =
             c.tree_error.clone().filter(|_| !p.from_tree).map(|e| hint("argo-dash-tree-error", "pods unread", e, cx));
-        let title = || div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("PROBLEMS");
+        let title = || div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("PROBLEMS");
         if p.rows.is_empty() {
-            let line = h_flex()
-                .gap_2()
-                .items_center()
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .text_sm()
-                .child(title());
+            let line = frame_toned(None, cx).flex_row().w_full().gap_3().items_center().px_4().py_3().child(title());
             if known_clean {
                 return line
-                    .child(div().flex_none().size(px(8.)).rounded_full().bg(theme.success))
-                    .child(div().child("Nothing wrong."))
-                    .when(p.from_tree, |h| {
-                        h.child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(format!("{}, all healthy", crate::plural::count(p.pods.len(), "pod"))),
-                        )
-                    })
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .text_color(theme.success)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(Icon::new(Lucide::CircleCheck).size_4())
+                            .child("Nothing wrong"),
+                    )
+                    .child(div().text_color(muted).child("no pod or resource in trouble"))
                     .child(div().flex_1())
-                    .children(pods)
                     .children(tree_unread);
             }
             let why = c
@@ -1072,38 +970,64 @@ impl ArgoView {
                 .child(div().text_color(muted).child("Problems unknown"))
                 .child(hint("argo-dash-problems-why", "why?", format!("{why}."), cx));
         }
-        let tone = if p.rows.iter().any(|r| r.tone == Tone::Bad) { Tone::Bad } else { Tone::Busy };
-        let shown = p.rows.len().min(PROBLEMS_SHOWN);
         let k_all = k;
         let ask_all = self
             .ask_button("argo-dash-ask-all", d)
             .label("Ask the assistant")
             .on_click(cx.listener(move |this, _, _, cx| this.ask_problems(k_all.as_ref(), None, cx)));
+        // A count per severity, the worst first, not a bare total (PatternFly's status and
+        // severity); `All N problems ↗` opens them all.
+        let all_label = format!("All {}", crate::plural::count(p.rows.len(), "problem"));
+        let all = detail_button("argo-dash-problems-all", &all_label)
+            .on_click(cx.listener(|this, _, window, cx| this.open_detail_tab(Detail::Problems, 0, window, cx)));
+        let broken = p.rows.iter().filter(|r| r.tone == Tone::Bad).count();
+        let warnings = p.rows.len() - broken;
+        // Each count opens the Problems dialog on its tab (PatternFly: counts that are links).
+        let severity = |n: usize, one: &str, many: &str, tone: Tone, icon: Lucide, tab: usize| {
+            (n > 0).then(|| {
+                h_flex()
+                    .id(SharedString::from(format!("argo-dash-problems-tab-{tab}")))
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(tone.color(cx))
+                    .child(Icon::new(icon).size_3p5())
+                    .child(div().underline().child(format!("{n} {}", if n == 1 { one } else { many })))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_detail_tab(Detail::Problems, tab, window, cx)),
+                    )
+            })
+        };
         let header = h_flex()
-            .gap_2()
+            .gap_3()
             .items_center()
             .flex_wrap()
             .pb_1()
             .child(title())
-            .child(chip(&p.rows.len().to_string(), tone, cx))
+            .children(severity(broken, "broken", "broken", Tone::Bad, Lucide::CircleX, 1))
+            .children(severity(warnings, "warning", "warnings", Tone::Busy, Lucide::TriangleAlert, 2))
             .children(tree_unread)
             .child(div().flex_1())
-            .child(ask_all);
-        let rows: Vec<Stateful<Div>> =
-            p.rows.iter().take(shown).enumerate().map(|(i, r)| self.problem_row(d, i, r, reaches, cx)).collect();
-        let more_label = format!("+{} more", p.rows.len() - shown);
-        let more = (p.rows.len() > shown)
-            .then(|| self.detail_opener("argo-dash-problems-more", &more_label, Detail::Problems, cx));
-        let counts = p.from_tree.then(|| {
-            div().text_xs().text_color(muted).child(format!(
-                "{} · {} in trouble",
-                crate::plural::count(p.pods.len(), "pod"),
-                p.troubled
-            ))
-        });
-        let footer = (more.is_some() || counts.is_some() || pods.is_some())
-            .then(|| h_flex().gap_2().items_center().pt_1().children(more).children(counts).children(pods));
-        frame_toned(Some(tone), cx).w_full().gap_0().child(header).children(rows).children(footer)
+            .child(ask_all)
+            .child(all);
+        // One row per workload, its other problems under it; the list scrolls inside the card past
+        // six rows (no `+N more`), its bar shown.
+        let rows: Vec<Stateful<Div>> = group_problems(&p.rows)
+            .into_iter()
+            .map(|(i, r, also)| self.problem_row(d, i, r, &also, reaches, false, cx))
+            .collect();
+        let more_below = rows.len() > (PROBLEMS_H / PROBLEM_ROW_H) as usize;
+        frame_toned(None, cx).w_full().px_4().py_3().gap_0().child(header).child(Self::problems_head(false, cx)).child(
+            overview::scroll_list(
+                div().id("argo-dash-problems-list").children(rows),
+                &d.scrolls.problems,
+                PROBLEMS_H,
+                more_below.then_some(PROBLEM_ROW_H),
+                cx,
+            ),
+        )
     }
 
     /// The button asking the assistant: it says on hover what it asks, or why it can't be
@@ -1152,61 +1076,153 @@ impl ArgoView {
         cx.emit(super::AskAssistant { question });
     }
 
-    /// A problem in one line: its status, its name whole (a click opens it when a context
-    /// reaches its cluster), its kind, its pods in trouble and for how long, the assistant
-    /// asked about it; why on hover. In a dialog too: what it opens closes the dialog first.
+    /// A problem in one row of a table (Status, Workload, Pods, Since), as in the mockup: its
+    /// status in an icon and words in a box of its color, its name whole (a click opens it,
+    /// its events and logs, when a context reaches its cluster) and kind on one line, its
+    /// other problems under them, its pods in trouble, for how long, `Events & logs →`. With
+    /// `wide` (the Problems dialog), what Argo CD says of it too, and the assistant.
+    #[allow(clippy::too_many_arguments)]
     fn problem_row(
         &self,
         d: &Dashboard,
         i: usize,
         r: &Problem,
+        also: &[&Problem],
         reaches: bool,
+        wide: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
-        let mut facts = vec![r.res.kind.clone()];
-        if let Some((bad, all)) = r.pods {
-            facts.push(format!("{bad} of {}", crate::plural::count(all, "pod")));
-        }
-        if let Some(since) = r.since {
-            facts.push(format!("for {}", span_text(Timestamp::now().as_second() - since.as_second())));
-        }
+        let color = r.tone.color(cx);
+        let pods = r.pods.map_or_default(|(bad, all)| format!("{bad} of {all}"));
+        let since = r
+            .since
+            .map_or_default(|since| format!("for {}", span_text(Timestamp::now().as_second() - since.as_second())));
         let k = d.current().cloned();
-        let name =
-            div().id(("argo-dash-problem", i)).flex_none().max_w(px(360.)).truncate().font_weight(FontWeight::MEDIUM);
-        let name = if reaches {
+        let open = {
             let (k, res) = (k.clone(), r.res.clone());
-            name.text_color(theme.blue).cursor_pointer().hover(Styled::underline).child(r.res.name.clone()).on_click(
-                cx.listener(move |this, _, window, cx| {
-                    window.close_all_dialogs(cx);
-                    if let Some(k) = &k {
-                        this.open_deployed(k, res.clone(), cx);
-                    }
-                }),
-            )
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                window.close_all_dialogs(cx);
+                if let Some(k) = &k {
+                    this.open_deployed(k, res.clone(), cx);
+                }
+            }
+        };
+        let open_name = open.clone();
+        let name = div().id(("argo-dash-problem", i)).min_w_0().truncate().text_base().font_weight(FontWeight::BOLD);
+        let name = if reaches {
+            name.cursor_pointer()
+                .hover(Styled::underline)
+                .child(r.res.name.clone())
+                .on_click(cx.listener(move |this, _, window, cx| open_name(this, window, cx)))
         } else {
             name.child(selectable(r.res.name.clone()))
         };
-        let ask = self.ask_button(("argo-dash-ask", i), d).ghost().on_click(cx.listener(move |this, _, window, cx| {
-            window.close_all_dialogs(cx);
-            this.ask_problems(k.as_ref(), Some(i), cx);
-        }));
-        let tip = r.why.clone().unwrap_or_else(|| format!("{} {}: {}", r.res.kind, r.res.name, r.status));
-        with_tip(("argo-dash-problem-row", i), tip)
+        let evidence = reaches.then(|| {
+            let res = r.res.clone();
+            Button::new(("argo-dash-problem-open", i))
+                .xsmall()
+                .outline()
+                .label("Events & logs →")
+                .on_click(cx.listener(move |this, _, window, cx| this.open_panel(res.clone(), window, cx)))
+        });
+        let ask = wide.then(|| {
+            self.ask_button(("argo-dash-ask", i), d).ghost().on_click(cx.listener(move |this, _, window, cx| {
+                window.close_all_dialogs(cx);
+                this.ask_problems(k.as_ref(), Some(i), cx);
+            }))
+        });
+        let icon = match r.tone {
+            Tone::Bad => Lucide::CircleX,
+            Tone::Busy => Lucide::TriangleAlert,
+            _ => Lucide::Info,
+        };
+        let workload = v_flex()
+            .min_w_0()
+            .when(wide, |v| v.w(px(PROBLEM_NAME)).flex_none())
+            .when(!wide, Styled::flex_1)
+            .child(
+                h_flex()
+                    .items_baseline()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(name)
+                    .child(div().flex_none().text_sm().text_color(muted).child(r.res.kind.clone())),
+            )
+            // Its other problems, one sub-line each: `+ HPA: Degraded`.
+            .children(also.iter().map(|o| {
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .text_color(o.tone.color(cx))
+                    .child(format!("+ {}: {}", o.res.kind, o.status))
+            }));
+        div()
+            .id(("argo-dash-problem-row", i))
             .flex()
             .flex_row()
-            .gap_2()
+            .gap_3()
             .items_center()
             .min_w_0()
+            .min_h(px(PROBLEM_ROW_H))
             .py_1()
             .border_t_1()
-            .border_color(theme.border.opacity(0.6))
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .w(px(PROBLEM_STATUS))
+                    .flex_none()
+                    .min_w_0()
+                    .gap(px(7.))
+                    .px_2p5()
+                    .py_1()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(color.opacity(0.3))
+                    .bg(color.opacity(0.14))
+                    .text_color(color)
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(Icon::new(icon).size_3p5().flex_none())
+                    .child(div().truncate().child(r.status.clone())),
+            )
+            .child(workload)
+            .child(div().w(px(PROBLEM_PODS)).flex_none().child(pods))
+            .child(div().w(px(PROBLEM_SINCE)).flex_none().text_color(muted).child(since))
+            .when(wide, |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(selectable(r.why.clone().unwrap_or_default())),
+                )
+            })
+            .child(h_flex().w(px(PROBLEM_ACTION)).flex_none().justify_end().children(evidence))
+            .children(ask)
+    }
+
+    /// The head of the problems' table: the columns of `problem_row` (with `wide`, what Argo CD
+    /// says too).
+    fn problems_head(wide: bool, cx: &App) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let col = |w: f32, text: &str| div().w(px(w)).flex_none().child(text.to_string());
+        h_flex()
+            .gap_3()
+            .pb_1()
             .text_sm()
-            .child(chip(&r.status, r.tone, cx))
-            .child(name)
-            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(selectable(facts.join(" · "))))
-            .child(ask)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(muted)
+            .child(col(PROBLEM_STATUS, "Status"))
+            .child(if wide { col(PROBLEM_NAME, "Workload") } else { div().flex_1().child("Workload") })
+            .child(col(PROBLEM_PODS, "Pods"))
+            .child(col(PROBLEM_SINCE, "Since"))
+            .when(wide, |h| h.child(div().flex_1().child("What Argo CD says")))
+            .child(div().w(px(PROBLEM_ACTION)).flex_none())
     }
 
     /// "journal": the sync journal of the Application shown, every operation seen of it, even
@@ -1268,16 +1284,46 @@ impl ArgoView {
             .when(listed, |v| v.children(self.history_rows(d, c, cx)))
     }
 
-    /// The deployments, newest first: each compared with the one before (`diff`) or picked
-    /// to compare with another.
+    /// The deployments, newest first, as a table: their status in an icon and words (the one
+    /// running now said so), their number, when (how long ago and the local time, both on the
+    /// line), who, the revision; `vs previous →` compares one with the deployment before it,
+    /// `Pick` two to compare them (the older is From, the newer To). A failed sync has its row,
+    /// though Argo CD's history keeps only what deployed.
     fn history_rows(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> Vec<Div> {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let h = &c.history;
         let mut out = Vec::new();
-        if h.entries.len() > 1 {
-            out.push(div().text_xs().text_color(muted).child("Pick two to compare them."));
-        }
+        out.push(div().text_xs().text_color(muted).child(
+            "Newest first. Argo CD keeps its last deployments; a failed sync is its last operation. \
+             Pick two in From and To to compare them, or compare one with the one before.",
+        ));
+        let newest = h.dots.iter().rev().find(|dot| dot.ok).and_then(|dot| dot.id);
+        let ids: Vec<i64> = h.entries.iter().map(|e| e.id).collect();
+        let range = d.range.or_else(|| default_range(&ids));
+        let offset = jiff::tz::TimeZone::system().to_offset(Timestamp::now()).seconds();
+        let zone = match (offset.div_euclid(3600), offset.rem_euclid(3600) / 60) {
+            (0, 0) => "UTC".to_string(),
+            (h, 0) => format!("UTC{h:+}"),
+            (h, m) => format!("UTC{h:+}:{m:02}"),
+        };
+        let col = |w: f32, text: String| div().w(px(w)).flex_none().child(text);
+        out.push(
+            h_flex()
+                .gap_3()
+                .pt_1()
+                .pb_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(muted)
+                .child(col(34., "From".into()))
+                .child(col(26., "To".into()))
+                .child(col(150., "Status".into()))
+                .child(col(60., "#".into()))
+                .child(col(130., format!("When ({zone})")))
+                .child(col(130., "By".into()))
+                .child(div().flex_1().child("Deployed")),
+        );
         out.extend(h.dots.iter().rev().map(|dot| {
             // The deployment before this one, to diff against.
             let before = dot.id.and_then(|id| {
@@ -1285,65 +1331,126 @@ impl ArgoView {
                 Some((h.entries.get(i.checked_sub(1)?)?.id, id))
             });
             let pickable = dot.id.filter(|id| h.entries.iter().any(|e| e.id == *id));
-            let mut parts = vec![match dot.id {
-                Some(id) => format!("#{id}"),
-                None => "failed sync".to_string(),
-            }];
-            if !dot.revision.is_empty() {
-                parts.push(short_revision(&dot.revision));
-            }
-            if let Some(t) = dot.at {
-                parts.push(format!("{} ago", k8s::age(t)));
-            }
-            if let Some(by) = &dot.by {
-                parts.push(format!("by {by}"));
-            }
-            let shown = |from: i64, to: i64| d.compare.as_ref().is_some_and(|c| (c.from, c.to) == (from, to));
-            h_flex()
-                .gap_1p5()
-                .text_xs()
-                .child(div().size(px(7.)).flex_none().rounded_full().bg(if dot.ok {
-                    theme.success
-                } else {
-                    theme.danger
+            let (icon, word, color) = if dot.ok {
+                (Lucide::CircleCheck, "Deployed", theme.success)
+            } else {
+                (Lucide::CircleX, "Failed", theme.danger)
+            };
+            let when = dot.at.map(|t| {
+                let local = t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%d/%m %H:%M").to_string();
+                (format!("{} ago", k8s::age(t)), local)
+            });
+            let running_now = dot.ok && dot.id.is_some() && dot.id == newest;
+            let end = |from: bool| {
+                let on = pickable.is_some() && range.is_some_and(|(a, b)| Some(if from { a } else { b }) == pickable);
+                div().w(px(if from { 34. } else { 26. })).flex_none().children(pickable.map(|id| {
+                    Radio::new((if from { "argo-hist-from" } else { "argo-hist-to" }, id.unsigned_abs() as usize))
+                        .checked(on)
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_end(from, id, cx)))
                 }))
-                .child(div().flex_1().min_w_0().truncate().child(selectable(parts.join(" · "))))
+            };
+            h_flex()
+                .gap_3()
+                .items_center()
+                .py_1p5()
+                .border_t_1()
+                .border_color(theme.border.opacity(0.6))
+                .text_sm()
+                .child(end(true))
+                .child(end(false))
+                .child(
+                    v_flex()
+                        .w(px(150.))
+                        .flex_none()
+                        .gap_0p5()
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .text_color(color)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(Icon::new(icon).size_3p5())
+                                .child(word),
+                        )
+                        .when(running_now, |v| {
+                            v.child(
+                                div()
+                                    .text_xs()
+                                    .px_1p5()
+                                    .rounded_md()
+                                    .bg(theme.success.opacity(0.14))
+                                    .text_color(theme.success)
+                                    .child("running now"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(60.))
+                        .flex_none()
+                        .font_weight(FontWeight::BOLD)
+                        .child(dot.id.map_or_else(|| "—".to_string(), |id| format!("#{id}"))),
+                )
+                .child(
+                    v_flex()
+                        .w(px(130.))
+                        .flex_none()
+                        .children(when.clone().map(|(ago, _)| div().child(ago)))
+                        .children(when.map(|(_, local)| div().text_xs().text_color(muted).child(local))),
+                )
+                .child(div().w(px(130.)).flex_none().truncate().child(dot.by.clone().unwrap_or_default()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_xs()
+                        .child(selectable(short_revision(&dot.revision))),
+                )
                 .when_some(before, |row, (from, to)| {
-                    let label = if shown(from, to) { "hide diff" } else { "diff" };
                     row.child(
-                        link(("argo-dash-hdiff", to.unsigned_abs() as usize), label, cx)
+                        Button::new(("argo-dash-hdiff", to.unsigned_abs() as usize))
+                            .xsmall()
+                            .outline()
+                            .label("vs previous →")
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_compare(from, to, cx))),
-                    )
-                })
-                .when_some(pickable, |row, id| {
-                    let label = if d.picked == Some(id) { "picked" } else { "pick" };
-                    row.child(
-                        link(("argo-dash-pick", id.unsigned_abs() as usize), label, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| this.pick(id, cx))),
                     )
                 })
         }));
         out
     }
+
+    /// Back from a comparison to the History list.
+    fn close_compare_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.dashboard {
+            d.close_compare();
+        }
+        cx.notify();
+    }
 }
 
-/// What hovering the State card's line says: the health, Argo CD's message, what is
-/// Degraded, and what counts beside the resources Argo CD manages.
-fn state_tip(s: &dashboard::State) -> String {
-    let mut parts = vec![format!("Health: {}", s.health)];
-    if let Some(m) = &s.health_message {
-        parts.push(m.clone());
+/// History's default pair: the two newest deployments (`ids` oldest first).
+fn default_range(ids: &[i64]) -> Option<(i64, i64)> {
+    match ids {
+        [.., a, b] => Some((*a, *b)),
+        _ => None,
     }
-    if !s.degraded.is_empty() {
-        parts.push(format!("Degraded: {}", s.degraded.join(", ")));
+}
+
+/// The problems by workload, in their order: each workload's first problem, its index, and its
+/// other problems (an HPA beside its Deployment), which its row says under its name.
+fn group_problems(rows: &[Problem]) -> Vec<(usize, &Problem, Vec<&Problem>)> {
+    let mut out: Vec<(usize, &Problem, Vec<&Problem>)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        match out
+            .iter_mut()
+            .find(|(_, first, _)| first.res.name == r.res.name && first.res.namespace == r.res.namespace)
+        {
+            Some((_, _, also)) => also.push(r),
+            None => out.push((i, r, Vec::new())),
+        }
     }
-    if let Some(below) = &s.below {
-        parts.push(format!(
-            "{below}: Argo CD counts only the resources it manages; these are objects they made (the Jobs of a \
-             CronJob, a Deployment's pods), listed under Problems."
-        ));
-    }
-    parts.join("\n")
+    out
 }
 
 impl ArgoView {
@@ -1575,18 +1682,32 @@ fn hint(id: impl Into<ElementId>, text: &str, tip: String, cx: &App) -> Stateful
         .child(text.to_string())
 }
 
-/// A card's box, its background tinted by `tone` when it says something is right or wrong.
+/// A card's box on the card color, as in the mockup, its background tinted by `tone` when it
+/// says something is right or wrong.
 fn frame_toned(tone: Option<Tone>, cx: &App) -> Div {
+    frame_tinted(tone.filter(|t| *t != Tone::Done).map(|t| t.color(cx)), cx)
+}
+
+/// A card's box on the card color, tinted by `color` as in the mockup: mixed into the card
+/// (8%, 12% in the dark theme) and into the border (40%).
+fn frame_tinted(color: Option<Hsla>, cx: &App) -> Div {
     let theme = cx.theme();
-    let tone = tone.filter(|t| *t != Tone::Done);
+    let card = crate::app::card_bg(cx);
+    let tint = if theme.is_dark() { 0.12 } else { 0.08 };
     v_flex()
         .min_w_0()
         .gap_1p5()
         .p_3()
         .rounded_lg()
         .border_1()
-        .border_color(tone.map_or(theme.border, |t| t.color(cx).opacity(0.5)))
-        .bg(tone.map_or(theme.background, |t| t.color(cx).opacity(0.08)))
+        .border_color(color.map_or(theme.border, |c| theme.border.blend(c.opacity(0.4))))
+        .bg(color.map_or(card, |c| card.blend(c.opacity(tint))))
+}
+
+/// A tone in the mockup's colors: what is under way (a sync, a run, a pod starting) blue,
+/// apart from amber (something to look at); the others as everywhere in the app.
+fn run_color(tone: Tone, cx: &App) -> Hsla {
+    if tone == Tone::Busy { cx.theme().blue } else { tone.color(cx) }
 }
 
 /// A card's box, untinted.
@@ -1598,18 +1719,8 @@ fn frame(cx: &App) -> Div {
 fn card(title: &str, tone: Option<Tone>, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     frame_toned(tone, cx).child(
-        div().truncate().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(title.to_uppercase()),
+        div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(title.to_uppercase()),
     )
-}
-
-/// One of the three status tiles: a card that shares its row with the others.
-fn tile(title: &str, tone: Option<Tone>, cx: &App) -> Div {
-    card(title, tone, cx).flex_grow(1.).flex_basis(px(TILE)).min_w(px(TILE_MIN))
-}
-
-/// A tile's headline, in its tone.
-fn figure(text: String, color: Hsla) -> Div {
-    div().truncate().text_xl().font_weight(FontWeight::BOLD).text_color(color).child(text)
 }
 
 /// A status in its tone, boxed.
@@ -1628,6 +1739,85 @@ pub(super) fn link(id: impl Into<ElementId>, text: &str, cx: &App) -> Stateful<D
         .cursor_pointer()
         .hover(Styled::underline)
         .child(text.to_string())
+}
+
+/// The made-up example's CronJobs, the runs the cluster keeps of them, and their live state
+/// as Argo CD's managed resources give it: one whose last run failed, one running, one that
+/// missed its runs, one suspended, two fine (the developer tools' example; nothing is read).
+#[cfg(feature = "dev")]
+fn example_crons(now: Timestamp) -> (Vec<dashboard::Node>, serde_json::Value) {
+    use crate::cron::Cron;
+    use crate::k8s::argo::dashboard::{Category, Node};
+    use crate::k8s::argo::diagnosis::Res;
+    let at = |t: Timestamp| t.to_string();
+    let node = |kind: &str, name: &str, health: &str, tone: Tone, message: &str, created: Option<Timestamp>| Node {
+        res: Res {
+            group: "batch".into(),
+            kind: kind.into(),
+            namespace: "shop".into(),
+            name: name.into(),
+            version: "v1".into(),
+        },
+        category: Category::Jobs,
+        health: Some(health.into()),
+        tone,
+        message: (!message.is_empty()).then(|| message.to_string()),
+        pods: None,
+        created,
+    };
+    // The last times `schedule` fired before `now`, the latest first.
+    let fired = |schedule: &str| {
+        let cron = Cron::parse(schedule).expect("the example's schedules read");
+        let mut at = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let mut out = Vec::new();
+        for _ in 0..6 {
+            let Some(before) = cron.prev_before(&at) else { break };
+            out.push(before.timestamp());
+            at = before;
+        }
+        out
+    };
+    let (mut nodes, mut items) = (Vec::new(), Vec::new());
+    // name, schedule, runs (G done, B failed, Y running), its health, runs skipped (late),
+    // suspended.
+    for (cron, schedule, runs, health, tone, message, skipped, suspend) in [
+        (
+            "crawl-nightly",
+            "30 2 * * *",
+            "GGGB",
+            "Degraded",
+            Tone::Bad,
+            "Job has reached the specified backoff limit",
+            0,
+            false,
+        ),
+        ("report-hourly", "25 * * * *", "GGGY", "Progressing", Tone::Busy, "", 0, false),
+        ("prices-sync", "0 6 * * *", "GGG", "Healthy", Tone::Good, "", 2, false),
+        ("spider-stats", "0 3 * * *", "GGG", "Healthy", Tone::Good, "", 4, true),
+        ("cleanup-sessions", "*/15 * * * *", "GGG", "Healthy", Tone::Good, "", 0, false),
+        ("export-invoices", "0 4 * * 1-5", "GGG", "Healthy", Tone::Good, "", 0, false),
+    ] {
+        let times = fired(schedule);
+        let last = times.get(skipped).copied();
+        nodes.push(node("CronJob", cron, health, tone, message, None));
+        let n = runs.len();
+        for (i, r) in runs.chars().enumerate() {
+            let (h, t) = match r {
+                'B' => ("Degraded", Tone::Bad),
+                'Y' => ("Progressing", Tone::Busy),
+                _ => ("Healthy", Tone::Good),
+            };
+            let created = times.get(skipped + n - 1 - i).copied();
+            nodes.push(node("Job", &format!("{cron}-2911{:02}", 10 + i), h, t, "", created));
+        }
+        let live = serde_json::json!({"apiVersion": "batch/v1", "kind": "CronJob",
+            "metadata": {"name": cron, "namespace": "shop", "creationTimestamp": "2026-01-05T09:00:00Z"},
+            "spec": {"schedule": schedule, "suspend": suspend},
+            "status": {"lastScheduleTime": last.map(at), "lastSuccessfulTime": last.map(at)}});
+        items.push(serde_json::json!({"group": "batch", "kind": "CronJob", "namespace": "shop", "name": cron,
+            "liveState": live.to_string(), "targetState": live.to_string()}));
+    }
+    (nodes, serde_json::json!({"items": items}))
 }
 
 // View tests need the toolkit's test support, which the `dev` feature turns on.

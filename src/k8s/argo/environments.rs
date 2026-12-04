@@ -266,6 +266,25 @@ pub fn differing(envs: &[&[EnvImage]]) -> HashSet<String> {
     tags.into_iter().filter(|(_, t)| t.len() > 1).map(|(r, _)| r.to_string()).collect()
 }
 
+/// The product's images, from those found to be its own (`own`: their tags differ between its
+/// environments, or they are named after it) among every image its environments run (`all`):
+/// every image of the registry folder that holds the most of `own`
+/// (`docker.example.com/acme/shop/`), those the same everywhere included (a helper built with
+/// the product), and none outside it (a third-party image whose tag differs in one environment,
+/// `postgres` in a review app, isn't one). `own` as it is when none of it sits in a folder, or
+/// when two folders hold as many of it.
+pub fn product_folder<'a>(own: &HashSet<String>, all: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
+    let folder = |repo: &str| repo.rsplit_once('/').map(|(f, _)| f.to_string());
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for f in own.iter().filter_map(|r| folder(r)) {
+        *count.entry(f).or_default() += 1;
+    }
+    let best = count.values().max().copied().unwrap_or(0);
+    let mut top = count.into_iter().filter(|(_, n)| *n == best).map(|(f, _)| f);
+    let (Some(home), None) = (top.next(), top.next()) else { return own.clone() };
+    all.into_iter().filter(|r| folder(r).as_deref() == Some(home.as_str())).map(String::from).collect()
+}
+
 /// An environment's images, the product's (`product`) first: (whether it is the product's,
 /// the image).
 pub fn product_first<'a>(images: &'a [EnvImage], product: &HashSet<String>) -> Vec<(bool, &'a EnvImage)> {
@@ -476,6 +495,27 @@ mod tests {
         for t in ["acc", "staging", "review", OTHER] {
             assert!(!is_production(t), "{t}");
         }
+    }
+
+    #[test]
+    fn the_product_s_images_are_those_of_its_registry_folder() {
+        let set = |r: &[&str]| r.iter().map(ToString::to_string).collect::<HashSet<String>>();
+        let home = "docker.example.com/acme/track";
+        let zen = format!("{home}/zen");
+        let admin = format!("{home}/zen-admin");
+        let tls = format!("{home}/tls_server");
+        let all = [zen.as_str(), admin.as_str(), tls.as_str(), "postgres", "docker.example.com/acme/devops/mayo"];
+        // postgres differs in a review environment: it isn't the product's; tls_server, the same
+        // everywhere, is, beside the others in their folder.
+        let own = set(&[&zen, &admin, "postgres"]);
+        assert_eq!(product_folder(&own, all), set(&[&zen, &admin, &tls]));
+        // One folder, one image: its folder still.
+        assert_eq!(product_folder(&set(&[&zen]), all), set(&[&zen, &admin, &tls]));
+        // No folder, or two folders holding as many: as found.
+        assert_eq!(product_folder(&set(&["postgres"]), all), set(&["postgres"]));
+        let two = set(&[&zen, "docker.example.com/acme/devops/mayo"]);
+        assert_eq!(product_folder(&two, all), two);
+        assert!(product_folder(&HashSet::new(), all).is_empty());
     }
 
     #[test]

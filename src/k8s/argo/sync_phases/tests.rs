@@ -417,9 +417,9 @@ fn a_failed_resource_is_blamed_before_a_broken_workload() {
     assert_eq!(states(&p), [PhaseState::Done, PhaseState::Problem, PhaseState::NotRun, PhaseState::NotRun]);
 }
 
-/// Without a message, a running sync is in the last phase something ran in: the rollout once
-/// every resource is applied and a workload rolls out, Sync while some aren't, `PreSync` while
-/// only its hooks ran.
+/// Without a message, a running sync is in the last phase something ran in: Sync once its
+/// resources are applied (never Rollout: a workload rolling out may be old news), `PreSync`
+/// while only its hooks ran.
 #[test]
 fn a_running_sync_without_a_message_is_where_it_last_ran() {
     let rolling = json!({"nodes": [
@@ -429,7 +429,7 @@ fn a_running_sync_without_a_message_is_where_it_last_ran() {
         let a = app("Running", "", resources, vec![]);
         of(&a, &steps_of(&a), Some(&rolling)).unwrap().current()
     };
-    assert_eq!(current(json!([res("Deployment", "apps", "crawl", "Synced")])), Some(PhaseName::Rollout));
+    assert_eq!(current(json!([res("Deployment", "apps", "crawl", "Synced")])), Some(PhaseName::Sync));
     assert_eq!(
         current(json!([res("Deployment", "apps", "crawl", "Synced"), res("Deployment", "apps", "api", "")])),
         Some(PhaseName::Sync)
@@ -500,4 +500,86 @@ fn a_workloads_pods_say_its_state() {
     );
     let empty = w.iter().find(|w| w.res.name == "empty").unwrap();
     assert_eq!((empty.ready, &empty.pod), (None, &None));
+}
+
+/// A sync as Argo CD runs it, wave by wave: every step has a `hookPhase`, resources included;
+/// hooks are deleted before they are created again; between two waves Argo CD waits for the
+/// health of the first. The phase shown only goes forward: Rollout is the last wave's wait.
+#[test]
+fn a_sync_s_phase_only_goes_forward_wave_after_wave() {
+    let entry = |group: &str, kind: &str, name: &str, wave: i64, health: &str| {
+        json!({"group": group, "kind": kind, "namespace": "shop", "name": name, "syncWave": wave,
+            "health": {"status": health}})
+    };
+    let resources = json!([
+        entry("networking.k8s.io", "NetworkPolicy", "np", -5, "Healthy"),
+        entry("", "ConfigMap", "config", 0, "Healthy"),
+        entry("apps", "Deployment", "web", 0, "Progressing"),
+        entry("batch", "CronJob", "nightly", 5, "Healthy"),
+    ]);
+    let step = |group: &str, kind: &str, name: &str, hook: &str, phase: &str, now: &str| {
+        let mut s = json!({"group": group, "kind": kind, "namespace": "shop", "name": name, "status": "Synced",
+            "syncPhase": phase, "hookPhase": now});
+        if !hook.is_empty() {
+            s["hookType"] = json!(hook);
+        }
+        s
+    };
+    let release = |now: &str| step("example.com", "ReleaseInfo", "release", "PreSync", "PreSync", now);
+    let np = |now: &str| step("networking.k8s.io", "NetworkPolicy", "np", "", "Sync", now);
+    let reboot = |now: &str| step("batch", "Job", "reboot", "Sync", "Sync", now);
+    let config = step("", "ConfigMap", "config", "", "Sync", "Succeeded");
+    let web = |now: &str| step("apps", "Deployment", "web", "", "Sync", now);
+    let nightly = |now: &str| step("batch", "CronJob", "nightly", "", "Sync", now);
+    let setup = step("batch", "Job", "setup", "PostSync", "PostSync", "Running");
+    let s = "Succeeded";
+    let polls = [
+        ("", json!([]), PhaseName::PreSync),
+        ("waiting for deletion of hook example.com/ReleaseInfo/release", json!([]), PhaseName::PreSync),
+        (
+            "waiting for completion of hook example.com/ReleaseInfo/release",
+            json!([release("Running")]),
+            PhaseName::PreSync,
+        ),
+        (
+            "waiting for healthy state of networking.k8s.io/NetworkPolicy/np",
+            json!([release(s), np("Running")]),
+            PhaseName::Sync,
+        ),
+        ("waiting for deletion of hook batch/Job/reboot", json!([release(s), np(s)]), PhaseName::Sync),
+        (
+            "waiting for completion of hook batch/Job/reboot",
+            json!([release(s), np(s), reboot("Running")]),
+            PhaseName::Sync,
+        ),
+        (
+            "waiting for healthy state of apps/Deployment/web",
+            json!([release(s), np(s), reboot(s), config, web("Running")]),
+            PhaseName::Sync,
+        ),
+        (
+            "waiting for healthy state of batch/CronJob/nightly",
+            json!([release(s), np(s), reboot(s), config, web(s), nightly("Running")]),
+            PhaseName::Rollout,
+        ),
+        (
+            "waiting for completion of hook batch/Job/setup",
+            json!([release(s), np(s), reboot(s), config, web(s), nightly(s), setup]),
+            PhaseName::PostSync,
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (message, steps, want) in polls {
+        let mut a = app("Running", message, steps, vec![]);
+        a["status"]["resources"] = resources.clone();
+        let p = of(&a, &steps_of(&a), None).unwrap();
+        assert_eq!(p.current(), Some(want), "{message}");
+        seen.push(want);
+        if want == PhaseName::PostSync {
+            // Resources are not hooks, though they have a `hookPhase`: only `reboot` is one.
+            let sync = p.phase(PhaseName::Sync).unwrap();
+            assert_eq!((sync.hooks.len(), sync.synced), (1, 4));
+        }
+    }
+    assert!(seen.is_sorted(), "{seen:?}");
 }

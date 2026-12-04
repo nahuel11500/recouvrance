@@ -99,6 +99,8 @@ pub struct Node {
     pub message: Option<String>,
     /// What its pods are doing, when it has pods.
     pub pods: Option<Pods>,
+    /// When it was created, as the tree says (a Job: when its run started).
+    pub created: Option<Timestamp>,
 }
 
 /// The pods under an object, by what they are doing.
@@ -255,6 +257,7 @@ pub fn nodes_from_tree(tree: &Value) -> Vec<Node> {
                 health,
                 message: s(n, "/health/message").or_else(|| info(n, "Status Reason")).map(String::from),
                 pods: s(n, "/uid").and_then(|u| pods.get(u).copied()),
+                created: time(n, "/createdAt"),
                 res,
             }
         })
@@ -277,6 +280,7 @@ pub fn nodes_from_status(app: &Value) -> Vec<Node> {
                 health,
                 message: s(r, "/health/message").map(String::from),
                 pods: None,
+                created: None,
                 res,
             })
         })
@@ -703,6 +707,7 @@ mod tests {
                 health: Some(health.into()),
                 message: None,
                 pods: None,
+                created: None,
                 res,
             }
         };
