@@ -280,8 +280,8 @@ mod tests {
             who_can(&s, "get", "", "pods", ns).into_iter().map(|g| (g.subject, g.binding, g.role)).collect::<Vec<_>>()
         };
         let ops = ("ops".to_string(), "ClusterRoleBinding ops".to_string(), "ClusterRole admin-ish".to_string());
-        assert_eq!(grants(None), [ops.clone()]);
-        assert_eq!(grants(Some("other")), [ops.clone()]);
+        assert_eq!(grants(None), std::slice::from_ref(&ops));
+        assert_eq!(grants(Some("other")), std::slice::from_ref(&ops));
         assert_eq!(
             grants(Some("demo")),
             [ops, ("deployer".into(), "RoleBinding demo/rb".into(), "Role pod-reader".into())]
