@@ -20,6 +20,9 @@ exclude_globs = [
     # Dev-only: the `dev` feature's tools and the snapshot harness's hooks.
     "src/dev/**",
     "demo.rs",
+    # Test fakes and demo data.
+    "src/k8s/argo/api/fake.rs",
+    "src/k8s/argo/**/example.rs",
 ]
 
 # The ci profile: the dev profile without debug info, builds faster.
@@ -31,3 +34,17 @@ additional_cargo_args = ["--locked"]
 
 # Each mutant runs only the tests of its own package, once the workspace has several.
 test_workspace = false
+
+# Left out by name: functions that only build elements (a gpui view's sections, cards and
+# rows) inside files that also hold tested logic, and the table's drawing callbacks. The
+# logic next to them (pod_status, flatten, schema_rows...) stays examined.
+exclude_re = [
+    "^src/table/render\\.rs:.* (in|replace) (<impl TableDelegate for ResourceTable>::[^ ]*|usage_bar)( .*)?$",
+    "^src/agents/rules\\.rs:.* (in|replace) ([^ ]*::)?(render_presets|render_rule|render_tester)( .*)?$",
+    "^src/overview/argo\\.rs:.* (in|replace) ([^ ]*::)?(app_card|destination|diagnosis|drifts|finding|header|history|object_link|own_card|resources_table|section)( .*)?$",
+    "^src/overview/config\\.rs:.* (in|replace) ([^ ]*::)?(certificate_page|certificates|config_entry|external_secret_source|secret_entry|sync_fields)( .*)?$",
+    "^src/overview/mod\\.rs:.* (in|replace) ([^ ]*::)?(bottom|clipped_list|column_cell|diagnosis|generic_section|item|load_notes|mono_url|references_card|top)( .*)?$",
+    "^src/overview/nodes\\.rs:.* (in|replace) ([^ ]*::)?(allocation_bar|node_allocation)( .*)?$",
+    "^src/overview/pods\\.rs:.* (in|replace) ([^ ]*::)?(container|container_env|container_mounts|container_ports|pod_row)( .*)?$",
+    "^src/overview/workloads\\.rs:.* (in|replace) ([^ ]*::)?(cron_jobs|hpa|pdb_page|relation_rows|revisions|vpa_page)( .*)?$",
+]
