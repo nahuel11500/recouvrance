@@ -271,6 +271,84 @@ mod tests {
         assert_eq!(split_resource("pods/log"), (String::new(), "pods/log".into()));
     }
 
+    /// A RoleBinding grants only in its own namespace: not in another one, and not in a
+    /// cluster-wide question. Each grant names its binding and role.
+    #[test]
+    fn role_bindings_grant_in_their_namespace_only() {
+        let s = snap();
+        let grants = |ns: Option<&str>| {
+            who_can(&s, "get", "", "pods", ns).into_iter().map(|g| (g.subject, g.binding, g.role)).collect::<Vec<_>>()
+        };
+        let ops = ("ops".to_string(), "ClusterRoleBinding ops".to_string(), "ClusterRole admin-ish".to_string());
+        assert_eq!(grants(None), std::slice::from_ref(&ops));
+        assert_eq!(grants(Some("other")), std::slice::from_ref(&ops));
+        assert_eq!(
+            grants(Some("demo")),
+            [ops, ("deployer".into(), "RoleBinding demo/rb".into(), "Role pod-reader".into())]
+        );
+    }
+
+    /// A ServiceAccount is named by itself, by its username, and by the groups every
+    /// ServiceAccount (of its namespace) is in; never by another's.
+    #[test]
+    fn subjects_that_name_a_service_account() {
+        let names = |kind: &str, name: &str, ns: Option<&str>| {
+            let subject = json!({"kind": kind, "name": name, "namespace": ns});
+            names_service_account(&subject, "demo", "deployer")
+        };
+        assert!(names("ServiceAccount", "deployer", Some("demo")));
+        assert!(!names("ServiceAccount", "deployer", Some("other")));
+        assert!(!names("ServiceAccount", "other", Some("demo")));
+        assert!(names("User", "system:serviceaccount:demo:deployer", None));
+        assert!(!names("User", "system:serviceaccount:other:deployer", None));
+        assert!(!names("User", "deployer", None));
+        for group in ["system:serviceaccounts", "system:serviceaccounts:demo", "system:authenticated"] {
+            assert!(names("Group", group, None), "{group}");
+        }
+        assert!(!names("Group", "system:serviceaccounts:other", None));
+        assert!(!names("Group", "deployer", None));
+        assert!(!names("Robot", "deployer", Some("demo")));
+    }
+
+    /// The bindings that apply to a ServiceAccount, with their label, role, namespace and
+    /// rules; none for a ServiceAccount nothing names.
+    #[test]
+    fn service_account_grants_list_what_applies() {
+        let mut s = snap();
+        assert!(service_account_grants(&s, "demo", "nobody").is_empty());
+        assert!(service_account_grants(&s, "other", "deployer").is_empty());
+        let grant = |binding: &str, role: &str, ns: Option<&str>, rules: &Value| {
+            (binding.to_string(), role.to_string(), ns.map(String::from), rules.as_array().unwrap().clone())
+        };
+        let rules = &s.roles[0]["rules"].clone();
+        assert_eq!(
+            service_account_grants(&s, "demo", "deployer"),
+            [grant("RoleBinding demo/rb", "Role pod-reader", Some("demo"), rules)]
+        );
+        // Through the group of every ServiceAccount, cluster-wide.
+        s.cluster_role_bindings.push(json!({"metadata": {"name": "all-sa"}, "roleRef": {"kind": "ClusterRole", "name": "admin-ish"}, "subjects": [{"kind": "Group", "name": "system:serviceaccounts"}]}));
+        let all = &s.cluster_roles[0]["rules"].clone();
+        assert_eq!(
+            service_account_grants(&s, "demo", "deployer"),
+            [
+                grant("ClusterRoleBinding all-sa", "ClusterRole admin-ish", None, all),
+                grant("RoleBinding demo/rb", "Role pod-reader", Some("demo"), rules),
+            ]
+        );
+    }
+
+    /// The bindings of a role: same kind and name, and for a Role, the same namespace.
+    #[test]
+    fn bindings_of_a_role() {
+        let s = snap();
+        assert_eq!(bindings_of(&s, "Role", "pod-reader", Some("demo")), [s.role_bindings[0].clone()]);
+        assert!(bindings_of(&s, "Role", "pod-reader", Some("other")).is_empty());
+        assert!(bindings_of(&s, "Role", "admin-ish", Some("demo")).is_empty());
+        assert_eq!(bindings_of(&s, "ClusterRole", "admin-ish", None), [s.cluster_role_bindings[0].clone()]);
+        assert!(bindings_of(&s, "ClusterRole", "pod-reader", None).is_empty());
+        assert!(bindings_of(&s, "ClusterRole", "nope", Some("demo")).is_empty());
+    }
+
     /// A rule with resourceNames never matches a create or a deletecollection, which name
     /// no object; it does match a create on a subresource (`pods/exec` of one pod).
     #[test]

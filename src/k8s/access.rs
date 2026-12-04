@@ -29,31 +29,51 @@ pub async fn can_i_checked(
     name: Option<String>,
     subresource: Option<&str>,
 ) -> Result<(bool, Option<String>)> {
+    use k8s_openapi::api::authorization::v1::SelfSubjectAccessReview;
+    let review = access_review(&kind, verb, ns, name, subresource);
+    run(async move {
+        let api: Api<SelfSubjectAccessReview> = Api::all(client);
+        let r = api.create(&Default::default(), &review).await?;
+        Ok(access_answer(r.status))
+    })
+    .await
+}
+
+/// The SelfSubjectAccessReview `can_i` sends: `verb` on this kind (and object), in `ns`
+/// only for a namespaced kind.
+fn access_review(
+    kind: &Kind,
+    verb: &str,
+    ns: Option<String>,
+    name: Option<String>,
+    subresource: Option<&str>,
+) -> k8s_openapi::api::authorization::v1::SelfSubjectAccessReview {
     use k8s_openapi::api::authorization::v1::{
         ResourceAttributes, SelfSubjectAccessReview, SelfSubjectAccessReviewSpec,
     };
-    let (verb, sub) = (verb.to_string(), subresource.map(String::from));
-    run(async move {
-        let review = SelfSubjectAccessReview {
-            spec: SelfSubjectAccessReviewSpec {
-                resource_attributes: Some(ResourceAttributes {
-                    group: Some(kind.ar.group.clone()),
-                    resource: Some(kind.ar.plural.clone()),
-                    subresource: sub,
-                    verb: Some(verb),
-                    namespace: if kind.namespaced { ns } else { None },
-                    name,
-                    ..Default::default()
-                }),
+    SelfSubjectAccessReview {
+        spec: SelfSubjectAccessReviewSpec {
+            resource_attributes: Some(ResourceAttributes {
+                group: Some(kind.ar.group.clone()),
+                resource: Some(kind.ar.plural.clone()),
+                subresource: subresource.map(String::from),
+                verb: Some(verb.to_string()),
+                namespace: if kind.namespaced { ns } else { None },
+                name,
                 ..Default::default()
-            },
+            }),
             ..Default::default()
-        };
-        let api: Api<SelfSubjectAccessReview> = Api::all(client);
-        let r = api.create(&Default::default(), &review).await?;
-        Ok(r.status.map_or((true, None), |s| (s.allowed, s.reason.filter(|r| !r.is_empty()))))
-    })
-    .await
+        },
+        ..Default::default()
+    }
+}
+
+/// Whether the review allows it, and the server's reason when it gave one. A review with
+/// no status counts as allowed: the server still decides when the action runs.
+fn access_answer(
+    status: Option<k8s_openapi::api::authorization::v1::SubjectAccessReviewStatus>,
+) -> (bool, Option<String>) {
+    status.map_or((true, None), |s| (s.allowed, s.reason.filter(|r| !r.is_empty())))
 }
 
 /// (verbs, resources, resource names) per rule.
@@ -62,10 +82,9 @@ pub type Rules = Vec<(Vec<String>, Vec<String>, Vec<String>)>;
 /// What the current user may do in a namespace (`kubectl auth can-i --list`): its rules,
 /// and a note when the server says the list may be incomplete.
 pub async fn my_rules(client: Client, ns: String) -> Result<(Rules, Option<String>)> {
-    use k8s_openapi::api::authorization::v1::{SelfSubjectRulesReview, SelfSubjectRulesReviewSpec};
+    use k8s_openapi::api::authorization::v1::SelfSubjectRulesReview;
     run(async move {
-        let review =
-            SelfSubjectRulesReview { spec: SelfSubjectRulesReviewSpec { namespace: Some(ns) }, ..Default::default() };
+        let review = rules_review(ns);
         let api: Api<SelfSubjectRulesReview> = Api::all(client);
         let r = api.create(&Default::default(), &review).await?;
         let status = r.status.unwrap_or_default();
@@ -82,6 +101,12 @@ pub async fn my_rules(client: Client, ns: String) -> Result<(Rules, Option<Strin
         Ok((rules, note))
     })
     .await
+}
+
+/// The SelfSubjectRulesReview `my_rules` sends, for `ns`.
+fn rules_review(ns: String) -> k8s_openapi::api::authorization::v1::SelfSubjectRulesReview {
+    use k8s_openapi::api::authorization::v1::{SelfSubjectRulesReview, SelfSubjectRulesReviewSpec};
+    SelfSubjectRulesReview { spec: SelfSubjectRulesReviewSpec { namespace: Some(ns) }, ..Default::default() }
 }
 
 /// What to say when the rules review is not the whole answer: with a webhook or cloud IAM
@@ -137,7 +162,49 @@ pub async fn rbac_snapshot(client: Client, ns: Option<String>) -> crate::rbac::S
 
 #[cfg(test)]
 mod tests {
-    use super::{incomplete_note, rule_resources};
+    use super::{access_answer, access_review, incomplete_note, rule_resources, rules_review};
+    use crate::k8s::Kind;
+    use k8s_openapi::api::authorization::v1::SubjectAccessReviewStatus;
+
+    /// The review asks about the kind, verb, object and subresource asked, in the namespace
+    /// asked only for a namespaced kind.
+    #[test]
+    fn access_review_asks_what_was_asked() {
+        let deployments = Kind::fake("apps", "Deployment");
+        let review = access_review(&deployments, "patch", Some("demo".into()), Some("web".into()), Some("scale"));
+        let a = review.spec.resource_attributes.expect("resource attributes");
+        assert_eq!(a.group.as_deref(), Some("apps"));
+        assert_eq!(a.resource.as_deref(), Some("deployments"));
+        assert_eq!(a.subresource.as_deref(), Some("scale"));
+        assert_eq!(a.verb.as_deref(), Some("patch"));
+        assert_eq!(a.namespace.as_deref(), Some("demo"));
+        assert_eq!(a.name.as_deref(), Some("web"));
+
+        let mut nodes = Kind::fake("", "Node");
+        nodes.namespaced = false;
+        let a = access_review(&nodes, "delete", Some("demo".into()), None, None).spec.resource_attributes.unwrap();
+        assert_eq!((a.group.as_deref(), a.resource.as_deref()), (Some(""), Some("nodes")));
+        assert_eq!((a.namespace, a.name, a.subresource), (None, None, None));
+        assert_eq!(a.verb.as_deref(), Some("delete"));
+    }
+
+    /// A review without a status is allowed (the server still decides); an empty reason is none.
+    #[test]
+    fn access_answer_keeps_the_verdict_and_a_reason() {
+        let status = |allowed: bool, reason: &str| {
+            Some(SubjectAccessReviewStatus { allowed, reason: Some(reason.into()), ..Default::default() })
+        };
+        assert_eq!(access_answer(None), (true, None));
+        assert_eq!(access_answer(status(false, "")), (false, None));
+        assert_eq!(access_answer(status(true, "")), (true, None));
+        assert_eq!(access_answer(status(false, "no rule")), (false, Some("no rule".into())));
+        assert_eq!(access_answer(status(true, "bound to admin")), (true, Some("bound to admin".into())));
+    }
+
+    #[test]
+    fn rules_review_asks_for_the_namespace() {
+        assert_eq!(rules_review("demo".into()).spec.namespace.as_deref(), Some("demo"));
+    }
 
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(ToString::to_string).collect()

@@ -346,6 +346,14 @@ mod tests {
         assert_eq!(d(3 * 3600), "3h");
         assert_eq!(d(3 * 86400 + 5), "3d");
         assert_eq!(d(3 * 365 * 86400), "3y");
+        // Each unit from two of it, as kubectl does.
+        assert_eq!(d(120), "2m");
+        assert_eq!(d(2 * 3600 - 1), "119m");
+        assert_eq!(d(2 * 3600), "2h");
+        assert_eq!(d(2 * 86400 - 1), "47h");
+        assert_eq!(d(2 * 86400), "2d");
+        assert_eq!(d(2 * 365 * 86400 - 1), "729d");
+        assert_eq!(d(2 * 365 * 86400), "2y");
     }
 
     use super::*;

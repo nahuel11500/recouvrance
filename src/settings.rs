@@ -57,8 +57,15 @@ static SAVED: Mutex<u64> = Mutex::new(0);
 /// Why the settings file, which exists, could not be read: nothing is saved over it.
 static LOAD_ERROR: OnceLock<String> = OnceLock::new();
 
+/// settings.json. In tests, a file of this test run's own, so they never read or change the
+/// user's settings.
 fn path() -> PathBuf {
-    crate::paths::config_dir().join("settings.json")
+    let dir = if cfg!(test) {
+        std::env::temp_dir().join(format!("recouvrance-test-{}", std::process::id()))
+    } else {
+        crate::paths::config_dir()
+    };
+    dir.join("settings.json")
 }
 
 /// The settings file. A field that does not read (a hand edit, or a value from a newer
@@ -121,11 +128,16 @@ pub fn confirm_wait() -> Option<u64> {
 /// that can't be read, say while a tool rewrites it) can't be guessed, so it is protected.
 /// So is every context not set when the settings file can't be read.
 pub fn is_protected(context: &str) -> bool {
+    is_protected_with(context, crate::k8s::load_contexts)
+}
+
+/// [`is_protected`], with the kubeconfig's contexts from `contexts` (read only when needed).
+fn is_protected_with(context: &str, contexts: impl FnOnce() -> anyhow::Result<crate::k8s::Contexts>) -> bool {
     migrate_protection();
     match with(|s| s.protection.get(context).copied()) {
         Some(chosen) => chosen,
         None if protection_lost() => true,
-        None => match crate::k8s::load_contexts() {
+        None => match contexts() {
             Ok(c) => guess_protected(&c.names, &c.risky, context),
             Err(_) => true,
         },
@@ -153,6 +165,11 @@ pub fn protected_contexts(contexts: &crate::k8s::Contexts) -> Vec<String> {
 /// as protected.
 pub fn unprotected_contexts() -> Vec<String> {
     let Ok(contexts) = crate::k8s::load_contexts() else { return Vec::new() };
+    unprotected_in(contexts)
+}
+
+/// The contexts of a kubeconfig that are not protected.
+fn unprotected_in(contexts: crate::k8s::Contexts) -> Vec<String> {
     let protected: std::collections::HashSet<String> = protected_contexts(&contexts).into_iter().collect();
     contexts.names.into_iter().filter(|n| !protected.contains(n)).collect()
 }
@@ -299,4 +316,151 @@ fn migrate_recent_namespaces() {
             }
         }
     });
+}
+
+/// These go through the app's settings (a file of this test run's own, see `path`), which
+/// every test shares: each uses context names of its own, and changes a global choice only
+/// for as long as it reads it.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::k8s::Contexts;
+
+    /// The settings file as saved now.
+    fn on_disk() -> Settings {
+        from_bytes(&std::fs::read(path()).expect("settings saved")).0
+    }
+
+    fn kubeconfig(names: &[&str], risky: &[&str]) -> Contexts {
+        Contexts {
+            names: names.iter().map(ToString::to_string).collect(),
+            current: None,
+            risky: risky.iter().map(ToString::to_string).collect(),
+            fingerprints: Default::default(),
+            settled: true,
+        }
+    }
+
+    #[test]
+    fn read_only_choices_are_kept_and_saved() {
+        let ctx = "test-read-only-choice";
+        assert!(!is_read_only(ctx));
+        set_read_only(ctx, true);
+        assert!(is_read_only(ctx));
+        assert_eq!(on_disk().read_only.get(ctx), Some(&true));
+        set_read_only(ctx, false);
+        assert!(!is_read_only(ctx));
+        assert_eq!(on_disk().read_only.get(ctx), Some(&false));
+    }
+
+    /// A choice wins over the guess, either way, and is saved.
+    #[test]
+    fn protection_choices_are_kept_and_saved() {
+        let (ctx, risky) = ("test-protection-choice", "test-protection-risky-choice");
+        set_protected(ctx, true);
+        assert!(is_protected(ctx));
+        assert_eq!(on_disk().protection.get(ctx), Some(&true));
+        set_protected(ctx, false);
+        assert!(!is_protected(ctx));
+        assert_eq!(on_disk().protection.get(ctx), Some(&false));
+        // A context the guess protects, set unprotected.
+        let kube = kubeconfig(&[risky], &[risky]);
+        assert!(is_protected_with(risky, || Ok(kube.clone())));
+        set_protected(risky, false);
+        assert!(!is_protected_with(risky, || Ok(kube.clone())));
+        assert_eq!(unprotected_in(kube), [risky]);
+    }
+
+    /// Contexts never set are guessed from the kubeconfig (risky, or not in it, is
+    /// protected); once the choices are lost, every one of them is protected. Contexts set
+    /// keep their choice.
+    #[test]
+    fn unset_contexts_are_guessed_until_the_choices_are_lost() {
+        let (dev, prod, off) = ("test-guess-dev", "test-guess-prod", "test-guess-off");
+        let kube = kubeconfig(&[dev, prod, off], &[prod]);
+        let protected = |ctx: &str| is_protected_with(ctx, || Ok(kube.clone()));
+        set_protected(off, false);
+        assert!(!protection_lost());
+        assert!(!protected(dev));
+        assert!(protected(prod));
+        assert!(protected("test-guess-gone"));
+        assert!(is_protected_with(dev, || Err(anyhow::anyhow!("kubeconfig being rewritten"))));
+        assert_eq!(protected_contexts(&kube), [prod]);
+        assert_eq!(unprotected_in(kube.clone()), [dev, off]);
+
+        update(|s| s.protect_unset = true);
+        let lost = protection_lost();
+        let (dev_protected, off_protected) = (protected(dev), protected(off));
+        let (all, unprotected) = (protected_contexts(&kube), unprotected_in(kube.clone()));
+        update(|s| s.protect_unset = false);
+        assert!(lost);
+        assert!(dev_protected);
+        assert!(!off_protected);
+        assert_eq!(all, [dev, prod]);
+        assert_eq!(unprotected, [off]);
+    }
+
+    /// A wait confirmation waits the seconds set.
+    #[test]
+    fn confirm_wait_follows_the_settings() {
+        let before = with(|s| (s.confirm_style, s.confirm_wait_secs));
+        update(|s| (s.confirm_style, s.confirm_wait_secs) = (ConfirmStyle::Wait, 7));
+        let wait = confirm_wait();
+        update(|s| (s.confirm_style, s.confirm_wait_secs) = before);
+        assert_eq!(clamp_wait(7), 7);
+        assert_eq!(wait, Some(7));
+    }
+
+    #[test]
+    fn filters_are_remembered_newest_first_once() {
+        let (a, b) = ("test-filter-a", "test-filter-b");
+        remember_filter(a);
+        remember_filter(&format!(" {b} "));
+        remember_filter(a);
+        remember_filter("  ");
+        let history = with(|s| s.filter_history.clone());
+        assert_eq!(history.iter().filter(|f| *f == a).count(), 1);
+        let (ia, ib) = (history.iter().position(|f| f == a), history.iter().position(|f| f == b));
+        assert!(ia.expect("remembered") < ib.expect("trimmed"));
+        assert!(!history.iter().any(|f| f.trim().is_empty()));
+    }
+
+    #[test]
+    fn metrics_can_be_off_for_one_cluster() {
+        let (on, off) = ("test-metrics-on", "test-metrics-off");
+        update(|s| s.clusters.entry(off.to_string()).or_default().metrics_disabled = true);
+        assert!(with(|s| s.metrics_enabled));
+        assert!(metrics_on(on));
+        assert!(!metrics_on(off));
+        assert!(cluster(off).metrics_disabled);
+        assert!(!cluster(on).metrics_disabled);
+    }
+
+    #[test]
+    fn context_colors_read_as_hex() {
+        let (ctx, bad) = ("test-color", "test-color-bad");
+        update(|s| {
+            s.context_colors.insert(ctx.into(), "#ef4444".into());
+            s.context_colors.insert(bad.into(), "red".into());
+        });
+        assert_eq!(context_color(ctx), Some(0x00ef_4444));
+        assert_eq!(context_color(bad), None);
+        assert_eq!(context_color("test-color-unset"), None);
+    }
+
+    #[test]
+    fn context_sets_are_saved_and_deleted_by_name() {
+        let set = |name: &str, contexts: &[&str]| ContextSet {
+            name: name.into(),
+            contexts: contexts.iter().map(ToString::to_string).collect(),
+        };
+        let named = |name: &str| context_sets().into_iter().filter(|s| s.name == name).collect::<Vec<_>>();
+        save_context_set(set("test-set-a", &["a", "b"]));
+        save_context_set(set("test-set-b", &["c"]));
+        save_context_set(set("test-set-a", &["b"]));
+        assert_eq!(named("test-set-a"), [set("test-set-a", &["b"])]);
+        delete_context_set("test-set-a");
+        assert!(named("test-set-a").is_empty());
+        assert_eq!(named("test-set-b"), [set("test-set-b", &["c"])]);
+    }
 }
