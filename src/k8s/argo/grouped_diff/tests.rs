@@ -470,3 +470,161 @@ fn a_resource_s_fields_in_a_few_words() {
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
     assert_eq!(f(&many, Changed), "spec.rules[0, 1, 2, 3, +2 more] changed: expr (6 fields)");
 }
+
+/// At most `KEPT` diffs are kept, and `KEPT_BYTES` in all, the oldest dropped first; the
+/// last one read is kept whatever its size.
+#[test]
+fn kept_diffs_stay_within_their_count_and_size() {
+    use std::time::Instant;
+    let diff = |n: usize, bytes: usize| {
+        let key = (String::new(), String::new(), n.to_string(), "1".to_string());
+        (key, Instant::now(), Arc::new(AppDiff { bytes, ..Default::default() }))
+    };
+    let names = |all: &super::Kept| all.iter().map(|(k, _, _)| k.2.clone()).collect::<Vec<_>>();
+    let mut all: super::Kept = (0..super::KEPT).map(|n| diff(n, 0)).collect();
+    super::trim(&mut all);
+    assert_eq!(all.len(), super::KEPT);
+    all.push_back(diff(super::KEPT, 0));
+    super::trim(&mut all);
+    assert_eq!(all.len(), super::KEPT);
+    assert_eq!(all.front().unwrap().0.2, "1", "the oldest went");
+    let mb = 1024 * 1024;
+    let mut all: super::Kept = [diff(0, 32 * mb), diff(1, 32 * mb)].into();
+    super::trim(&mut all);
+    assert_eq!(names(&all), ["0", "1"], "64 MB in all is kept");
+    all.push_back(diff(2, 1));
+    super::trim(&mut all);
+    assert_eq!(names(&all), ["1", "2"]);
+    let mut all: super::Kept = [diff(0, 40 * mb), diff(1, 40 * mb)].into();
+    super::trim(&mut all);
+    assert_eq!(names(&all), ["1"]);
+    let mut all: super::Kept = [diff(0, 100 * mb)].into();
+    super::trim(&mut all);
+    assert_eq!(names(&all), ["0"], "the last read is kept whatever its size");
+}
+
+/// Another Application's diff kept doesn't drop this one's.
+#[test]
+fn diffs_of_several_applications_are_kept_together() {
+    let reads = AtomicUsize::new(0);
+    let read = || async {
+        reads.fetch_add(1, Ordering::SeqCst);
+        Ok::<_, String>(Arc::new(AppDiff::default()))
+    };
+    let key = |app: &str| ("argocd.example.com".to_string(), "argocd".to_string(), app.to_string(), "1".to_string());
+    let run = |k, f| futures::executor::block_on(cached(k, false, f));
+    run(key("together-a"), read()).unwrap();
+    run(key("together-b"), read()).unwrap();
+    run(key("together-a"), read()).unwrap();
+    run(key("together-b"), read()).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+/// A diff's size counts its lines and both sides of each resource; a resource whose change
+/// the diff explains is not said unexplained.
+#[tokio::test]
+async fn a_diff_says_its_size_and_what_it_cannot_explain() {
+    let changed = res("", "ConfigMap", "a", "c", Some(config("a", "c", "info")), Some(config("a", "c", "debug")));
+    let body = json!({"items": [modified(changed)]});
+    let d = AppDiff::of(&body);
+    assert!(d.unexplained.is_empty());
+    let lines: usize = d.diff.resources.iter().map(crate::smartdiff::ResourceChange::lines_bytes).sum();
+    assert!(lines > 0);
+    assert_eq!(d.bytes, 2 * lines + 1024);
+    let off = super::of_managed(body).await.unwrap();
+    assert_eq!((off.bytes, off.diff.resources.len()), (d.bytes, 1));
+}
+
+#[test]
+fn a_word_is_replaced_only_where_it_stands_alone() {
+    let r = |text: &str| super::replace_word(text, "prod", "X");
+    assert_eq!(r("prod"), "X");
+    assert_eq!(r("a prod b, prod-eu"), "a X b, X-eu");
+    assert_eq!(r("prodprod"), "prodprod");
+    assert_eq!(r("production xprod"), "production xprod");
+}
+
+#[test]
+fn a_path_is_cut_at_dots_outside_brackets() {
+    let s = |p: &str| super::segments(p);
+    assert_eq!(s("spec.groups[a.b].rules[3].expr"), ["spec", "groups[a.b]", "rules[3]", "expr"]);
+    assert_eq!(s("spec.x[a[b.c].d].e"), ["spec", "x[a[b.c].d]", "e"]);
+    assert_eq!(s("metadata.labels.app.kubernetes.io/name"), ["metadata", "labels", "app.kubernetes.io/name"]);
+    let names = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+    assert_eq!(super::some(&names(4)), "0, 1, 2, 3");
+    assert_eq!(super::some(&names(5)), "0, 1, 2, 3, +1 more");
+}
+
+#[test]
+fn a_resource_s_fields_of_mixed_edits_or_lists_are_said_changed() {
+    use crate::smartdiff::Edit::{Added, Changed, Removed};
+    let f = |fields: &[(&str, crate::smartdiff::Edit)]| {
+        super::fields_text(&fields.iter().map(|(p, e)| ((*p).to_string(), *e)).collect::<Vec<_>>())
+    };
+    assert_eq!(f(&[("spec.a.x", Added), ("spec.a.y", Removed)]), "spec.a changed: x, y (2 fields)");
+    assert_eq!(f(&[("spec.a.x", Added), ("spec.a.y", Added)]), "spec.a added: x, y (2 fields)");
+    // Items of two lists: not one list's items.
+    assert_eq!(
+        f(&[("spec.rules[1].expr", Changed), ("spec.alerts[2].expr", Changed)]),
+        "spec changed: rules[1], alerts[2] (2 fields)"
+    );
+    // A field and one under it: the shorter path is no place.
+    assert_eq!(f(&[("spec.a", Changed), ("spec.a.b", Changed)]), "spec changed: a (2 fields)");
+}
+
+/// The same key changed to other values in two Applications, one each: no most to differ
+/// from, so the values are counted.
+#[test]
+fn two_applications_with_different_values_have_no_most() {
+    let level = |ns: &str, to: &str| {
+        AppDiff::of(&json!({"items": [res("", "ConfigMap", ns, "app-config",
+            Some(config(ns, "app-config", "info")), Some(config(ns, "app-config", to)))]}))
+    };
+    let (a, b) = (level("a", "debug"), level("b", "warn"));
+    let groups = regroup(&[Some(&a.diff), Some(&b.diff)], &[], false);
+    assert_eq!(texts(&groups), ["ConfigMap app-config key LOG_LEVEL changed (2 values)"]);
+    assert!(groups[0].differs.is_empty());
+}
+
+/// Fields changed alike on several resources stay one line each on their kind, however many
+/// each resource has; a resource's one field stays its own line.
+#[test]
+fn fields_alike_on_several_resources_are_not_one_resources_line() {
+    let ns = "shop";
+    let two = |name: &str| {
+        let mut d = labeled(ns, name, Some("a"));
+        d["metadata"]["annotations"] = json!({"owner": "x"});
+        d
+    };
+    let d = AppDiff::of(&json!({"items": [
+        res("apps", "Deployment", ns, "web", Some(labeled(ns, "web", None)), Some(two("web"))),
+        res("apps", "Deployment", ns, "api", Some(labeled(ns, "api", None)), Some(two("api"))),
+        res("apps", "StatefulSet", ns, "db", Some(labeled(ns, "db", None)), Some(labeled(ns, "db", Some("a")))),
+    ]}));
+    let groups = by_resource(&d.diff);
+    assert_eq!(
+        texts(&groups),
+        [
+            "2 Deployments: metadata.annotations added",
+            "2 Deployments: metadata.labels added",
+            "StatefulSet db: metadata.labels added"
+        ]
+    );
+}
+
+#[test]
+fn the_summary_names_five_changes_then_counts() {
+    let cross = |i: usize| super::Cross {
+        key: super::CrossKey::Resource(String::new(), "ConfigMap".into(), i.to_string()),
+        text: format!("change {i}"),
+        apps: vec![(0, vec![0])],
+        differs: Vec::new(),
+    };
+    let groups: Vec<super::Cross> = (0..6).map(cross).collect();
+    let (_, lines) = summary_lines(&groups[..5], 1).unwrap();
+    assert_eq!(lines.len(), 5);
+    let (heading, lines) = summary_lines(&groups, 1).unwrap();
+    assert_eq!(heading, "6 changes in 1 environment");
+    assert_eq!(lines.last().unwrap(), "1 change more");
+    assert_eq!(lines.len(), 6);
+}

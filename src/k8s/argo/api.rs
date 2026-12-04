@@ -1620,13 +1620,17 @@ pub async fn read_app_opt(endpoint: Arc<Endpoint>, namespace: String, name: Stri
         };
         Ok(match conn.get(&app_path(&namespace, &name)).await {
             Ok(app) => Ok(Some(app)),
-            Err(f) if f.status == Some(404) => Ok(None),
-            // argocd-server says an Application it can't find with permission denied, too.
-            Err(f) if f.status == Some(403) && f.text.contains("not found") => Ok(None),
+            Err(f) if no_such_app(&f) => Ok(None),
             Err(f) => Err(f.text),
         })
     });
     read.await.unwrap_or_else(|e| Err(format!("{e:#}")))
+}
+
+/// Whether argocd-server's refusal of a read says the Application isn't there: a 404, or
+/// permission denied saying "not found" (how it answers for one it can't find, too).
+fn no_such_app(f: &Failure) -> bool {
+    f.status == Some(404) || (f.status == Some(403) && f.text.contains("not found"))
 }
 
 /// The dashboard of the Application `namespace/name`, read by the API with the server's login
@@ -1856,45 +1860,60 @@ pub async fn act_read(
             Ok(c) => c,
             Err(e) => return Ok(Err(e)),
         };
-        let mut read = None;
-        if let Action::Sync(req) = &action {
-            let app = match conn.get(&app_path(&namespace, &name)).await {
-                Ok(app) => app,
-                Err(f) => return Ok(Err(format!("the Application could not be read: {}", f.text))),
-            };
-            let op = super::ops::Op::Sync(req.clone());
-            if let Some(why) = super::ops::refusal(&app, &op) {
-                return Ok(Err(format!("Argo CD would refuse it: {why}")));
-            }
-            read = Some((app, op));
-        }
         let server_name = endpoint.name();
-        if let Some(why) = read_only(&endpoint)
-            .map_or_else(|| crate::k8s::gate::refusal(&server_name), |c| Some(crate::k8s::gate::read_only_refusal(&c)))
-        {
-            return Ok(Err(why));
-        }
-        let read_app = read.as_ref().map_or(&Value::Null, |(app, _)| app);
-        let (method, path, body) = request(&action, &namespace, &name, read_app);
-        let sent = conn.call(method, &path, body.as_ref()).await;
-        let before = read.as_ref().and_then(|(app, _)| super::grouped_sync::started_at(app));
-        Ok(sent
-            .map(|_| match &action {
-                Action::Refresh { hard: false } => format!("Argo CD refreshes {name}"),
-                Action::Refresh { hard: true } => format!("Argo CD hard-refreshes {name}"),
-                Action::Sync(_) => match &read {
-                    Some((app, op)) => super::ops::started(app, op, &name),
-                    None => format!("Sync of {name} started"),
-                },
-                Action::Terminate => format!("The operation of {name} is terminating"),
-                Action::Rollback { id, .. } => format!("Rollback of {name} to deployment {id} started"),
-                Action::Delete { cascade: true } => format!("Argo CD deletes {name} and what it deployed"),
-                Action::Delete { cascade: false } => format!("Argo CD deletes {name}, its resources kept"),
-            })
-            .map(|said| (said, before))
-            .map_err(|f| f.text))
+        let refused = || {
+            read_only(&endpoint).map_or_else(
+                || crate::k8s::gate::refusal(&server_name),
+                |c| Some(crate::k8s::gate::read_only_refusal(&c)),
+            )
+        };
+        Ok(act_on(&conn, &namespace, &name, &action, refused).await)
     });
     write.await.unwrap_or_else(|e| Err(format!("{e:#}")))
+}
+
+/// [`act_read`] on `conn`: `refused` says, right before the request is sent, why it must not
+/// be (write mode off, a read-only server).
+async fn act_on(
+    conn: &Conn,
+    namespace: &str,
+    name: &str,
+    action: &Action,
+    refused: impl FnOnce() -> Option<String>,
+) -> Result<(String, Option<String>), String> {
+    let mut read = None;
+    if let Action::Sync(req) = action {
+        let app = match conn.get(&app_path(namespace, name)).await {
+            Ok(app) => app,
+            Err(f) => return Err(format!("the Application could not be read: {}", f.text)),
+        };
+        let op = super::ops::Op::Sync(req.clone());
+        if let Some(why) = super::ops::refusal(&app, &op) {
+            return Err(format!("Argo CD would refuse it: {why}"));
+        }
+        read = Some((app, op));
+    }
+    if let Some(why) = refused() {
+        return Err(why);
+    }
+    let read_app = read.as_ref().map_or(&Value::Null, |(app, _)| app);
+    let (method, path, body) = request(action, namespace, name, read_app);
+    let sent = conn.call(method, &path, body.as_ref()).await;
+    let before = read.as_ref().and_then(|(app, _)| super::grouped_sync::started_at(app));
+    sent.map(|_| match action {
+        Action::Refresh { hard: false } => format!("Argo CD refreshes {name}"),
+        Action::Refresh { hard: true } => format!("Argo CD hard-refreshes {name}"),
+        Action::Sync(_) => match &read {
+            Some((app, op)) => super::ops::started(app, op, name),
+            None => format!("Sync of {name} started"),
+        },
+        Action::Terminate => format!("The operation of {name} is terminating"),
+        Action::Rollback { id, .. } => format!("Rollback of {name} to deployment {id} started"),
+        Action::Delete { cascade: true } => format!("Argo CD deletes {name} and what it deployed"),
+        Action::Delete { cascade: false } => format!("Argo CD deletes {name}, its resources kept"),
+    })
+    .map(|said| (said, before))
+    .map_err(|f| f.text)
 }
 
 /// What an agent asks of an Application by the API.
@@ -1930,77 +1949,91 @@ pub async fn act_for_agent(
     action: AgentAction,
     stop: impl Fn() -> Option<String> + Send + 'static,
 ) -> Result<String, String> {
-    use super::ops::{self, Op};
     let write = crate::k8s::run_abortable(async move {
         let conn = match current_renewed(&endpoint.server.base).await.and_then(|e| e.conn()) {
             Ok(c) => c,
             Err(e) => return Ok(Err(e)),
         };
-        let path = app_path(&namespace, &name);
-        let (sent, op, app) = match action {
-            AgentAction::Refresh { hard } => (Action::Refresh { hard }, None, None),
-            AgentAction::Op(op) => {
-                let app = match conn.get(&path).await {
-                    Ok(app) => app,
-                    Err(f) => return Ok(Err(format!("the Application could not be read: {}", f.text))),
-                };
-                if let Some(why) = ops::refusal(&app, &op) {
-                    return Ok(Err(format!("Argo CD would refuse it: {why}")));
-                }
-                let sent = match &op {
-                    Op::Sync(req) => Action::Sync(req.clone()),
-                    Op::Terminate => Action::Terminate,
-                    Op::Rollback { id, dry_run } => {
-                        let entry = match ops::rollback_target(&app, *id) {
-                            Ok(e) => e,
-                            Err(why) => return Ok(Err(format!("Argo CD would refuse it: {why}"))),
-                        };
-                        let Some(id) = entry["id"].as_i64() else {
-                            return Ok(Err("that deployment has no id".to_string()));
-                        };
-                        Action::Rollback { id, dry_run: *dry_run }
-                    }
-                };
-                (sent, Some(op), Some(app))
-            }
-        };
-        if let Some(why) = agent_refusal(&endpoint).or_else(&stop) {
-            return Ok(Err(why));
-        }
-        let (method, at, body) = request(&sent, &namespace, &name, app.as_ref().unwrap_or(&Value::Null));
-        if let Err(f) = conn.call(method, &at, body.as_ref()).await {
-            return Ok(Err(f.text));
-        }
-        let (Some(op), Some(app)) = (op, app) else {
-            let hard = matches!(sent, Action::Refresh { hard: true });
-            return Ok(Ok(format!("Argo CD {} Application {name}", if hard { "hard-refreshes" } else { "refreshes" })));
-        };
-        let mut out = ops::started(&app, &op, &name);
-        if op.dry_run() {
-            let before = super::grouped_sync::started_at(&app);
-            let deadline = Instant::now() + DRY_RUN_WAIT;
-            loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Ok(now) = conn.get(&path).await
-                    && super::grouped_sync::started_at(&now) != before
-                    && let Some(result) = ops::dry_run_result(&now)
-                {
-                    out.push('\n');
-                    out.push_str(&result);
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    out.push_str(&format!(
-                        "\nStill running after {} s: its result will show as the last sync (status.operationState).",
-                        DRY_RUN_WAIT.as_secs()
-                    ));
-                    break;
-                }
-            }
-        }
-        Ok(Ok(out))
+        let refused = move || agent_refusal(&endpoint).or_else(stop);
+        Ok(agent_act_on(&conn, &namespace, &name, action, refused, DRY_RUN_WAIT).await)
     });
     write.await.unwrap_or_else(|e| Err(format!("{e:#}")))
+}
+
+/// [`act_for_agent`] on `conn`: `refused` says, right before the request is sent, why it must
+/// not be; a dry run's result is waited for up to `wait`.
+async fn agent_act_on(
+    conn: &Conn,
+    namespace: &str,
+    name: &str,
+    action: AgentAction,
+    refused: impl FnOnce() -> Option<String>,
+    wait: Duration,
+) -> Result<String, String> {
+    use super::ops::{self, Op};
+    let path = app_path(namespace, name);
+    let (sent, op, app) = match action {
+        AgentAction::Refresh { hard } => (Action::Refresh { hard }, None, None),
+        AgentAction::Op(op) => {
+            let app = match conn.get(&path).await {
+                Ok(app) => app,
+                Err(f) => return Err(format!("the Application could not be read: {}", f.text)),
+            };
+            if let Some(why) = ops::refusal(&app, &op) {
+                return Err(format!("Argo CD would refuse it: {why}"));
+            }
+            let sent = match &op {
+                Op::Sync(req) => Action::Sync(req.clone()),
+                Op::Terminate => Action::Terminate,
+                Op::Rollback { id, dry_run } => {
+                    let entry = match ops::rollback_target(&app, *id) {
+                        Ok(e) => e,
+                        Err(why) => return Err(format!("Argo CD would refuse it: {why}")),
+                    };
+                    let Some(id) = entry["id"].as_i64() else {
+                        return Err("that deployment has no id".to_string());
+                    };
+                    Action::Rollback { id, dry_run: *dry_run }
+                }
+            };
+            (sent, Some(op), Some(app))
+        }
+    };
+    if let Some(why) = refused() {
+        return Err(why);
+    }
+    let (method, at, body) = request(&sent, namespace, name, app.as_ref().unwrap_or(&Value::Null));
+    if let Err(f) = conn.call(method, &at, body.as_ref()).await {
+        return Err(f.text);
+    }
+    let (Some(op), Some(app)) = (op, app) else {
+        let hard = matches!(sent, Action::Refresh { hard: true });
+        return Ok(format!("Argo CD {} Application {name}", if hard { "hard-refreshes" } else { "refreshes" }));
+    };
+    let mut out = ops::started(&app, &op, name);
+    if op.dry_run() {
+        let before = super::grouped_sync::started_at(&app);
+        let deadline = Instant::now() + wait;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if let Ok(now) = conn.get(&path).await
+                && super::grouped_sync::started_at(&now) != before
+                && let Some(result) = ops::dry_run_result(&now)
+            {
+                out.push('\n');
+                out.push_str(&result);
+                break;
+            }
+            if Instant::now() >= deadline {
+                out.push_str(&format!(
+                    "\nStill running after {} s: its result will show as the last sync (status.operationState).",
+                    wait.as_secs()
+                ));
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -2537,5 +2570,283 @@ users:
         let first = watch(&endpoint("first"));
         let renewed = watch(&endpoint("renewed"));
         assert!(std::sync::Arc::ptr_eq(&first.state, &renewed.state), "a CLI renewal started another feed");
+    }
+}
+
+/// The writes against the fake Argo CD API server: what each one asks argocd-server (method,
+/// path, body), what it refuses before sending, and what it says once sent.
+#[cfg(all(test, feature = "dev"))]
+mod write_tests {
+    use super::*;
+    use crate::k8s::argo::diagnosis::Res;
+    use crate::k8s::argo::ops::{Op, SyncRequest};
+    use fake::Fake;
+
+    fn app() -> Value {
+        let source = json!({"repoURL": "https://git.example/apps", "path": "web", "targetRevision": "HEAD"});
+        json!({
+            "metadata": {"name": "web", "namespace": "argocd", "resourceVersion": "1"},
+            "spec": {"project": "default", "source": source, "destination": {"server": "https://k.example", "namespace": "shop"}},
+            "status": {
+                "sync": {"status": "OutOfSync"},
+                "health": {"status": "Healthy"},
+                "resources": [
+                    {"group": "apps", "version": "v1", "kind": "Deployment", "namespace": "shop", "name": "web", "status": "OutOfSync"},
+                    {"version": "v1", "kind": "ConfigMap", "namespace": "shop", "name": "old", "status": "OutOfSync", "requiresPruning": true},
+                ],
+                "history": [
+                    {"id": 1, "revision": "1".repeat(40), "deployedAt": "2025-01-01T00:00:00Z", "source": source},
+                    {"id": 2, "revision": "2".repeat(40), "deployedAt": "2025-01-02T00:00:00Z", "source": source},
+                ],
+            },
+        })
+    }
+
+    async fn serve(app: Value) -> (Arc<Fake>, Conn, crate::k8s::TaskGuard) {
+        let (fake, base, task) = Fake::start(vec![app]).await.unwrap();
+        let conn = Conn { server: Server::parse(&base).unwrap(), token: Token("fake-token".into()), insecure: false };
+        (fake, conn, task)
+    }
+
+    fn old() -> Res {
+        Res { kind: "ConfigMap".into(), namespace: "shop".into(), name: "old".into(), ..Default::default() }
+    }
+
+    fn running() -> Value {
+        json!({"operation": {"sync": {}}, "status": {"operationState": {"phase": "Running", "startedAt": "2025-01-03T00:00:00Z"}}})
+    }
+
+    type Write = (String, String, Value);
+
+    fn write(method: &str, path: &str, body: Value) -> Write {
+        (method.to_string(), path.to_string(), body)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sync_is_sent_with_its_options_and_says_what_prune_deletes() {
+        let (fake, conn, _task) = serve(app()).await;
+        let req = SyncRequest { prune: true, prune_shown: Some(vec![old()]), ..Default::default() };
+        let (said, before) = act_on(&conn, "argocd", "web", &Action::Sync(req), || None).await.unwrap();
+        assert_eq!(said, "Sync of Application web started; prune deletes ConfigMap shop/old");
+        assert_eq!(before, None);
+        let body =
+            json!({"name": "web", "appNamespace": "argocd", "strategy": {"hook": {}}, "prune": true, "dryRun": false});
+        assert_eq!(fake.writes(), vec![write("POST", "/api/v1/applications/web/sync", body)]);
+        assert_eq!(fake.get("web").unwrap()["operation"]["sync"]["prune"], json!(true));
+
+        // Its operation runs: a second sync is refused before anything is sent.
+        let again = act_on(&conn, "argocd", "web", &Action::Sync(SyncRequest::default()), || None).await;
+        assert!(
+            again.as_ref().is_err_and(|e| e.starts_with("Argo CD would refuse it: another operation")),
+            "{again:?}"
+        );
+        assert_eq!(fake.writes().len(), 1);
+
+        // Done: the next sync gives when the last one started, as read before it was sent.
+        fake.set(
+            "web",
+            &json!({"operation": null, "status": {"operationState": {"phase": "Succeeded", "startedAt": "2025-01-03T00:00:00Z"}}}),
+        );
+        let (said, before) =
+            act_on(&conn, "argocd", "web", &Action::Sync(SyncRequest::default()), || None).await.unwrap();
+        assert_eq!(said, "Sync of Application web started");
+        assert_eq!(before.as_deref(), Some("2025-01-03T00:00:00Z"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_prune_deleting_more_than_was_shown_is_not_sent() {
+        let (fake, conn, _task) = serve(app()).await;
+        let req = SyncRequest { prune: true, prune_shown: Some(vec![]), ..Default::default() };
+        let out = act_on(&conn, "argocd", "web", &Action::Sync(req), || None).await;
+        assert!(out.as_ref().is_err_and(|e| e.contains("ConfigMap shop/old")), "{out:?}");
+        assert!(fake.writes().is_empty());
+        let out = act_on(&conn, "argocd", "nope", &Action::Sync(SyncRequest::default()), || None).await;
+        assert!(out.as_ref().is_err_and(|e| e.starts_with("the Application could not be read")), "{out:?}");
+        assert!(fake.writes().is_empty());
+    }
+
+    /// Write mode off or a read-only server: refused as the request would be sent, after the
+    /// read a sync makes, and nothing is sent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_write_is_never_sent() {
+        let (fake, conn, _task) = serve(app()).await;
+        let actions = [
+            Action::Refresh { hard: false },
+            Action::Sync(SyncRequest::default()),
+            Action::Terminate,
+            Action::Rollback { id: 1, dry_run: false },
+            Action::Delete { cascade: true },
+        ];
+        for a in &actions {
+            let asked = std::cell::Cell::new(false);
+            let out = act_on(&conn, "argocd", "web", a, || {
+                asked.set(true);
+                Some("writes are off".into())
+            })
+            .await;
+            assert_eq!(out, Err("writes are off".to_string()), "{a:?}");
+            assert!(asked.get(), "{a:?}");
+        }
+        assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+        assert!(fake.get("web").is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn terminate_rollback_refresh_and_delete_are_the_requests_argo_cd_takes() {
+        let (fake, conn, _task) = serve(app()).await;
+        let act = |a: Action| {
+            let conn = &conn;
+            async move { act_on(conn, "argocd", "web", &a, || None).await.map(|(said, before)| (said, before.is_some())) }
+        };
+        // Nothing running: argocd-server's refusal is what is said.
+        let out = act(Action::Terminate).await;
+        assert!(out.as_ref().is_err_and(|e| e.contains("No operation is in progress")), "{out:?}");
+        fake.set("web", &running());
+        assert_eq!(act(Action::Terminate).await, Ok(("The operation of web is terminating".into(), false)));
+        assert_eq!(fake.get("web").unwrap()["status"]["operationState"]["phase"], "Terminating");
+        fake.set("web", &json!({"operation": null}));
+        assert_eq!(
+            act(Action::Rollback { id: 1, dry_run: false }).await,
+            Ok(("Rollback of web to deployment 1 started".into(), false))
+        );
+        assert_eq!(fake.get("web").unwrap()["operation"]["sync"]["revision"], "1".repeat(40));
+        assert_eq!(act(Action::Refresh { hard: false }).await, Ok(("Argo CD refreshes web".into(), false)));
+        assert_eq!(act(Action::Refresh { hard: true }).await, Ok(("Argo CD hard-refreshes web".into(), false)));
+        assert_eq!(
+            act(Action::Delete { cascade: false }).await,
+            Ok(("Argo CD deletes web, its resources kept".into(), false))
+        );
+        assert!(fake.get("web").is_none());
+        let writes = fake.writes();
+        assert_eq!(
+            writes[1..],
+            [
+                write("DELETE", "/api/v1/applications/web/operation?appNamespace=argocd", Value::Null),
+                write(
+                    "POST",
+                    "/api/v1/applications/web/rollback",
+                    json!({"name": "web", "appNamespace": "argocd", "id": 1})
+                ),
+                write("GET", "/api/v1/applications/web?appNamespace=argocd&refresh=normal", Value::Null),
+                write("GET", "/api/v1/applications/web?appNamespace=argocd&refresh=hard", Value::Null),
+                write("DELETE", "/api/v1/applications/web?appNamespace=argocd&cascade=false", Value::Null),
+            ]
+        );
+        let (fake, conn, _task) = serve(app()).await;
+        let out = act_on(&conn, "argocd", "web", &Action::Delete { cascade: true }, || None).await;
+        assert_eq!(out, Ok(("Argo CD deletes web and what it deployed".into(), None)));
+        assert_eq!(
+            fake.writes(),
+            [write("DELETE", "/api/v1/applications/web?appNamespace=argocd&cascade=true", Value::Null)]
+        );
+    }
+
+    async fn agent(conn: &Conn, action: AgentAction, refused: Option<&str>, wait: Duration) -> Result<String, String> {
+        agent_act_on(conn, "argocd", "web", action, || refused.map(String::from), wait).await
+    }
+
+    const WAIT: Duration = Duration::from_secs(30);
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agents_rollback_goes_to_the_deployment_it_resolved() {
+        let (fake, conn, _task) = serve(app()).await;
+        let rollback = AgentAction::Op(Op::Rollback { id: None, dry_run: false });
+        // Refused by its rules (or a read-only server) right before it is sent: nothing goes.
+        assert_eq!(agent(&conn, rollback.clone(), Some("denied"), WAIT).await, Err("denied".into()));
+        assert!(fake.writes().is_empty());
+        let out = agent(&conn, rollback.clone(), None, WAIT).await.unwrap();
+        assert!(out.starts_with("Rollback to deployment 1 (1111111"), "{out}");
+        assert_eq!(
+            fake.writes(),
+            [write(
+                "POST",
+                "/api/v1/applications/web/rollback",
+                json!({"name": "web", "appNamespace": "argocd", "id": 1})
+            )]
+        );
+        // Its operation runs now: nothing more is sent.
+        let out = agent(&conn, rollback.clone(), None, WAIT).await;
+        assert!(out.as_ref().is_err_and(|e| e.starts_with("Argo CD would refuse it")), "{out:?}");
+        fake.set("web", &json!({"operation": null}));
+        let out = agent(&conn, AgentAction::Op(Op::Rollback { id: Some(9), dry_run: false }), None, WAIT).await;
+        assert!(out.as_ref().is_err_and(|e| e.contains("no deployment 9")), "{out:?}");
+        assert_eq!(fake.writes().len(), 1);
+        // Auto-sync on: Argo CD refuses a rollback.
+        fake.set("web", &json!({"spec": {"syncPolicy": {"automated": {}}}}));
+        let out = agent(&conn, rollback, None, WAIT).await;
+        assert!(out.as_ref().is_err_and(|e| e.contains("auto-sync is on")), "{out:?}");
+        assert_eq!(fake.writes().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agents_refresh_and_terminate_are_sent() {
+        let (fake, conn, _task) = serve(app()).await;
+        let refresh = |hard| AgentAction::Refresh { hard };
+        assert_eq!(agent(&conn, refresh(false), None, WAIT).await, Ok("Argo CD refreshes Application web".into()));
+        assert_eq!(agent(&conn, refresh(true), None, WAIT).await, Ok("Argo CD hard-refreshes Application web".into()));
+        assert_eq!(agent(&conn, refresh(true), Some("denied"), WAIT).await, Err("denied".into()));
+        let out = agent(&conn, AgentAction::Op(Op::Terminate), None, WAIT).await;
+        assert!(out.as_ref().is_err_and(|e| e.contains("no operation is in progress")), "{out:?}");
+        fake.set("web", &running());
+        assert_eq!(
+            agent(&conn, AgentAction::Op(Op::Terminate), None, WAIT).await,
+            Ok("Terminating the operation of Application web".into())
+        );
+        assert_eq!(
+            fake.writes(),
+            [
+                write("GET", "/api/v1/applications/web?appNamespace=argocd&refresh=normal", Value::Null),
+                write("GET", "/api/v1/applications/web?appNamespace=argocd&refresh=hard", Value::Null),
+                write("DELETE", "/api/v1/applications/web/operation?appNamespace=argocd", Value::Null),
+            ]
+        );
+    }
+
+    /// An agent's dry run waits for its result: the operation that started after the request
+    /// (not the one before), once Argo CD is done with it; past the wait, it says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agents_dry_run_waits_for_its_own_result() {
+        let (fake, conn, _task) = serve(app()).await;
+        let state = |started: &str, message: &str| {
+            json!({"operation": null, "status": {"operationState": {"phase": "Succeeded", "startedAt": started,
+                "message": message, "operation": {"sync": {"dryRun": true}}}}})
+        };
+        fake.set("web", &state("2025-01-01T00:00:00Z", "an older dry run"));
+        let controller = {
+            let fake = fake.clone();
+            let done = state("2025-01-05T00:00:00Z", "would apply 1");
+            tokio::spawn(async move {
+                while fake.writes().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                // Done after the first look, so it is waited for.
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                fake.set("web", &done);
+            })
+        };
+        let dry = AgentAction::Op(Op::Sync(SyncRequest { dry_run: true, ..Default::default() }));
+        let out = agent(&conn, dry.clone(), None, WAIT).await.unwrap();
+        controller.await.unwrap();
+        assert_eq!(
+            out,
+            "Sync of Application web started (dry run: nothing is applied)\nDry run Succeeded: would apply 1"
+        );
+        // A dry run Argo CD doesn't finish in time.
+        fake.set("web", &json!({"operation": null}));
+        let out = agent(&conn, dry, None, Duration::ZERO).await.unwrap();
+        assert!(
+            out.ends_with("\nStill running after 0 s: its result will show as the last sync (status.operationState)."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_missing_application_reads_as_none() {
+        let f = |status: Option<u16>, text: &str| Failure { status, text: text.into() };
+        assert!(no_such_app(&f(Some(404), "")));
+        assert!(no_such_app(&f(Some(403), "permission denied: applications, get, x, sub: y (not found)")));
+        assert!(!no_such_app(&f(Some(403), "permission denied")));
+        assert!(!no_such_app(&f(Some(500), "not found")));
+        assert!(!no_such_app(&f(None, "not found")));
     }
 }

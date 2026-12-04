@@ -644,4 +644,26 @@ mod tests {
         let rows = [Ok(progress(&a, None)), Ok(Progress::default()), Err("refused".to_string())];
         assert_eq!(tally(rows.iter()), (1, 1, 1));
     }
+
+    #[test]
+    fn the_summary_counts_each_sync_once() {
+        let p = |ended: bool, succeeded: bool| Ok(Progress { ended, succeeded, ..Default::default() });
+        let rows = [p(true, true), p(true, false), p(false, false), Err("refused".to_string()), p(true, true)];
+        assert_eq!(tally(rows.iter()), (2, 2, 1));
+    }
+
+    /// The sync sent waits for Argo CD until a newer operation starts, and runs while the
+    /// Application holds it, whatever its last state says.
+    #[test]
+    fn a_sync_sent_is_followed_from_its_own_operation() {
+        let waiting = progress(&app(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!((waiting.phase.as_str(), waiting.message.as_deref()), ("Waiting", Some("for Argo CD to start it")));
+        assert!(!waiting.ended);
+        let done = progress(&app(), None);
+        assert!(done.ended && done.succeeded, "{done:?}");
+        let mut held = app();
+        held["operation"] = json!({"sync": {}});
+        let p = progress(&held, None);
+        assert!(!p.ended && !p.succeeded, "{p:?}");
+    }
 }

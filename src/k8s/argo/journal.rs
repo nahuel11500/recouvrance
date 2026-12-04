@@ -801,6 +801,102 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_operation_reads_what_it_says_and_nothing_empty() {
+        let mut a = app("Succeeded", "2026-01-01T00:00:00Z", json!([]));
+        a["status"]["operationState"]["syncResult"] = json!({"revisions": ["", "abc", "def"]});
+        a["status"]["operationState"]["operation"]["sync"]["dryRun"] = json!(true);
+        let r = record_of("i", &a, 0).unwrap();
+        assert_eq!(r.revisions, ["abc", "def"]);
+        assert!(r.dry_run);
+        assert_eq!(r.finished_at(), "2026-01-01T00:01:00Z".parse().ok());
+        assert!(!r.running());
+        let mut no_ns = a.clone();
+        no_ns["metadata"]["namespace"] = json!("");
+        assert_eq!(record_of("i", &no_ns, 0).unwrap().namespace, crate::k8s::argo::DEFAULT_NAMESPACE);
+        let mut no_name = a.clone();
+        no_name["metadata"]["name"] = json!("");
+        assert!(record_of("i", &no_name, 0).is_none());
+        assert!(quick_print("i", &no_name).is_none());
+        let mut no_start = a;
+        no_start["status"]["operationState"]["startedAt"] = json!("");
+        assert!(record_of("i", &no_start, 0).is_none());
+        assert!(quick_print("i", &no_start).is_none());
+        let mut running = app("Running", "2026-01-01T00:00:00Z", json!([]));
+        running["status"]["operationState"]["finishedAt"] = json!("");
+        let r = record_of("i", &running, 0).unwrap();
+        assert!(r.running() && !r.dry_run);
+        assert_eq!((r.finished.as_deref(), r.finished_at()), (None, None));
+        assert!(Record { phase: "Terminating".into(), ..r }.running());
+        assert!(path().ends_with(FILE));
+    }
+
+    /// Each state is written once even after other operations were written in between.
+    #[test]
+    fn a_state_written_before_others_is_not_written_again() {
+        let d = dir();
+        let path = d.join("journal.jsonl");
+        let mut j = Journal::open(path.clone(), 0);
+        let a = record_of("i", &app("Succeeded", "2026-01-01T00:00:00Z", json!([])), 1).unwrap();
+        let b = record_of("i", &app("Succeeded", "2026-01-02T00:00:00Z", json!([])), 2).unwrap();
+        assert!(j.append(&a).unwrap());
+        assert!(j.append(&b).unwrap());
+        assert!(!j.append(&a).unwrap());
+        // Below the size it moves at, the journal stays where it is.
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(2 * 1024 * 1024).unwrap();
+        let c = record_of("i", &app("Succeeded", "2026-01-03T00:00:00Z", json!([])), 3).unwrap();
+        assert!(j.append(&c).unwrap());
+        assert!(!older(&path).exists());
+        // A `.1` changed within the days kept stays when the journal opens.
+        std::fs::write(older(&path), "").unwrap();
+        let _ = Journal::open(path.clone(), jiff::Timestamp::now().as_second() + 2 * 86_400);
+        assert!(older(&path).exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// An operation whose steps' names alone don't fit one line keeps as many of its first
+    /// steps as fit.
+    #[test]
+    fn steps_past_a_line_are_cut() {
+        let many: Vec<Value> = (0..MAX_RESOURCES)
+            .map(|i| json!({"kind": "ConfigMap", "namespace": "shop", "name": format!("{i:04}-{}", "n".repeat(250)), "status": "Synced"}))
+            .collect();
+        let r = record_of("i", &app("Succeeded", "2026-01-01T00:00:00Z", json!(many)), 1).unwrap();
+        let line = line_of(&r).unwrap();
+        assert!(line.len() <= MAX_LINE, "{}", line.len());
+        let back: Record = serde_json::from_str(&line).unwrap();
+        let names: Vec<&str> = back.resources.iter().map(|s| &s.name[..4]).collect();
+        assert_eq!(names.first(), Some(&"0000"));
+        // One step more would not fit.
+        let n = back.resources.len();
+        let one_more = Record {
+            resources: r.resources[..=n].iter().map(|s| Step { message: String::new(), ..s.clone() }).collect(),
+            ..back
+        };
+        assert!(serde_json::to_string(&one_more).unwrap().len() > MAX_LINE, "{n}");
+    }
+
+    #[test]
+    fn lines_without_a_start_or_too_old_are_left_out() {
+        let ok = record_of("i", &app("Succeeded", "2026-01-01T00:00:00Z", json!([])), 0).unwrap();
+        let line = |seen: i64| serde_json::to_string(&Record { seen, ..ok.clone() }).unwrap();
+        let unstarted = serde_json::to_string(&Record { started: String::new(), ..ok.clone() }).unwrap();
+        let now = KEEP_DAYS * 86_400 + 1000;
+        let loaded = parse(&[&format!("{unstarted}\n{}", line(1000))], now);
+        assert_eq!((loaded.bad, loaded.ops.len()), (1, 1), "exactly the days kept is kept");
+        assert_eq!(parse(&[&line(999)], now).ops.len(), 0);
+        assert_eq!(parse(&[&line(now - 2 * 86_400)], now).ops.len(), 1);
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_read_says_so() {
+        let d = dir();
+        let path = d.join("journal.jsonl");
+        std::fs::create_dir_all(older(&path)).unwrap();
+        assert!(read(&path, 0).is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     proptest! {
         /// However lines are broken, whatever they hold, reading never fails: each line that
         /// doesn't read is counted, and every operation that does is there once.

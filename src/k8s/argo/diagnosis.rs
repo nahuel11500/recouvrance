@@ -2119,4 +2119,273 @@ mod tests {
             assert_eq!((obj.name.as_str(), obj.namespace), ("shop", None));
         }
     }
+
+    #[test]
+    fn each_way_argo_cd_words_a_cause_is_read() {
+        let cases = [
+            ("kind Foo is not permitted in project p", Cause::Project),
+            ("Internal error occurred: failed calling webhook \"x\"", Cause::WebhookDown),
+            ("admission webhook \"policy\" says no", Cause::Admission),
+            ("the server denied the request", Cause::Admission),
+            ("pods \"x\" violates PodSecurity \"restricted\"", Cause::Admission),
+            ("ValidatingAdmissionPolicy 'p' with binding 'b' failed", Cause::Admission),
+            ("no matches for kind \"Foo\" in version \"x/v1\"", Cause::MissingKind),
+            ("the server could not find the requested resource", Cause::MissingKind),
+            ("ensure CRDs are installed first", Cause::MissingKind),
+            ("resource mapping not found for name", Cause::MissingKind),
+            ("pods \"x\" is forbidden: exceeded quota: q", Cause::Quota),
+            ("namespaces \"shop\" not found", Cause::MissingNamespace),
+            ("namespaces \"shop\" is terminating", Cause::Other),
+            ("configmaps \"x\" not found", Cause::Other),
+            ("deployments.apps is forbidden: User cannot list", Cause::Forbidden),
+            ("User \"x\" cannot create resource \"pods\"", Cause::Forbidden),
+            ("User \"x\" cannot patch resource \"pods\"", Cause::Forbidden),
+            ("field is immutable", Cause::Immutable),
+            ("Deployment.apps \"web\" is invalid: spec", Cause::Invalid),
+            ("Invalid value: \"x\"", Cause::Invalid),
+            ("error validating data: unknown field", Cause::Invalid),
+            ("something else", Cause::Other),
+        ];
+        for (message, cause) in cases {
+            assert_eq!(Cause::of(message), cause, "{message}");
+        }
+    }
+
+    #[test]
+    fn spans_round_down_to_the_unit_said() {
+        let cases = [
+            (-5, "0 s"),
+            (119, "119 s"),
+            (120, "2 min"),
+            (7199, "119 min"),
+            (7200, "2 h"),
+            (172_799, "47 h"),
+            (172_800, "2 days"),
+        ];
+        for (secs, text) in cases {
+            assert_eq!(span_text(secs), text, "{secs}");
+        }
+    }
+
+    #[test]
+    fn a_resource_is_named_with_its_group() {
+        let secret = |group: &str| Res { group: group.into(), kind: "Secret".into(), ..Default::default() };
+        assert!(secret("").is_secret());
+        assert!(!secret("example.io").is_secret());
+        assert!(!Res { kind: "ConfigMap".into(), ..Default::default() }.is_secret());
+        assert_eq!(deployment().kind_query(), "Deployment.apps");
+        assert_eq!(Res { kind: "ConfigMap".into(), ..Default::default() }.kind_query(), "ConfigMap");
+        assert_eq!(revision_key(&json!({"revision": "a"})).as_deref(), Some("a"));
+        assert_eq!(revision_key(&json!({"revisions": ["a", "b"]})).as_deref(), Some("a,b"));
+        assert_eq!(revision_key(&json!({"revisions": []})), None);
+    }
+
+    /// Several sources: git moved when any of their revisions did.
+    #[test]
+    fn git_moving_is_read_from_each_source() {
+        let app = |now: [&str; 2]| json!({"status": {"sync": {"revisions": now}, "history": [{"id": 1, "revisions": ["a".repeat(40), "b".repeat(40)]}]}});
+        let b = "b".repeat(40);
+        assert_eq!(Diagnosis::of(&app([&"a".repeat(40), &b]), now()).moved, None);
+        let moved = Diagnosis::of(&app([&"c".repeat(40), &b]), now()).moved;
+        assert_eq!(moved, Some(("aaaaaaa, bbbbbbb".into(), "ccccccc, bbbbbbb".into())));
+    }
+
+    #[test]
+    fn a_deletion_is_held_from_five_minutes_on() {
+        let app = |asked: &str| {
+            json!({
+                "metadata": {"deletionTimestamp": asked, "finalizers": ["resources-finalizer.argocd.argoproj.io"]},
+                "status": {"resources": [{"group": "apps", "version": "v1", "kind": "Deployment", "namespace": "shop", "name": "web", "health": {"status": "Healthy"}}]}
+            })
+        };
+        let f = |asked: &str| Diagnosis::of(&app(asked), now()).findings.remove(0);
+        assert_eq!(f("2026-10-30T11:55:01Z").tone, Tone::Busy);
+        assert_eq!(f("2026-10-30T11:55:00Z").tone, Tone::Bad);
+        // Nothing gone: nothing said about it.
+        let held = f("2026-10-30T11:00:00Z");
+        assert!(!held.message.as_deref().unwrap().contains("already gone"), "{:?}", held.message);
+        assert_eq!(held.objects, [(deployment(), "not deleted yet, as Argo CD last saw it".to_string())]);
+    }
+
+    #[test]
+    fn an_operation_message_names_objects_as_group_kind_name() {
+        let named = |m: &str| named_in(m);
+        assert_eq!(
+            named("waiting for completion of hook batch/Job/migrate, apps/Deployment/web"),
+            [("batch".into(), "Job".into(), "migrate".into()), ("apps".into(), "Deployment".into(), "web".into())]
+        );
+        assert_eq!(named("/Service/web"), [(String::new(), "Service".into(), "web".into())]);
+        assert!(named("a/B/c/d").is_empty());
+        assert!(named("batch/job/migrate").is_empty());
+        assert!(named("batch/Job/").is_empty());
+        assert!(named("and/Or").is_empty());
+    }
+
+    /// The object a stuck sync waits for is the one with its group, kind and name; one the
+    /// Application doesn't list is named as the message says.
+    #[test]
+    fn a_stuck_sync_names_the_object_it_waits_for() {
+        let app = |message: &str, started: &str| {
+            json!({"status": {
+                "resources": [
+                    {"group": "batch", "version": "v1", "kind": "Job", "namespace": "a", "name": "first"},
+                    {"group": "batch", "version": "v1", "kind": "CronJob", "namespace": "b", "name": "migrate"},
+                    {"group": "apps", "version": "v1", "kind": "Job", "namespace": "c", "name": "migrate"},
+                    {"group": "batch", "version": "v1", "kind": "Job", "namespace": "shop", "name": "migrate"},
+                ],
+                "operationState": {"phase": "Terminating", "startedAt": started, "message": message}
+            }})
+        };
+        let d = Diagnosis::of(&app("waiting for completion of hook batch/Job/migrate", "2026-10-30T11:50:00Z"), now());
+        let f = &d.findings[0];
+        assert_eq!(f.title, "Sync being terminated for 10 min");
+        let shop = Res {
+            group: "batch".into(),
+            kind: "Job".into(),
+            namespace: "shop".into(),
+            name: "migrate".into(),
+            version: "v1".into(),
+        };
+        assert_eq!(f.objects, [(shop, "waited for".to_string())]);
+        let d = Diagnosis::of(&app("waiting for hook batch/Job/other", "2026-10-30T11:00:00Z"), now());
+        let other = Res { group: "batch".into(), kind: "Job".into(), name: "other".into(), ..Default::default() };
+        assert_eq!(d.findings[0].objects, [(other, "waited for".to_string())]);
+        assert!(Diagnosis::of(&app("x", "2026-10-30T11:50:01Z"), now()).is_empty());
+    }
+
+    #[test]
+    fn a_failed_sync_is_titled_by_what_failed() {
+        let app = |op: Value| json!({"status": {"operationState": op}});
+        let finding = |op: Value| failed(&app(op)).unwrap();
+        // Neither a failed resource nor a hook that failed: nothing named.
+        let f = finding(json!({"phase": "Failed", "retryCount": 0, "syncResult": {"resources": [
+            {"kind": "Pod", "namespace": "shop", "name": "a", "status": "Synced", "hookPhase": "Failed"},
+            {"kind": "Pod", "namespace": "shop", "name": "b", "status": "Synced", "hookPhase": "Succeeded", "hookType": "PreSync"},
+        ]}}));
+        assert_eq!(f.title, "Last sync failed");
+        assert!(f.objects.is_empty());
+        assert_eq!(f.hint, Cause::Other.hint());
+        let f = finding(json!({"phase": "Error", "message": "something odd"}));
+        assert_eq!(f.title, "Last sync failed");
+        assert_eq!(f.hint, Cause::Other.hint());
+        let f = finding(json!({"phase": "Failed", "retryCount": 1, "message": "namespaces \"shop\" not found"}));
+        assert_eq!(f.title, "Last sync failed after 1 retry: its namespace does not exist");
+        let f = finding(json!({"phase": "Failed", "retryCount": 3, "syncResult": {"resources": [
+            {"kind": "Job", "group": "batch", "namespace": "shop", "name": "m", "hookPhase": "Error", "hookType": "PreSync", "message": "boom"},
+        ]}}));
+        assert_eq!(f.title, "Last sync failed after 3 retries: a hook failed");
+        assert_eq!(f.objects[0].1, "PreSync hook failed: boom");
+        assert!(failed(&app(json!({"phase": "Succeeded"}))).is_none());
+    }
+
+    #[test]
+    fn errors_are_the_conditions_argo_cd_reports() {
+        let app = |phase: &str| {
+            json!({"status": {"operationState": {"phase": phase}, "conditions": [
+                {"type": "ComparisonError", "message": "helm template failed"},
+                {"type": "InvalidSpecError", "message": ""},
+                {"type": "SyncError", "message": "sync failed"},
+                {"type": "OrphanedResourceWarning", "message": "1 orphan"},
+                {"type": "UnknownError", "message": "x"},
+            ]}})
+        };
+        let found = |phase: &str| errors(&app(phase));
+        let running = found("Running");
+        let titles: Vec<&str> = running.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(titles, ["ComparisonError", "InvalidSpecError", "SyncError", "UnknownError"]);
+        assert!(running[0].hint.starts_with("Argo CD can't render the manifests"));
+        assert_eq!(running[0].message.as_deref(), Some("helm template failed"));
+        assert!(running[1].hint.starts_with("The Application's spec is wrong"));
+        assert_eq!(running[1].message, None);
+        assert_eq!(running[2].hint, "Read the message; Argo CD reports it on the Application.");
+        // The failed sync says its SyncError itself.
+        let titles: Vec<String> = found("Failed").into_iter().map(|f| f.title).collect();
+        assert_eq!(titles, ["ComparisonError", "InvalidSpecError", "UnknownError"]);
+    }
+
+    #[test]
+    fn a_loop_counts_syncs_up_to_an_hour_apart_and_up_to_six_hours_old() {
+        let sha = "d".repeat(40);
+        // Syncs Argo CD's history says nothing about who started: not a user's.
+        let app = |times: [&str; 3]| {
+            let history: Vec<Value> = times
+                .iter()
+                .enumerate()
+                .map(|(i, at)| json!({"id": i + 1, "revision": sha, "deployedAt": at}))
+                .collect();
+            json!({"status": {"history": history}})
+        };
+        let lp = sync_loop(&app(["2026-10-30T09:00:00Z", "2026-10-30T09:30:00Z", "2026-10-30T10:00:00Z"]), now());
+        assert_eq!(lp, Some(SyncLoop { revision: "ddddddd".into(), syncs: 3, over: 3600 }));
+        let lp = sync_loop(&app(["2026-10-30T05:00:00Z", "2026-10-30T05:30:00Z", "2026-10-30T06:00:00Z"]), now());
+        assert_eq!(lp.map(|l| l.syncs), Some(3));
+        assert!(
+            sync_loop(&app(["2026-10-30T04:59:59Z", "2026-10-30T05:30:00Z", "2026-10-30T06:00:00Z"]), now()).is_none()
+        );
+        assert!(
+            sync_loop(&app(["2026-10-30T05:00:00Z", "2026-10-30T05:30:00Z", "2026-10-30T05:59:59Z"]), now()).is_none()
+        );
+    }
+
+    #[test]
+    fn paths_keep_plain_keys_plain() {
+        let key = |k: &str| path_text(&[Seg::Key("spec".into()), Seg::Key(k.into())]);
+        assert_eq!(key("app-name"), "spec.app-name");
+        assert_eq!(key("app_name"), "spec.app_name");
+        assert_eq!(key("a.io/b"), "spec[\"a.io/b\"]");
+        assert_eq!(key(""), "spec[\"\"]");
+    }
+
+    #[test]
+    fn list_items_are_matched_by_a_field_each_has_once() {
+        let items = [json!({"name": "a", "port": 1}), json!({"name": "a", "port": 2})];
+        assert_eq!(list_key(&items), Some("port"));
+        let items = [json!({"name": null, "port": 1}), json!({"name": "b", "port": 2})];
+        assert_eq!(list_key(&items), Some("port"));
+        assert_eq!(list_key(&[json!({"name": "a"}), json!({"name": "b"})]), Some("name"));
+        assert_eq!(list_key(&[json!({"x": 1})]), None);
+    }
+
+    #[test]
+    fn values_compare_as_the_api_server_keeps_them() {
+        let diffs = |a: Value, l: Value| compare(&a, &l).into_iter().map(|d| path_text(&d.path)).collect::<Vec<_>>();
+        let none: Vec<String> = Vec::new();
+        // Quantities are the same amount only where quantities go.
+        assert_eq!(diffs(json!({"spec": {"x": "1Gi"}}), json!({"spec": {"x": "1024Mi"}})), ["spec.x"]);
+        assert_eq!(
+            diffs(
+                json!({"resources": {"limits": {"memory": "1Gi"}}}),
+                json!({"resources": {"limits": {"memory": "1024Mi"}}})
+            ),
+            none
+        );
+        assert_eq!(diffs(json!({"spec": {"x": "a"}}), json!({"spec": {"x": "b"}})), ["spec.x"]);
+        // Zero values the API server leaves out.
+        assert_eq!(diffs(json!({"spec": {"replicas": 0, "paused": false}}), json!({"spec": {}})), none);
+        assert_eq!(diffs(json!({"spec": {"replicas": 2}}), json!({"spec": {}})), ["spec.replicas"]);
+        assert_eq!(diffs(json!({"spec": {"ratio": 0.5}}), json!({"spec": {}})), ["spec.ratio"]);
+        // Numbers, and int-or-string.
+        assert_eq!(diffs(json!({"n": 1}), json!({"n": 1.0})), none);
+        assert_eq!(diffs(json!({"n": 1}), json!({"n": 2})), ["n"]);
+        assert_eq!(diffs(json!({"port": "80"}), json!({"port": 80})), none);
+        assert_eq!(diffs(json!({"port": 80}), json!({"port": "80"})), none);
+        assert_eq!(diffs(json!({"port": "81"}), json!({"port": 80})), ["port"]);
+        assert_eq!(diffs(json!({"on": "true"}), json!({"on": true})), none);
+        // A list of scalars is one value, its length too.
+        assert_eq!(diffs(json!({"args": ["a", "b"]}), json!({"args": ["a", "c"]})), ["args"]);
+        assert_eq!(diffs(json!({"args": ["a"]}), json!({"args": ["a", "b"]})), ["args"]);
+        assert_eq!(diffs(json!({"args": ["a"]}), json!({"args": ["a"]})), none);
+        // Lists of lists go item by item.
+        assert_eq!(diffs(json!({"m": [["a"], ["b"]]}), json!({"m": [["a"], ["c"]]})), ["m[1]"]);
+    }
+
+    #[test]
+    fn without_a_copy_argo_cd_applied_server_side_only_when_it_says_so() {
+        let live = |managed: Value| json!({"metadata": {"managedFields": managed}});
+        let compared = |managed: Value| drift_of(&deployment(), &live(managed), None).compared;
+        assert_eq!(compared(json!([{"manager": "argocd-controller", "operation": "Apply"}])), Compared::ServerSide);
+        assert_eq!(compared(json!([{"manager": "kubectl", "operation": "Apply"}])), Compared::NoCopy);
+        assert_eq!(compared(json!([{"manager": "argocd-controller", "operation": "Update"}])), Compared::NoCopy);
+        assert_eq!(compared(json!([])), Compared::NoCopy);
+    }
 }

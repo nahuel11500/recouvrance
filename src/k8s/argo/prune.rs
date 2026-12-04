@@ -241,4 +241,18 @@ mod tests {
         let pruned: Vec<Res> = (0..8).map(|i| res("", "ConfigMap", &format!("c{i}x"))).collect();
         assert_eq!(verdict(&pruned).lines(), ["Prunes c0x, c1x, c2x, c3x, c4x, +3 more, removed from git."]);
     }
+
+    #[test]
+    fn a_claim_and_its_volume_are_counted_together() {
+        let pruned = [res("", "PersistentVolumeClaim", "data-db-0"), res("", "PersistentVolume", "data-db-0")];
+        let v = verdict(&pruned);
+        assert_eq!(v, Verdict::DataLost { losses: vec![("db".into(), "2 volumes".into())], others: Vec::new() });
+        assert_ne!(v.advice(), Verdict::NotNeeded.advice());
+        assert_ne!(Verdict::Recommended(Vec::new()).advice(), Verdict::NotNeeded.advice());
+        assert!(Verdict::NotNeeded.advice().contains("deletes nothing"));
+        let five: Vec<String> = (0..5).map(|i| format!("c{i}")).collect();
+        assert_eq!(some(&five), "c0, c1, c2, c3, c4");
+        let six: Vec<String> = (0..6).map(|i| format!("c{i}")).collect();
+        assert_eq!(some(&six), "c0, c1, c2, c3, c4, +1 more");
+    }
 }

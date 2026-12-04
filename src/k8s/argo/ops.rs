@@ -597,4 +597,20 @@ mod tests {
             prop_assert_eq!(refusal(&a, &Op::Sync(req)), None);
         }
     }
+
+    /// A sync is pinned to the revision shown only for one source with auto-sync off.
+    #[test]
+    fn a_sync_is_pinned_only_where_argo_cd_takes_it() {
+        let with = |spec: Value, revision: &str| json!({"spec": spec, "status": {"sync": {"revision": revision}}});
+        assert_eq!(shown_revision(&with(json!({}), "abc")).as_deref(), Some("abc"));
+        assert_eq!(shown_revision(&with(json!({"sources": []}), "abc")).as_deref(), Some("abc"));
+        assert_eq!(shown_revision(&with(json!({"sources": [{"repoURL": "x"}]}), "abc")), None);
+        assert_eq!(shown_revision(&with(json!({"syncPolicy": {"automated": {}}}), "abc")), None);
+        assert_eq!(shown_revision(&with(json!({}), "")), None);
+        let dry = |dry_run| Op::Sync(SyncRequest { dry_run, ..Default::default() });
+        assert!(dry(true).dry_run() && !dry(false).dry_run());
+        assert!(Op::Rollback { id: None, dry_run: true }.dry_run());
+        assert!(!Op::Rollback { id: None, dry_run: false }.dry_run());
+        assert!(!Op::Terminate.dry_run());
+    }
 }
