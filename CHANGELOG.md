@@ -5,6 +5,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.16.1](https://github.com/nahuel11500/recouvrance/compare/v0.16.0...v0.16.1) - 2026-12-05
+
+### Fixed
+
+- *(assistant)* A long question wraps instead of being cut on the left (#1197)
+- *(argo)* Terminate and Delete send content-type: application/json (#1173)
+
 ## [0.16.0](https://github.com/nahuel11500/recouvrance/compare/v0.15.0...v0.16.0) - 2026-11-27
 
 ### Added
