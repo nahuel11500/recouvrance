@@ -1778,6 +1778,7 @@ fn example_crons(now: Timestamp) -> (Vec<dashboard::Node>, serde_json::Value) {
         message: (!message.is_empty()).then(|| message.to_string()),
         pods: None,
         created,
+        problem: None,
     };
     // The last times `schedule` fired before `now`, the latest first.
     let fired = |schedule: &str| {

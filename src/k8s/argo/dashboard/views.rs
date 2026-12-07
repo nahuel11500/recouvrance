@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::super::diagnosis::Res;
 use super::super::journal::Step;
-use super::{info, pod_state, res_of_node, sources_of, who};
+use super::{Problem, info, pod_state, rank, res_of_node, sources_of, who};
 use crate::json::{arr_at as arr, nonempty_at as s, time_at as time};
 use crate::status::Tone;
 
@@ -101,6 +101,9 @@ pub struct Node {
     pub pods: Option<Pods>,
     /// When it was created, as the tree says (a Job: when its run started).
     pub created: Option<Timestamp>,
+    /// What the Problems panel says it is in (`Pending`, `CrashLoopBackOff`...) and its tone,
+    /// when it lists it (see `with_problems`). `tone` stays Argo CD's health's.
+    pub problem: Option<(String, Tone)>,
 }
 
 /// The pods under an object, by what they are doing.
@@ -189,9 +192,19 @@ impl Pods {
 }
 
 impl Node {
-    /// Whether it is in trouble: Degraded or Missing.
+    /// Whether it is in trouble: Degraded or Missing, or listed by the Problems panel (its pods
+    /// in trouble under a health Argo CD still says is fine; see `with_problems`).
     pub fn in_trouble(&self) -> bool {
-        self.tone == Tone::Bad
+        self.tone == Tone::Bad || self.problem.is_some()
+    }
+
+    /// What its health column says, and its tone: what the Problems panel says it is in when
+    /// that is worse than Argo CD's health, else its health.
+    pub fn state(&self) -> (Option<&str>, Tone) {
+        match &self.problem {
+            Some((status, tone)) if rank(*tone) > rank(self.tone) => (Some(status), *tone),
+            _ => (self.health.as_deref(), self.tone),
+        }
     }
 
     /// What the row says of its pods, and its tone: runs for a Job or a CronJob, whose pods
@@ -258,6 +271,7 @@ pub fn nodes_from_tree(tree: &Value) -> Vec<Node> {
                 message: s(n, "/health/message").or_else(|| info(n, "Status Reason")).map(String::from),
                 pods: s(n, "/uid").and_then(|u| pods.get(u).copied()),
                 created: time(n, "/createdAt"),
+                problem: None,
                 res,
             }
         })
@@ -281,12 +295,27 @@ pub fn nodes_from_status(app: &Value) -> Vec<Node> {
                 message: s(r, "/health/message").map(String::from),
                 pods: None,
                 created: None,
+                problem: None,
                 res,
             })
         })
         .collect();
     sort_nodes(&mut out);
     out
+}
+
+/// The resources as the Problems panel sees them (`problems`, of the same read): one it lists is
+/// in trouble here too, with its state, its tone when worse, and why when Argo CD says
+/// nothing, so the Resources view's count, *Only problems* and order agree with it. A
+/// Deployment whose pods are stuck Pending is one Argo CD still calls Healthy.
+pub fn with_problems(nodes: &mut [Node], problems: &[Problem]) {
+    for n in nodes {
+        let Some(p) = problems.iter().find(|p| p.res.same(&n.res)) else { continue };
+        n.problem = Some((p.status.clone(), p.tone));
+        if n.message.is_none() || rank(p.tone) > rank(n.tone) {
+            n.message = p.why.clone().or(n.message.take());
+        }
+    }
 }
 
 fn sort_nodes(nodes: &mut [Node]) {
@@ -304,8 +333,8 @@ pub struct Section<'a> {
 
 /// How bad a resource is, to list the worst first: in trouble, then busy, then the rest.
 fn badness(n: &Node) -> u8 {
-    match n.tone {
-        Tone::Bad => 0,
+    match n.state().1 {
+        _ if n.in_trouble() => 0,
         Tone::Busy => 1,
         _ => 2,
     }
@@ -718,6 +747,7 @@ mod tests {
                 message: None,
                 pods: None,
                 created: None,
+                problem: None,
                 res,
             }
         };
