@@ -26,6 +26,7 @@ mod latest;
 mod map;
 mod mcp;
 mod overview;
+mod paths;
 mod plugins;
 mod plural;
 mod problems;
@@ -46,7 +47,7 @@ mod updates;
 mod upgrade;
 mod volumes;
 
-use recouvrance_core::{glob, paths, private_files, quantity, status, yaml};
+use recouvrance_core::{glob, private_files, quantity, status, yaml};
 
 // Many threads allocate large, short-lived lists (huge clusters); mimalloc
 // gives that memory back where glibc malloc keeps it fragmented.

@@ -53,7 +53,12 @@ impl Login {
 
 /// The argocd CLI's config file: `$ARGOCD_CONFIG_DIR/config`, else `~/.argocd/config` when
 /// that folder exists (the CLI's older place), else `$XDG_CONFIG_HOME/argocd/config`.
+/// In tests, a file in the test run's config folder: a test never lists the developer's
+/// Argo CD servers with their login.
 pub(super) fn cli_config_path() -> PathBuf {
+    if cfg!(test) {
+        return crate::paths::config_dir().join("argocd-cli").join("config");
+    }
     if let Some(dir) = std::env::var_os("ARGOCD_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir).join("config");
     }

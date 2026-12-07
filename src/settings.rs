@@ -57,15 +57,10 @@ static SAVED: Mutex<u64> = Mutex::new(0);
 /// Why the settings file, which exists, could not be read: nothing is saved over it.
 static LOAD_ERROR: OnceLock<String> = OnceLock::new();
 
-/// settings.json. In tests, a file of this test run's own, so they never read or change the
-/// user's settings.
+/// settings.json. In tests, a file of this test run's own (`paths::config_dir`), so they
+/// never read or change the user's settings.
 fn path() -> PathBuf {
-    let dir = if cfg!(test) {
-        std::env::temp_dir().join(format!("recouvrance-test-{}", std::process::id()))
-    } else {
-        crate::paths::config_dir()
-    };
-    dir.join("settings.json")
+    crate::paths::config_dir().join("settings.json")
 }
 
 /// The settings file. A field that does not read (a hand edit, or a value from a newer
