@@ -645,6 +645,8 @@ pub(super) async fn send_within(
     timeout: Duration,
 ) -> Result<Value, Failure> {
     let fail = |status: Option<u16>, text: String| Failure { status, text: scrub(&text, token) };
+    #[cfg(feature = "dev")]
+    let counted = (method.to_string(), url.clone());
     let fetch = async {
         let client = http_client(insecure).map_err(|e| fail(None, format!("{e:#}")))?;
         let req = build(method, &url, token, body).map_err(|e| fail(None, e.to_string()))?;
@@ -660,6 +662,8 @@ pub(super) async fn send_within(
             }
         })?;
         let bytes = bytes.to_bytes();
+        #[cfg(feature = "dev")]
+        crate::dev::argo_meter::request(&counted.0, &counted.1, bytes.len() as u64);
         if !parts.status.is_success() {
             let said = server::refusal(parts.status, &String::from_utf8_lossy(&bytes), server);
             return Err(fail(Some(parts.status.as_u16()), said));
@@ -722,6 +726,8 @@ impl Conn {
         let fail = |status: Option<u16>, text: String| Failure { status, text: scrub(&text, &self.token.0) };
         let client = http_client(self.insecure).map_err(|e| fail(None, format!("{e:#}")))?;
         let url = format!("{}{}", self.server.base, stream_path());
+        #[cfg(feature = "dev")]
+        crate::dev::argo_meter::request("GET", &url, 0);
         let req = http::Request::get(&url)
             .header("user-agent", "recouvrance")
             .header("accept", "text/event-stream")
@@ -1351,6 +1357,8 @@ async fn read_stream(conn: Conn, state: Arc<Mutex<FeedState>>, out: tokio::sync:
     lock(&state).live = true;
     changed();
     let instance = super::grouping::server_instance(&conn.server.base);
+    #[cfg(feature = "dev")]
+    let stream_url = format!("{}{}", conn.server.base, stream_path());
     let mut sse = Sse::default();
     let failed = |text: String| Ended::Failed(Failure { status: None, text: scrub(&text, &conn.token.0) });
     let ended = loop {
@@ -1360,6 +1368,8 @@ async fn read_stream(conn: Conn, state: Arc<Mutex<FeedState>>, out: tokio::sync:
             Ok(Some(Ok(frame))) => frame,
         };
         let Some(data) = frame.data_ref() else { continue };
+        #[cfg(feature = "dev")]
+        crate::dev::argo_meter::received("GET", &stream_url, data.len() as u64);
         let events = match sse.push(data) {
             Ok(events) => events,
             Err(e) => break failed(e),

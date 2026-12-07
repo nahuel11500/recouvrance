@@ -4,6 +4,7 @@
 # release PR.
 #
 #   scripts/release-bench.sh <last-tag> <context> [scratch-dir]
+#       [--argocd <context> <server> <token-file>]
 #
 # Builds: each is a release build with `--features dev`, kept in
 # ${XDG_CACHE_HOME:-~/.cache}/recouvrance-bench/<name>/recouvrance, so the next check reuses it:
@@ -22,12 +23,22 @@
 # - two find_problems calls 60 s apart through the agents' MCP server, one build after the other;
 # - the Problems page on screen for BENCH_MINUTES (10) with one window, then two
 #   (RECOUVRANCE_WINDOWS=2, on builds that have it), every build at once: each process counts
-#   its own requests, so they take 10 minutes, not 40.
+#   its own requests, so they take 10 minutes, not 40;
+# - with --argocd, the Argo CD page against that API server (its address, as
+#   `https://argocd.example:8443`, and a file holding a token), the context of its cluster
+#   connected: from its first open the list's first rows and all of them, a search typed, a
+#   filter changed, an environment opened to its cards, its Sync popup, its Sync diff, History
+#   and Jobs dialogs (RECOUVRANCE_ARGOTIME=1, or BENCH_ARGO_ENV), each with the requests and MB
+#   the Argo CD API answered and the memory; then the list on screen for BENCH_ARGO_MINUTES (5),
+#   every build at once (RECOUVRANCE_ARGOTIME=watch). Each instance reads only that server: its
+#   own scratch settings and tokens file, no argocd CLI config (ARGOCD_CONFIG_DIR is empty).
+#   Without --argocd the section is skipped with a note. A build without the hook (an older
+#   tag) gets n/a.
 #
 # Read only: write mode stays off, and the agent made for find_problems may only get and list.
 #
 # BENCH_PARTS picks the parts (default: all of them):
-#   smoke problems dash back first unreachable memory find_problems rate
+#   smoke problems dash back first unreachable memory find_problems rate argo argo_rate
 # BENCH_MINUTES: how long the request-rate runs last (default 10).
 # BENCH_ROUNDS: how many rounds of timings (default 2).
 # BENCH_BEFORE, BENCH_AFTER: a dev build to measure instead of the last tag's or this
@@ -39,12 +50,33 @@ usage() {
     exit "${1:-0}"
 }
 [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && usage
-[ $# -ge 2 ] || usage 1
+positional=()
+argo_context="" argo_server="" argo_token=""
+while [ $# -gt 0 ]; do
+    case $1 in
+    --argocd)
+        [ $# -ge 4 ] || usage 1
+        argo_context=$2 argo_server=${3%/} argo_token=$4
+        shift 4
+        ;;
+    -h | --help) usage ;;
+    *)
+        positional+=("$1")
+        shift
+        ;;
+    esac
+done
+[ ${#positional[@]} -ge 2 ] || usage 1
 
-tag=$1
-context=$2
-out=${3:-$(mktemp -d -t recouvrance-bench.XXXXXX)}
-parts=${BENCH_PARTS:-smoke problems dash back first unreachable memory find_problems rate}
+tag=${positional[0]}
+context=${positional[1]}
+out=${positional[2]:-$(mktemp -d -t recouvrance-bench.XXXXXX)}
+parts=${BENCH_PARTS:-smoke problems dash back first unreachable memory find_problems rate argo argo_rate}
+argo_minutes=${BENCH_ARGO_MINUTES:-5}
+[ -z "$argo_token" ] || [ -s "$argo_token" ] || {
+    echo "release-bench: the Argo CD token file $argo_token is empty or missing" >&2
+    exit 1
+}
 minutes=${BENCH_MINUTES:-10}
 rounds=${BENCH_ROUNDS:-2}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/recouvrance-bench
@@ -290,6 +322,70 @@ if want rate; then
     wait
 fi
 
+# --- The Argo CD page -----------------------------------------------------------------------
+
+# argo_scratch <name> <port>: a scratch config that reads only the Argo CD server given, with
+# its token, and no argocd CLI config.
+argo_scratch() {
+    local dir
+    dir=$(scratch "$1" "$2")
+    mkdir -p "$dir/argocd"
+    python3 -I - "$dir/config/recouvrance" "$argo_server" "$argo_token" <<'PY'
+import json, os, sys
+
+folder, server, token_file = sys.argv[1:4]
+settings = os.path.join(folder, "settings.json")
+s = json.load(open(settings)) if os.path.exists(settings) else {}
+s["argocd_api_servers"] = [server]
+s.setdefault("last_seen_version", "999.0.0")  # no What's new over the page
+json.dump(s, open(settings, "w"), indent=2)
+tokens = os.path.join(folder, "argocd-api-tokens.json")
+fd = os.open(tokens, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump({server: open(token_file).read().strip()}, f)
+PY
+    echo "$dir"
+}
+
+argo_runs() {
+    if [ -z "$argo_server" ]; then
+        say "Argo CD: skipped (no --argocd <context> <server> <token-file>)"
+        return
+    fi
+    if want argo; then
+        for i in $(seq 1 "$rounds"); do
+            order="before after"
+            [ $((i % 2)) -eq 0 ] && order="after before"
+            for b in $order; do
+                bin=$(bin_of $b)
+                if ! grep -qa RECOUVRANCE_ARGOTIME "$bin"; then
+                    say "Argo CD: $b has no RECOUVRANCE_ARGOTIME: n/a"
+                    continue
+                fi
+                port=47191
+                [ $b = after ] && port=47190
+                xdg=$(argo_scratch "argo$i-$b" $port)
+                ARGOCD_CONFIG_DIR="$xdg/argocd" run "argo$i-$b" "$bin" "$xdg" 3 \
+                    RECOUVRANCE_CONTEXT="$argo_context" RECOUVRANCE_ARGOTIME="${BENCH_ARGO_ENV:-1}"
+            done
+        done
+    fi
+    if want argo_rate; then
+        say "Argo CD list on screen for $argo_minutes minutes, every build at once"
+        port=47189
+        for b in before after; do
+            bin=$(bin_of $b)
+            grep -qa RECOUVRANCE_ARGOTIME "$bin" || continue
+            xdg=$(argo_scratch "argorate-$b" $port)
+            ARGOCD_CONFIG_DIR="$xdg/argocd" run "argorate-$b" "$bin" "$xdg" 3 RECOUVRANCE_CONTEXT="$argo_context" \
+                RECOUVRANCE_ARGOTIME="watch:$((argo_minutes * 60))" &
+            port=$((port - 1))
+        done
+        wait
+    fi
+}
+argo_runs
+
 # --- The table ------------------------------------------------------------------------------
 
 python3 -I - "$out/logs" "$tag" "$after_name" "$rounds" >"$out/table.md" <<'PY'
@@ -391,6 +487,54 @@ for n, label in ((1, "one window"), (2, "two windows on the same context")):
     cells = [rate(read(f"rate{n}-{b}.log")) for b in ("before", "after")]
     if any(cells):
         rows.append((f"Problems page on screen, {label}", *(c or "n/a" for c in cells), "run at the same time"))
+
+ARGO = r"argo-time: {}: (\d+) ms, (\d+) requests, ([\d.]+) MB, RSS \d+ MB, peak (\d+) MB"
+
+def argo(step, what="time"):
+    def f(t):
+        g = groups(ARGO.format(re.escape(step)), t)
+        if not g:
+            return None
+        ms, reqs, mb, peak = g
+        return {"time": f"{int(ms) / 1000:.2f} s", "cost": f"{reqs} / {float(mb):.2f} MB", "peak": peak}[what]
+    return f
+
+def argo_frame(step):
+    return lambda t: first(rf"argo-time: {re.escape(step)} frame: median ([\d.]+ ms)", t)
+
+row("Argo CD list, first open (`RECOUVRANCE_ARGOTIME`): first rows / all rows", "argo",
+    lambda t: (lambda a, b: f"{a} / {b}" if a and b else None)(argo("first rows")(t), argo("all rows")(t)))
+row("↳ environments, Applications", "argo", lambda t: first(r"argo-time: all rows: .*?; (\d+ environments, \d+ Applications)", t))
+row("↳ Argo CD API requests / MB, peak memory (MB)", "argo",
+    lambda t: (lambda c, p: f"{c}, {p}" if c else None)(argo("all rows", "cost")(t), argo("all rows", "peak")(t)))
+row("↳ a frame of the list (median)", "argo", argo_frame("list"))
+row("Search typed a key at a time: all keys / slowest key", "argo",
+    lambda t: (lambda a, k: f"{a} / {k} ms" if a else None)(argo("search")(t), first(r"slowest key (\d+) ms", t)))
+row("Filter changed (out of sync): rows drawn", "argo", argo("filter"))
+row("Environment opened: cards / Versions read", "argo",
+    lambda t: (lambda a, b: f"{a} / {b}" if a and b else None)(argo("environment cards")(t), argo("environment settled")(t)))
+row("↳ Argo CD API requests / MB to its Versions", "argo", argo("environment settled", "cost"))
+row("↳ a frame of the environment page (median)", "argo", argo_frame("environment"))
+row("Sync popup: the Application read", "argo", argo("sync popup"))
+row("↳ requests / MB, a frame (median)", "argo",
+    lambda t: (lambda c, f: f"{c}, {f}" if c else None)(argo("sync popup", "cost")(t), argo_frame("sync popup")(t)))
+for which, label in (("diff", "Sync diff"), ("history", "History"), ("jobs", "Jobs")):
+    row(f"{label} dialog: first frame / a frame (median)", "argo",
+        lambda t, w=which: (lambda a, f: f"{a} / {f}" if a else None)(argo(f"{w} dialog")(t), argo_frame(f"{w} dialog")(t)))
+
+def argo_rate(t):
+    if t is None:
+        return None
+    g = groups(r"argo-watch: (\d+) s: ([\d.]+) requests/min, ([\d.]+) MB/min, rows worked out (\d+) times "
+               r"\((\d+) ms off the UI thread, (\d+) ms on it\), RSS \d+ MB, peak (\d+) MB", t)
+    if not g:
+        return None
+    secs, rpm, mbpm, n, off, on, peak = g
+    return f"{rpm}/min, {mbpm} MB/min, rows worked out {n} times ({off} ms off the UI thread, {on} ms on it), peak {peak} MB"
+
+cells = [argo_rate(read(f"argorate-{b}.log")) for b in ("before", "after")]
+if any(cells):
+    rows.append(("Argo CD list on screen (`RECOUVRANCE_ARGOTIME=watch`)", *(c or "n/a" for c in cells), "run at the same time"))
 
 print(f"| Measure | {tag} | {after} | |")
 print("|---|---|---|---|")

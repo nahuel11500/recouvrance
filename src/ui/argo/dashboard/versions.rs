@@ -49,6 +49,14 @@ pub(super) struct State {
     registry: crate::latest::Latest,
 }
 
+#[cfg(feature = "dev")]
+impl State {
+    /// An earlier deployment's images or the registries are being read.
+    pub(super) fn busy(&self) -> bool {
+        self.reading.is_some() || self.checking
+    }
+}
+
 /// The previous release, as far as known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Previous {
