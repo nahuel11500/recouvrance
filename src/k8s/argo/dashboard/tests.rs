@@ -688,6 +688,11 @@ fn the_sync_diff_reads_by_component() {
     let rank = |c: &Change| u8::from(matches!(c, Change::Added)) + 2 * u8::from(matches!(c, Change::Removed));
     assert!(order.windows(2).all(|w| rank(&w[0]) <= rank(&w[1])), "changed, added, removed: {order:?}");
     assert_eq!(cards.prune, Verdict::Recommended(vec!["legacy-flags".into()]));
+    // One line per component: a workload's image bump and its other changes together.
+    let mut names: Vec<&str> = lines.iter().map(|l| l.name.as_str()).collect();
+    names.sort_unstable();
+    assert!(names.windows(2).all(|w| w[0] != w[1]), "{lines:?}");
+    assert!(image.also.as_deref().is_some_and(|a| a.contains("annotation")), "{image:?}");
     let staging = Cards::of(example::read("example-staging", now()), None, now());
     assert!(staging.components.is_empty());
     assert_eq!(staging.prune, Verdict::NotNeeded);
