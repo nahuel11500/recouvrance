@@ -203,6 +203,15 @@ impl ArgoView {
             .gap_2()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(selectable("SYNC")))
             .child(div().flex_1())
+            // Degraded, OutOfSync, Missing, a sync failed or stuck, or problems listed: the
+            // assistant, on the environment.
+            .when(self.worth_asking(d, c), |h| {
+                h.child(
+                    self.ask_button("argo-dash-ask-state", d)
+                        .label("Ask the Assistant")
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_environment(None, cx))),
+                )
+            })
             .when(c.last_sync.is_some(), |h| h.child(self.sync_dialog_button(running, cx)));
         // The last sync, when none runs: while one does, the phases say more.
         let last = c.last_sync.as_ref().filter(|l| !l.running).map(|l| {

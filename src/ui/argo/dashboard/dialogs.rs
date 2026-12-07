@@ -891,11 +891,10 @@ impl ArgoView {
         let tab_bar = self.detail_tabs(Detail::Problems, picked, &tabs, 1, cx);
         let k = d.current().cloned();
         let reaches = k.as_ref().and_then(|k| self.find(k)).is_some_and(|a| a.on.is_some());
-        let k_all = k;
-        let ask = self.ask_button("argo-problems-ask-all", d).label("Ask the assistant").on_click(cx.listener(
-            move |this, _, window, cx| {
+        let ask = self.ask_button("argo-problems-ask-all", d).label("Ask the Assistant").on_click(cx.listener(
+            |this, _, window, cx| {
                 window.close_dialog(cx);
-                this.ask_problems(k_all.as_ref(), None, cx);
+                this.ask_environment(None, cx);
             },
         ));
         let filter = self.filter_text(cx);

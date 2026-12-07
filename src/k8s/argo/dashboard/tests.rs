@@ -4,10 +4,11 @@ use serde_json::{Value, json};
 
 use super::example::{self, ENVIRONMENTS};
 use super::{
-    AskScope, Cards, DiffSummary, Image, Problem, Read, deployed, diff_from_git, diff_from_status, history,
-    image_changes, last_sync, managed_path, problems_from_status, problems_from_tree, problems_question, remember,
-    revision_path, source_images, split_image, state, tree_path, versions, who,
+    AskScope, Cards, DiffSummary, Image, Problem, Read, app_trouble, deployed, diff_from_git, diff_from_status,
+    environment_question, history, image_changes, last_sync, managed_path, problems_from_status, problems_from_tree,
+    remember, revision_path, source_images, split_image, state, tree_path, versions, who, worth_asking,
 };
+use crate::k8s::argo::Summary;
 use crate::k8s::argo::server::Login;
 use crate::status::Tone;
 
@@ -765,19 +766,101 @@ fn the_assistant_is_asked_about_the_problems_and_where_they_are() {
         namespace: "shop".into(),
         context: Some("prod-eu-admin".into()),
     };
-    let q = problems_question(&scope, &[&crash, &pending], now());
+    let workload = Summary {
+        name: "shop-prod-workload".into(),
+        health: "Degraded".into(),
+        health_message: Some("Deployment api: 1 of 3 replicas\n unavailable".into()),
+        sync: "OutOfSync".into(),
+        operation: Some(("Failed".into(), Some("one or more objects failed to apply".into()), None)),
+        ..Default::default()
+    };
+    let root = Summary {
+        name: "shop-prod".into(),
+        health: "Healthy".into(),
+        sync: "Synced".into(),
+        automated: true,
+        operation: Some(("Succeeded".into(), Some("successfully synced".into()), None)),
+        ..Default::default()
+    };
+    let q = environment_question(&scope, &[&root, &workload], &[&crash, &pending], None, now());
     assert!(q.starts_with(
-        "Investigate these problems of the Argo CD Application shop-prod-workload (environment shop-prod), \
+        "Investigate what is wrong with the Argo CD environment shop-prod (Application shown: shop-prod-workload), \
          deployed to cluster prod-eu, namespace shop. The kubeconfig context prod-eu-admin reaches that cluster"
     ));
+    // Every Application: its health and why, its sync, its last operation's phase and message.
+    assert!(q.contains(
+        "- shop-prod: health Healthy, sync Synced (auto-sync on); last operation Succeeded: successfully synced\n"
+    ));
+    assert!(q.contains(
+        "- shop-prod-workload: health Degraded (Deployment api: 1 of 3 replicas unavailable), sync OutOfSync; \
+         last operation Failed: one or more objects failed to apply [last sync failed, Degraded, OutOfSync]\n"
+    ));
+    // The problem resources, each with its message.
     assert!(q.contains(
         "- CrashLoopBackOff Deployment shop/api (2 of 3 pods in trouble, for 2 h): back-off restarting failed container\n"
     ));
     assert!(q.contains("- Pending StatefulSet shop/db\n"));
     assert!(q.contains("Change nothing."));
-    let one = problems_question(&AskScope { context: None, ..scope }, &[&pending], now());
-    assert!(one.starts_with("Investigate this problem of") && one.contains("No kubeconfig context is known"));
-    assert!(!one.contains("CrashLoopBackOff"));
+    assert!(!q.contains("Start with this one"));
+    // From a problem's row: the same, that one first; no context known, said.
+    let one = environment_question(
+        &AskScope { context: None, ..scope },
+        &[&workload],
+        &[&crash, &pending],
+        Some(&pending),
+        now(),
+    );
+    assert!(one.contains("No kubeconfig context is known") && one.contains("CrashLoopBackOff"));
+    assert!(one.contains("\nStart with this one: Pending StatefulSet shop/db\n"));
+    // Nothing found in the tree is said, not left out.
+    let none = environment_question(&AskScope::default(), &[&workload], &[], None, now());
+    assert!(none.contains("found no problem resource"));
+}
+
+/// The assistant is offered when an Application is Degraded, `OutOfSync` or Missing, its last
+/// sync failed or a sync is stuck, or problems are listed; not for one healthy and synced, nor
+/// for a sync on its way.
+#[test]
+fn the_assistant_is_offered_for_an_environment_in_trouble_only() {
+    let fine = Summary {
+        name: "web".into(),
+        health: "Healthy".into(),
+        sync: "Synced".into(),
+        operation: Some(("Succeeded".into(), None, None)),
+        ..Default::default()
+    };
+    assert!(app_trouble(&fine, now()).is_empty());
+    assert!(!worth_asking(&[&fine], &[], now()));
+    for (health, sync, said) in
+        [("Degraded", "Synced", "Degraded"), ("Missing", "OutOfSync", "Missing"), ("Healthy", "OutOfSync", "OutOfSync")]
+    {
+        let app = Summary { health: health.into(), sync: sync.into(), ..fine.clone() };
+        assert!(app_trouble(&app, now()).contains(&said.to_string()), "{health} {sync}");
+        assert!(worth_asking(&[&fine, &app], &[], now()));
+    }
+    for phase in ["Failed", "Error"] {
+        let failed = Summary { operation: Some((phase.into(), Some("boom".into()), None)), ..fine.clone() };
+        assert_eq!(app_trouble(&failed, now()), ["last sync failed"]);
+    }
+    // A sync running: on its way for a few minutes, stuck after `STUCK_AFTER`.
+    let started = |mins: i64| Timestamp::from_second(now().as_second() - mins * 60).unwrap().to_string();
+    let running = |mins: i64| Summary {
+        operation: Some(("Running".into(), None, None)),
+        operation_started: Some(started(mins)),
+        ..fine.clone()
+    };
+    assert!(app_trouble(&running(3), now()).is_empty());
+    assert_eq!(app_trouble(&running(25), now()), ["sync stuck, running for 25 min"]);
+    // Problems listed are enough, the Applications fine.
+    let p = Problem {
+        status: "Error".into(),
+        tone: Tone::Bad,
+        res: super::Res::default(),
+        pods: None,
+        since: None,
+        why: None,
+    };
+    assert!(worth_asking(&[&fine], &[&p], now()));
 }
 
 /// The sync's rows take the wave its status says, under the one its manifest says; once the
