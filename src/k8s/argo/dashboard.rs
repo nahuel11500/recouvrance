@@ -1227,7 +1227,8 @@ impl Cards {
             let waves = all_waves(app, read.managed.as_ref());
             super::sync_waves::of(app, &l.steps, &waves, read.journal.as_ref())
         });
-        let nodes = tree.map_or_else(|| views::nodes_from_status(app), views::nodes_from_tree);
+        let mut nodes = tree.map_or_else(|| views::nodes_from_status(app), views::nodes_from_tree);
+        views::with_problems(&mut nodes, &problems.rows);
         let cron_runs = crons::runs_by_cron(&nodes);
         Self {
             summary,

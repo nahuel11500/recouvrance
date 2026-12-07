@@ -641,6 +641,9 @@ impl ArgoView {
         let muted = theme.muted_foreground;
         let mut tip = vec![n.res.label()];
         tip.push(format!("Health: {}", n.health.as_deref().unwrap_or("none")));
+        if let Some((p, _)) = &n.problem {
+            tip.push(format!("Problems: {p}"));
+        }
         if let Some(m) = &n.message {
             tip.push(m.clone());
         }
@@ -649,7 +652,9 @@ impl ArgoView {
             tip.push("Click to open it on its cluster".into());
         }
         let pods = n.pods_summary().map(|(text, tone)| div().text_color(tone.color(cx)).child(text));
-        let message = n.message.clone().filter(|_| matches!(n.tone, Tone::Bad | Tone::Busy));
+        let (state, tone) = n.state();
+        let state = state.unwrap_or_default().to_string();
+        let message = n.message.clone().filter(|_| matches!(tone, Tone::Bad | Tone::Busy));
         let (k, res) = (k.cloned(), n.res.clone());
         with_tip(("argo-res", i), tip.join("\n"))
             .flex()
@@ -663,7 +668,7 @@ impl ArgoView {
                     .gap_2()
                     .items_start()
                     .text_sm()
-                    .child(div().flex_none().mt(px(5.)).size(px(8.)).rounded_full().bg(n.tone.color(cx)))
+                    .child(div().flex_none().mt(px(5.)).size(px(8.)).rounded_full().bg(tone.color(cx)))
                     .child(
                         div()
                             .flex_none()
@@ -677,13 +682,7 @@ impl ArgoView {
                     .child(div().flex_1().min_w_0().child(n.res.name.clone()))
                     .child(div().flex_none().w(px(PODS_W)).text_xs().mt(px(2.)).children(pods))
                     .child(
-                        div()
-                            .flex_none()
-                            .w(px(HEALTH_W))
-                            .text_xs()
-                            .mt(px(2.))
-                            .text_color(n.tone.color(cx))
-                            .child(n.health.clone().unwrap_or_default()),
+                        div().flex_none().w(px(HEALTH_W)).text_xs().mt(px(2.)).text_color(tone.color(cx)).child(state),
                     ),
             )
             .when_some(message, |v, m| v.child(div().pl(px(8. + KIND_W + 16.)).text_xs().text_color(muted).child(m)))

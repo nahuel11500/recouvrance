@@ -801,3 +801,36 @@ fn a_sync_followed_lists_its_resources_by_wave_failed_first_once_ended() {
     super::failed_first(&mut rows, true);
     assert_eq!(order(&rows), [at("api", 0), at("config", -1), at("worker", 2)]);
 }
+
+/// The Resources view counts in trouble every resource the Problems panel lists, whatever
+/// Argo CD's health of it says: a Deployment whose pods are stuck Pending (Argo CD: Healthy)
+/// is kept by *Only problems*, listed with the worst, and says Pending and why.
+#[test]
+fn the_resources_in_trouble_are_those_the_problems_panel_lists() {
+    use super::views::sections;
+    for env in ENVIRONMENTS {
+        let cards = Cards::of(example::read(env, now()), None, now());
+        for p in &cards.problems.rows {
+            for n in cards.nodes.iter().filter(|n| n.res.same(&p.res)) {
+                assert!(n.in_trouble() && n.keeps("", true, None), "{env}: {} {}", n.res.kind, n.res.name);
+            }
+        }
+    }
+    let cards = Cards::of(example::read("example-prod", now()), None, now());
+    let mail = cards.nodes.iter().find(|n| n.res.kind == "Deployment" && n.res.name == "worker-mail").unwrap();
+    assert_eq!(mail.health.as_deref(), Some("Healthy"), "Argo CD's health is kept");
+    assert_eq!(mail.state(), (Some("Pending"), Tone::Bad));
+    assert!(mail.message.as_deref().is_some_and(|m| m.contains("insufficient memory")), "{:?}", mail.message);
+    let kept: Vec<_> = cards.nodes.iter().filter(|n| n.keeps("", true, None)).collect();
+    let workloads = sections(&kept).into_iter().find(|s| s.nodes.iter().any(|n| n.res.name == "worker-mail")).unwrap();
+    assert_eq!(workloads.troubled, workloads.nodes.len(), "only problems: {:?}", workloads.nodes);
+    let all: Vec<_> = cards.nodes.iter().collect();
+    let workloads = sections(&all).into_iter().find(|s| s.nodes.iter().any(|n| n.res.name == "api")).unwrap();
+    let mail_at = workloads.nodes.iter().position(|n| n.res.name == "worker-mail").unwrap();
+    let api_at = workloads.nodes.iter().position(|n| n.res.name == "api").unwrap();
+    assert!(mail_at < api_at, "listed with the worst: {:?}", workloads.nodes);
+    // Nothing listed: nothing more in trouble than Argo CD says.
+    let fine = Cards::of(example::read("example-staging", now()), None, now());
+    assert!(fine.problems.rows.is_empty());
+    assert!(fine.nodes.iter().all(|n| n.problem.is_none() && n.in_trouble() == (n.tone == Tone::Bad)));
+}

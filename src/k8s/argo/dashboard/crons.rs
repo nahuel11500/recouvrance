@@ -238,6 +238,7 @@ mod tests {
             message: None,
             pods: None,
             created: created.map(t),
+            problem: None,
         }
     }
 
