@@ -473,7 +473,7 @@ echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","s
     #[test]
     fn a_proxy_s_password_stays_out_of_the_connect_error() {
         let cases = [
-            ("socks5h://user:secret@proxy.corp:1080", "socks5h://proxy.corp:1080/"),
+            ("socks4://user:secret@proxy.corp:1080", "socks4://proxy.corp:1080/"),
             ("user:secret@proxy.corp:3128", "proxy.corp:3128"),
         ];
         for (url, shown) in cases {
@@ -496,7 +496,7 @@ echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","s
     /// only the scheme is shown then (#889).
     #[test]
     fn a_proxy_password_cut_at_a_hash_stays_out_of_the_connect_error() {
-        let url = "socks5h://user:1234#secret@proxy.corp:1080";
+        let url = "socks4://user:1234#secret@proxy.corp:1080";
         let kc = Kubeconfig::from_yaml(&format!(
             "clusters: [{{name: c, cluster: {{server: https://127.0.0.1:1, proxy-url: '{url}'}}}}]\n\
              contexts: [{{name: ctx, context: {{cluster: c}}}}]\n"
@@ -514,7 +514,7 @@ echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","s
         // From the URL kube keeps alone, the password reads as a port.
         assert!(format!("{:#}", connect(false)).contains("user:1234"));
         let e = connect(text.is_some_and(|t| t.contains('#')));
-        assert_eq!(crate::k8s::short_error(&e), "configured proxy socks5h://… uses an unsupported protocol");
+        assert_eq!(crate::k8s::short_error(&e), "configured proxy socks4://… uses an unsupported protocol");
         for said in [crate::k8s::error_chain(&e), format!("{e:#}"), format!("{e:?}"), format!("{e:#?}")] {
             assert!(!said.contains("1234") && !said.contains("user"), "{said}");
         }
