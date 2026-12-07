@@ -5,3 +5,5 @@ extend-exclude = ["Cargo.lock", "LICENSE-*", "*.svg"]
 # Deliberate misspellings in tests (a field typo the YAML checker must catch, a near-miss token).
 contianers = "contianers"
 abd = "abd"
+# The ordinal suffix of 2nd, 22nd...
+nd = "nd"
