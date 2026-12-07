@@ -470,10 +470,6 @@ pub struct Settings {
     /// pattern = short name` lines (see `k8s::argo::release::Names`). Empty: the page's guess.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub argocd_image_names: Vec<String>,
-    /// The environment types whose Versions card checks the registry for a newer tag. Empty:
-    /// the production ones (`environments::is_production`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub argocd_tag_check_types: Vec<String>,
     /// How the Argo CD page was last left: its filters, search, grouping and folds.
     #[serde(skip_serializing_if = "ArgoPage::is_default")]
     pub argocd_page: ArgoPage,
@@ -674,7 +670,6 @@ impl Default for Settings {
             argocd_api_off: Vec::new(),
             argocd_env_types: Vec::new(),
             argocd_image_names: Vec::new(),
-            argocd_tag_check_types: Vec::new(),
             argocd_page: ArgoPage::default(),
             context_files: Default::default(),
             open_browser_on_forward: true,

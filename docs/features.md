@@ -339,8 +339,7 @@
   the same), production first; per
   project, the version each type runs of the product's images (the tag most of its
   environments run, `prod 1.4.2 · preprod 1.5.0-rc.1 · staging main-77b324b`) and the
-  environments on another tag, named (components on the same tags everywhere on one line), each
-  tag's commit title beside it when the git host says it (see *Versions* below); and
+  environments on another tag, named (components on the same tags everywhere on one line); and
   the last operation of each environment (when, the Application, the
   result, who started it, the revision). Review environments of other people (the type
   `review` whose name doesn't hold the login of the Argo CD token as a word) are left out
@@ -439,13 +438,12 @@
   what it shares with its project. The version is the tag's date-or-semver-looking prefix
   (`v26-11-31-<sha>-chrome` reads `v26.11.31`), else a branch's build and its commit
   (`master-<sha>` reads `master-1a2b3c4d`); the whole references on hover, copied by a click.
-  On the environment types Settings → Argo CD says (the production ones by default), each
-  image's tags are read from its registry (`/v2/<repository>/tags/list`, with the credentials
-  of the Docker config, `~/.docker/config.json` and its credential helpers, and the registry's
-  token flow; no credentials, no check), compared as numbers (`v26.11.9` < `v26.11.32`): when
-  a newer release tag exists the chip turns red, `api v26.11.22 → v26.11.23`, its tooltip
-  saying when it was published. Each answer is kept 5 minutes; when the registry can't be
-  read, the last answer stays and the tooltip says so. One line under the chips: who released
+  When git asks for another version than the one running (the target state Argo CD renders of
+  its managed resources), the chip says it: `● Out of sync`, `git asks for v26.11.23`. The
+  card, like the rest of the Argo CD pages, reads only Argo CD's API (its Applications,
+  resource tree, managed resources, history, revision metadata and manifests at a revision):
+  no image registry, Docker login or git host is asked, so a newer tag that git doesn't ask
+  for yet isn't shown. One line under the chips: who released
   it and when, and the previous release (`previous: api v26.11.21`): the last deployment of
   the history whose product versions differ, read from the images its sources pin, else from
   the manifests Argo CD renders at its revision (a sync of unrelated git changes, with the same

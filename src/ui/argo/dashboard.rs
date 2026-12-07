@@ -153,7 +153,7 @@ pub(super) struct Dashboard {
     sources_load: crate::latest::Latest,
     /// Their manifests, read when the comparison opens.
     manifests_load: crate::latest::Latest,
-    /// What the Versions card reads: earlier deployments' images, the registries' tags.
+    /// What the Versions card reads: earlier deployments' images, rendered by Argo CD.
     versions: versions::State,
     /// The view shown under the action bar, the Details' tab, and the views' filters.
     view: View,
@@ -630,16 +630,6 @@ impl ArgoView {
                 (name.to_string(), Arc::new(cards))
             })
             .collect();
-        // A made-up newer release of `api` in its registry: its chip turns red.
-        crate::registry::pretend(
-            "registry.example.com/shop/api",
-            "1.4.1",
-            crate::registry::Status::Newer {
-                tag: "1.5.1".into(),
-                version: "1.5.1".into(),
-                published: Timestamp::from_second(now.as_second() - 45 * 60).ok(),
-            },
-        );
         let mut d = Dashboard::new("shop-prod-acme (example, no real data)".into(), Vec::new(), 0);
         d.kind = "prod".into();
         d.server = "argocd.example.com".into();
