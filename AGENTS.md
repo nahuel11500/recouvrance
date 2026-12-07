@@ -2,13 +2,13 @@
 
 ## Building
 
-- **Don't build unless you have to.** CI is free and runs the tests on every PR (with format,
-  spelling, licenses and clippy, in about four minutes), so it is the check for them: read the
-  code instead of compiling to find out, and build locally only when CI's log is not enough,
-  with the narrowest command (one test) and `--profile ci` (no debug info). Worktrees share one
-  target dir, so touch `src/main.rs` first or cargo may run another worktree's build. The
-  end-to-end run on kind and macOS run on `main` after the merge; when a run on
-  `main` fails, fixing it comes before anything else.
+- **Check locally what you can before pushing.** The pre-push hook (below) runs what CI runs on
+  a PR: format, spelling, licenses, clippy with and without the `dev` feature, and the tests.
+  A push that CI then refuses costs a round trip of several minutes. While working, build
+  only what you need, with the narrowest command (one test) and `--profile ci` (no debug
+  info). Worktrees share one target dir, so touch `src/main.rs` first or cargo may run
+  another worktree's build. The end-to-end run on kind and macOS run on `main` after the
+  merge; when a run on `main` fails, fixing it comes before anything else.
 - **Logic without UI lives in its own crates** (`crates/`), which build and test without gpui
   in seconds: `recouvrance-rules` (the agent rule engine, rules.yaml) and `recouvrance-core`
   (settings.json loading, the kubeconfig merge, the write gate's rules, `podspec`,
@@ -18,8 +18,11 @@
   were (`mcp::rules_file`, `settings`, `k8s::gate`...); its gpui and cluster glue stays in the
   app. Keep these crates free of gpui, kube's client and the app's types.
 - **Push through the pre-push hook.** Once per checkout: `git config core.hooksPath scripts/hooks`.
-  Before each push it runs the quick checks CI fails on most, in seconds: `cargo fmt --check`,
-  `typos`, `cargo deny`. Clippy and the tests run on the PR in CI.
+  Before each push it runs CI's PR checks: `cargo fmt --check`, `typos`, `cargo deny`, then
+  clippy (with and without `dev`) and the tests, with half the cores, after any other cargo
+  build, and with a scratch `XDG_CONFIG_HOME` and no kubeconfig. Fix what it finds and push
+  again. Never skip it with `--no-verify`; `PRE_PUSH_QUICK=1` (only the checks that don't
+  compile) is for a push that changes no code, such as docs.
 - **Use at most half the machine's cores.** Set the job count on every cargo command
   that compiles (build, run, test, clippy, check, doc):
 
