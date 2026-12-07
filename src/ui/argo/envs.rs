@@ -212,14 +212,10 @@ pub fn environments(
     let mut product: Vec<HashSet<String>> = vec![HashSet::new(); groups.len()];
     for (project, envs) in &by_project {
         let all: Vec<&[EnvImage]> = envs.iter().map(|&e| images[e].as_slice()).collect();
+        let named = |r: &str| environments::named_after(r, project);
         let mut own = environments::differing(&all);
-        own.extend(
-            all.iter()
-                .flat_map(|i| i.iter())
-                .filter(|i| environments::named_after(&i.repo, project))
-                .map(|i| i.repo.clone()),
-        );
-        let own = environments::product_folder(&own, all.iter().flat_map(|i| i.iter()).map(|i| i.repo.as_str()));
+        own.extend(all.iter().flat_map(|i| i.iter()).filter(|i| named(&i.repo)).map(|i| i.repo.clone()));
+        let own = environments::product_folder(&own, named, all.iter().flat_map(|i| i.iter()).map(|i| i.repo.as_str()));
         for &e in envs {
             product[e].clone_from(&own);
         }
@@ -249,7 +245,10 @@ pub fn environments(
             let last_sync =
                 summaries().filter_map(|a| a.operation.as_ref()?.2.as_deref()?.parse::<jiff::Timestamp>().ok()).max();
             let images: Vec<(bool, EnvImage)> =
-                environments::product_first(&images, &product).into_iter().map(|(own, i)| (own, i.clone())).collect();
+                environments::product_first(&images, &product, |r| environments::named_after(r, &project))
+                    .into_iter()
+                    .map(|(own, i)| (own, i.clone()))
+                    .collect();
             let mut search: Vec<String> = Vec::new();
             for (i, _) in &members {
                 let a = &apps[*i];

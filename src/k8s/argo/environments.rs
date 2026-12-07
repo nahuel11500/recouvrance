@@ -271,25 +271,42 @@ pub fn differing(envs: &[&[EnvImage]]) -> HashSet<String> {
 /// every image of the registry folder that holds the most of `own`
 /// (`docker.example.com/acme/shop/`), those the same everywhere included (a helper built with
 /// the product), and none outside it (a third-party image whose tag differs in one environment,
-/// `postgres` in a review app, isn't one). `own` as it is when none of it sits in a folder, or
-/// when two folders hold as many of it.
-pub fn product_folder<'a>(own: &HashSet<String>, all: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
+/// `postgres` in a review app, isn't one). When several folders hold as many of it, the one
+/// that holds images named after the product (`named`, see `named_after`) and the others don't
+/// (an exporter's tag drifting as much as the product's). `own` as it is when none of it sits
+/// in a folder, or when that still leaves two.
+pub fn product_folder<'a>(
+    own: &HashSet<String>,
+    named: impl Fn(&str) -> bool,
+    all: impl IntoIterator<Item = &'a str>,
+) -> HashSet<String> {
     let folder = |repo: &str| repo.rsplit_once('/').map(|(f, _)| f.to_string());
-    let mut count: BTreeMap<String, usize> = BTreeMap::new();
-    for f in own.iter().filter_map(|r| folder(r)) {
-        *count.entry(f).or_default() += 1;
+    // Folder → (images of `own` in it, whether one of them is named after the product).
+    let mut count: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+    for r in own {
+        if let Some(f) = folder(r) {
+            let c = count.entry(f).or_default();
+            c.0 += 1;
+            c.1 |= named(r);
+        }
     }
-    let best = count.values().max().copied().unwrap_or(0);
-    let mut top = count.into_iter().filter(|(_, n)| *n == best).map(|(f, _)| f);
+    let best = count.values().max().copied().unwrap_or_default();
+    let mut top = count.into_iter().filter(|(_, c)| *c == best).map(|(f, _)| f);
     let (Some(home), None) = (top.next(), top.next()) else { return own.clone() };
     all.into_iter().filter(|r| folder(r).as_deref() == Some(home.as_str())).map(String::from).collect()
 }
 
-/// An environment's images, the product's (`product`) first: (whether it is the product's,
-/// the image).
-pub fn product_first<'a>(images: &'a [EnvImage], product: &HashSet<String>) -> Vec<(bool, &'a EnvImage)> {
+/// An environment's images, the product's (`product`) first, and among them those named after
+/// it (`named`, see `named_after`) before those only found to be its own (an image whose tags
+/// differ between its environments may still be a third party's): (whether it is the
+/// product's, the image). By component within each.
+pub fn product_first<'a>(
+    images: &'a [EnvImage],
+    product: &HashSet<String>,
+    named: impl Fn(&str) -> bool,
+) -> Vec<(bool, &'a EnvImage)> {
     let mut out: Vec<(bool, &EnvImage)> = images.iter().map(|i| (product.contains(&i.repo), i)).collect();
-    out.sort_by_key(|(own, _)| !own);
+    out.sort_by_cached_key(|(own, i)| (!own, !(*own && named(&i.repo))));
     out
 }
 
@@ -508,14 +525,51 @@ mod tests {
         // postgres differs in a review environment: it isn't the product's; tls_server, the same
         // everywhere, is, beside the others in their folder.
         let own = set(&[&zen, &admin, "postgres"]);
-        assert_eq!(product_folder(&own, all), set(&[&zen, &admin, &tls]));
+        let none = |_: &str| false;
+        assert_eq!(product_folder(&own, none, all), set(&[&zen, &admin, &tls]));
         // One folder, one image: its folder still.
-        assert_eq!(product_folder(&set(&[&zen]), all), set(&[&zen, &admin, &tls]));
+        assert_eq!(product_folder(&set(&[&zen]), none, all), set(&[&zen, &admin, &tls]));
         // No folder, or two folders holding as many: as found.
-        assert_eq!(product_folder(&set(&["postgres"]), all), set(&["postgres"]));
+        assert_eq!(product_folder(&set(&["postgres"]), none, all), set(&["postgres"]));
         let two = set(&[&zen, "docker.example.com/acme/devops/mayo"]);
-        assert_eq!(product_folder(&two, all), two);
-        assert!(product_folder(&HashSet::new(), all).is_empty());
+        assert_eq!(product_folder(&two, none, all), two);
+        assert!(product_folder(&HashSet::new(), none, all).is_empty());
+        // Two folders holding as many, one with an image named after the product: that one.
+        let zen_named = |r: &str| named_after(r, "zen");
+        assert_eq!(product_folder(&two, zen_named, all), set(&[&zen, &admin, &tls]));
+    }
+
+    /// A third-party image whose tag drifts between the environments as much as the product's
+    /// (an exporter) comes after the product's own, named after it, whatever their names'
+    /// order; and where it sits alone in its folder, it isn't the product's.
+    #[test]
+    fn images_named_after_the_product_come_before_those_that_only_differ() {
+        let env = |web: &str, exporter: &str| {
+            images(
+                [
+                    format!("registry.example.com/team/shop-web:{web}"),
+                    format!("quay.example.com/exporters/json-exporter:{exporter}"),
+                    "docker.io/library/redis:7.2".to_string(),
+                ]
+                .iter()
+                .map(String::as_str),
+            )
+        };
+        let (a, b) = (env("1.4.0", "v0.7.0"), env("1.3.0", "v0.6.0"));
+        let named = |r: &str| named_after(r, "shop");
+        let own = differing(&[&a, &b]);
+        assert_eq!(own.len(), 2, "both drift: {own:?}");
+        let firsts = |product: &HashSet<String>| {
+            product_first(&a, product, named).into_iter().map(|(own, i)| (own, i.component.clone())).collect::<Vec<_>>()
+        };
+        // Both taken as the product's: the one named after it first.
+        let s = |o: bool, c: &str| (o, c.to_string());
+        assert_eq!(firsts(&own), [s(true, "shop-web"), s(true, "json-exporter"), s(false, "redis")]);
+        // Each alone in its folder: the named one's folder is the product's.
+        let all: Vec<&str> = a.iter().map(|i| i.repo.as_str()).collect();
+        let product = product_folder(&own, named, all);
+        assert_eq!(product, HashSet::from(["registry.example.com/team/shop-web".to_string()]));
+        assert_eq!(firsts(&product), [s(true, "shop-web"), s(false, "json-exporter"), s(false, "redis")]);
     }
 
     #[test]
@@ -530,7 +584,7 @@ mod tests {
         let (a, b) = (env("1.4.0"), env("main-77b324b"));
         let product = differing(&[&a, &b]);
         assert_eq!(product, HashSet::from(["r.example/shop/api".to_string()]));
-        assert_eq!(product_first(&a, &product)[0].1.component, "api");
+        assert_eq!(product_first(&a, &product, |r| named_after(r, "shop"))[0].1.component, "api");
         assert!(on_tag(&a, &product) && !on_tag(&b, &product));
         // One environment alone: all its images say.
         assert!(on_tag(&env("2.0.0")[1..], &HashSet::new()));

@@ -1059,17 +1059,29 @@ impl ArgoView {
         let badges = state_badges(i, env.state, cx);
         let indent = INDENT * self.group_depth() as f32;
         let (shown, more, tip) = image_summary(env);
-        let images = h_flex()
-            .id(("argo-images", i))
-            .gap_2()
+        // The chips on one line, cut at a whole chip: those past the cell's width wrap onto a
+        // second line, which isn't shown (the tooltip still names them); the first one, alone
+        // when even it doesn't fit, ends its tag with an ellipsis.
+        let chips = h_flex()
+            .flex_1()
+            .min_w_0()
+            .flex_wrap()
+            .gap_x_2()
+            .h(px(IMAGE_LINE))
+            .line_height(px(IMAGE_LINE))
             .overflow_hidden()
             .children(shown.into_iter().map(|(component, tag)| {
                 h_flex()
                     .gap_1()
-                    .flex_none()
-                    .child(div().text_xs().text_color(muted).child(component))
-                    .child(div().font_family(theme.mono_font_family.clone()).text_xs().child(tag))
-            }))
+                    .min_w_0()
+                    .child(div().flex_none().text_xs().text_color(muted).child(component))
+                    .child(div().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_xs().child(tag))
+            }));
+        let images = h_flex()
+            .id(("argo-images", i))
+            .gap_2()
+            .overflow_hidden()
+            .child(chips)
             .when(more > 0, |d| d.child(div().flex_none().text_xs().text_color(muted).child(format!("+{more}"))))
             .when(!tip.is_empty(), |d| {
                 d.tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
@@ -1499,6 +1511,9 @@ fn state_badges(i: usize, s: envs::State, cx: &App) -> Div {
             )
         })
 }
+
+/// The height of a row's line of image chips (`text_xs`), the second line hidden.
+const IMAGE_LINE: f32 = 18.;
 
 /// An environment's images on its row: the product's first, at most `IMAGES_SHOWN` (component,
 /// short tag; the newest when it runs several), how many more, and what the tooltip says
