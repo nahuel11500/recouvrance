@@ -16,7 +16,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -178,6 +178,14 @@ impl ArgoView {
     pub(super) fn open_deployed(&mut self, k: &Key, res: Res, cx: &mut Context<Self>) {
         let Some(context) = self.find(k).and_then(|a| a.on.clone()) else { return };
         cx.emit(OpenOn { context, res });
+    }
+
+    /// Open `res`, a row of a list dialog (a pod), on the cluster the Application shown deploys
+    /// to: the dialogs close, its page opens.
+    pub(super) fn open_from_list(&mut self, res: Res, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(k) = self.dashboard.as_ref().and_then(|d| d.current().cloned()) else { return };
+        window.close_all_dialogs(cx);
+        self.open_deployed(&k, res, cx);
     }
 
     /// When a sync by hand can start, under the sync windows of the Application `k`'s project.

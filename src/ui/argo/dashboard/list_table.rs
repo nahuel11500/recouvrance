@@ -1,7 +1,8 @@
 //! The tables of the list dialogs (Pods, CronJobs): gpui-kit's table, as the resource pages
 //! have it, so each column can be made wider or narrower with the mouse, its edge dragged in
 //! the header. The widths stay while the environment's page is open: the rows change with
-//! each read, the columns don't.
+//! each read, the columns don't. A row can open an object: a click on a pod's row opens its
+//! page in the app (`ArgoView::open_from_list`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -73,7 +74,9 @@ pub(super) struct Col(pub &'static str, pub &'static str, pub f32);
 pub(super) struct ListTable {
     columns: Vec<Col>,
     rows: Vec<Vec<Cell>>,
-    /// The page, for `Open` (the Events & logs panel is its own).
+    /// What a click on each row opens in the app, on the cluster it deploys to (None: nothing).
+    opens: Vec<Option<Res>>,
+    /// The page, for `Open` (the Events & logs panel is its own) and the rows that open.
     argo: WeakEntity<ArgoView>,
 }
 
@@ -86,7 +89,7 @@ impl ListTable {
         cx: &mut App,
     ) -> Entity<TableState<Self>> {
         cx.new(|cx| {
-            TableState::new(Self { columns, rows: Vec::new(), argo }, window, cx)
+            TableState::new(Self { columns, rows: Vec::new(), opens: Vec::new(), argo }, window, cx)
                 .row_selectable(false)
                 .col_movable(false)
                 .sortable(false)
@@ -106,6 +109,17 @@ impl TableDelegate for ListTable {
     fn column(&self, col_ix: usize, _: &App) -> Column {
         let Col(key, name, width) = self.columns[col_ix];
         Column::new(key, name).width(px(width)).min_width(px(40.))
+    }
+
+    /// A row that opens an object: the pointer over it, a click opens it.
+    fn render_tr(&mut self, row_ix: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        let tr = div().id(("row", row_ix));
+        let Some(res) = self.opens.get(row_ix).cloned().flatten() else { return tr };
+        let argo = self.argo.clone();
+        tr.cursor_pointer().on_click(move |_, window, cx| {
+            let res = res.clone();
+            let _ = argo.update(cx, |a, cx| a.open_from_list(res, window, cx));
+        })
     }
 
     fn render_td(
@@ -166,13 +180,21 @@ impl TableDelegate for ListTable {
     }
 }
 
-/// The table of `state`, holding `rows`: set when they changed (the widths the user gave the
-/// columns stay), as high as its rows up to `ROWS_SEEN`, then it scrolls.
-pub(super) fn list_table(state: &Entity<TableState<ListTable>>, rows: Vec<Vec<Cell>>, cx: &mut App) -> Div {
+/// The table of `state`, holding `rows`, a click on each opening what `opens` says for it
+/// (empty: none opens): set when they changed (the widths the user gave the columns stay), as
+/// high as its rows up to `ROWS_SEEN`, then it scrolls.
+pub(super) fn list_table(
+    state: &Entity<TableState<ListTable>>,
+    rows: Vec<Vec<Cell>>,
+    opens: Vec<Option<Res>>,
+    cx: &mut App,
+) -> Div {
     let seen = rows.len().clamp(1, ROWS_SEEN);
     state.update(cx, |t, cx| {
-        if t.delegate().rows != rows {
-            t.delegate_mut().rows = rows;
+        let d = t.delegate_mut();
+        if d.rows != rows || d.opens != opens {
+            d.rows = rows;
+            d.opens = opens;
             cx.notify();
         }
     });
