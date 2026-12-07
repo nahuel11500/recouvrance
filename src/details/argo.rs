@@ -92,14 +92,19 @@ pub(crate) fn confirm_api_action(
 }
 
 /// What a page adds to an action's dialog: its title, its note, what it shows under them (the
-/// versions a rollback changes), and a name to type (a production environment's) in place of
-/// the server's protection.
+/// versions a rollback changes), a name to type (a production environment's) in place of the
+/// server's protection, and its buttons' words: the action's (`ok`, a verb and its object, and
+/// `danger` when it interrupts or destroys) and the one that leaves without acting (`cancel`,
+/// never a bare "Cancel" when the action itself stops something: "Keep syncing").
 #[derive(Clone, Default)]
 pub(crate) struct Extra {
     pub title: Option<String>,
     pub note: Option<String>,
     pub body: Option<Body>,
     pub typed: Option<String>,
+    pub ok: Option<String>,
+    pub cancel: Option<String>,
+    pub danger: bool,
 }
 
 /// What a dialog shows under its note, drawn each time it is.
@@ -210,6 +215,8 @@ fn confirm_api(
         None => Guard::protected(&server_name, window, cx),
     };
     let body = extra.body.clone();
+    let ok: SharedString = extra.ok.clone().map_or_else(|| label.into(), Into::into);
+    let (cancel, danger) = (extra.cancel.clone(), extra.danger);
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let (endpoint, ns, name, call, guard) =
             (endpoint.clone(), ns.clone(), name.clone(), call.clone(), guard.clone());
@@ -217,29 +224,34 @@ fn confirm_api(
         if let Some(body) = &body {
             alert = alert.child(body(cx));
         }
-        alert
-            .child(confirm_with(&cmd, guard.as_ref(), &RunAs::default(), cx))
-            .confirm_buttons(label, false, guard.as_ref())
-            .on_ok(move |_, window, cx| {
-                if !guard_ok(guard.as_ref(), cx) {
-                    return false;
-                }
-                // Asked with write mode on, but it may have been turned off since.
-                if !super::writes_still_on(window, cx) {
-                    return true;
-                }
-                let write = api::act(endpoint.clone(), ns.clone(), name.clone(), call.clone());
-                window
-                    .spawn(cx, async move |cx| {
-                        let result = write.await;
-                        let _ = cx.update(|window, cx| match result {
-                            Ok(msg) => window.push_notification(Notification::success(msg), cx),
-                            Err(e) => window.push_notification(Notification::error(format!("{label} failed: {e}")), cx),
-                        });
-                    })
-                    .detach();
-                true
-            })
+        let mut alert = alert.child(confirm_with(&cmd, guard.as_ref(), &RunAs::default(), cx)).confirm_buttons(
+            ok.clone(),
+            danger,
+            guard.as_ref(),
+        );
+        if let Some(cancel) = &cancel {
+            alert = alert.cancel_text(cancel.clone());
+        }
+        alert.on_ok(move |_, window, cx| {
+            if !guard_ok(guard.as_ref(), cx) {
+                return false;
+            }
+            // Asked with write mode on, but it may have been turned off since.
+            if !super::writes_still_on(window, cx) {
+                return true;
+            }
+            let write = api::act(endpoint.clone(), ns.clone(), name.clone(), call.clone());
+            window
+                .spawn(cx, async move |cx| {
+                    let result = write.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(msg) => window.push_notification(Notification::success(msg), cx),
+                        Err(e) => window.push_notification(Notification::error(format!("{label} failed: {e}")), cx),
+                    });
+                })
+                .detach();
+            true
+        })
     });
 }
 

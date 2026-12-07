@@ -77,18 +77,84 @@ fn field(text: &str, min: u32, max: u32, names: &[&str]) -> Result<(u64, bool), 
     Ok((bits, star))
 }
 
+/// The five fields of `text`, its descriptor (`@daily`) written out.
+fn expanded(text: &str) -> Result<&str, String> {
+    Ok(match text.to_ascii_lowercase().as_str() {
+        "@yearly" | "@annually" => "0 0 1 1 *",
+        "@monthly" => "0 0 1 * *",
+        "@weekly" => "0 0 * * 0",
+        "@daily" | "@midnight" => "0 0 * * *",
+        "@hourly" => "0 * * * *",
+        _ if text.starts_with('@') => return Err(format!("`{text}` is not a schedule this reads")),
+        _ => text,
+    })
+}
+
+/// The schedule `text` in words, when it is a common one: `every minute`, `every 15 min`,
+/// `every hour at :25`, `every 6 h at :00`, `every day at 03:00`, `weekdays at 08:00`,
+/// `every Monday at 08:00`, `every month on the 1st at 00:00`; None for the others.
+///
+/// The time is said in `local`, from `next`, the next time it fires in its own zone. One tied
+/// to days whose day isn't the same in `local` (a weekday schedule at 23:30 UTC, past
+/// midnight in Paris) is None too: its days would be wrong.
+pub fn in_words(text: &str, next: &ZonedDateTime, local: &jiff::tz::TimeZone) -> Option<String> {
+    let fields: Vec<&str> = expanded(text.trim()).ok()?.split_whitespace().collect();
+    let [minute, hour, day, month, weekday] = fields[..] else { return None };
+    let star = |s: &str| matches!(s, "*" | "?");
+    let one = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let step = |s: &str| {
+        let n = s.strip_prefix("*/").or_else(|| s.strip_prefix("0/"))?;
+        n.parse::<u32>().ok().filter(|n| *n > 1)
+    };
+    if !star(month) {
+        return None;
+    }
+    let at = next.with_time_zone(local.clone());
+    let clock = format!("{:02}:{:02}", at.hour(), at.minute());
+    let same_day = at.date() == next.date();
+    let any_day = star(day) && star(weekday);
+    let weekday_up = weekday.to_ascii_uppercase();
+    Some(if star(minute) && star(hour) && any_day {
+        "every minute".to_string()
+    } else if let Some(n) = step(minute).filter(|_| star(hour) && any_day) {
+        format!("every {n} min")
+    } else if one(minute) && star(hour) && any_day {
+        format!("every hour at :{:02}", at.minute())
+    } else if let Some(n) = step(hour).filter(|_| one(minute) && any_day) {
+        format!("every {n} h at :{:02}", at.minute())
+    } else if !(one(minute) && one(hour)) {
+        return None;
+    } else if any_day {
+        format!("every day at {clock}")
+    } else if !same_day {
+        return None;
+    } else if star(day) && matches!(weekday_up.as_str(), "1-5" | "MON-FRI") {
+        format!("weekdays at {clock}")
+    } else if star(day) && (one(weekday) || WEEKDAYS.contains(&weekday_up.as_str())) {
+        format!("every {:?} at {clock}", at.weekday())
+    } else if one(day) && star(weekday) {
+        format!("every month on the {} at {clock}", ordinal(at.day()))
+    } else {
+        return None;
+    })
+}
+
+/// `1st`, `2nd`, `3rd`, `4th`, `11th`, `21st`...
+fn ordinal(n: i8) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
 impl Cron {
     pub fn parse(text: &str) -> Result<Self, String> {
         let text = text.trim();
-        let expanded = match text.to_ascii_lowercase().as_str() {
-            "@yearly" | "@annually" => "0 0 1 1 *",
-            "@monthly" => "0 0 1 * *",
-            "@weekly" => "0 0 * * 0",
-            "@daily" | "@midnight" => "0 0 * * *",
-            "@hourly" => "0 * * * *",
-            _ if text.starts_with('@') => return Err(format!("`{text}` is not a schedule this reads")),
-            _ => text,
-        };
+        let expanded = expanded(text)?;
         let fields: Vec<&str> = expanded.split_whitespace().collect();
         let [minute, hour, day, month, weekday] = fields[..] else {
             return Err(format!("`{text}` does not have five fields"));
@@ -232,6 +298,39 @@ mod tests {
     fn prev(cron: &str, from: jiff::civil::DateTime) -> Option<jiff::civil::DateTime> {
         let at = TimeZone::UTC.to_zoned_datetime(from).unwrap();
         Cron::parse(cron).unwrap().prev_before(&at).map(|z| z.datetime())
+    }
+
+    /// A common schedule reads in words, its time in the local zone; one whose days would
+    /// shift there, or an unusual one, doesn't.
+    #[test]
+    fn a_common_schedule_reads_in_words_at_local_time() {
+        let from = date(2026, 11, 24).at(10, 30, 15, 0); // a Tuesday
+        let paris = TimeZone::get("Europe/Paris").unwrap();
+        let words = |cron: &str, local: &TimeZone| {
+            let at = TimeZone::UTC.to_zoned_datetime(from).unwrap();
+            let next = Cron::parse(cron).unwrap().next_after(&at).unwrap();
+            super::in_words(cron, &next, local)
+        };
+        let utc = TimeZone::UTC;
+        assert_eq!(words("* * * * *", &utc).as_deref(), Some("every minute"));
+        assert_eq!(words("*/15 * * * *", &utc).as_deref(), Some("every 15 min"));
+        assert_eq!(words("25 * * * *", &paris).as_deref(), Some("every hour at :25"));
+        assert_eq!(words("@hourly", &utc).as_deref(), Some("every hour at :00"));
+        assert_eq!(words("5 */6 * * *", &utc).as_deref(), Some("every 6 h at :05"));
+        // In UTC on the cluster, an hour later in Paris in November.
+        assert_eq!(words("30 12 * * *", &paris).as_deref(), Some("every day at 13:30"));
+        assert_eq!(words("@daily", &utc).as_deref(), Some("every day at 00:00"));
+        assert_eq!(words("0 8 * * 1-5", &utc).as_deref(), Some("weekdays at 08:00"));
+        assert_eq!(words("0 8 * * MON", &paris).as_deref(), Some("every Monday at 09:00"));
+        assert_eq!(words("0 3 * * 0", &utc).as_deref(), Some("every Sunday at 03:00"));
+        assert_eq!(words("0 0 1 * *", &utc).as_deref(), Some("every month on the 1st at 00:00"));
+        assert_eq!(words("0 4 22 * *", &utc).as_deref(), Some("every month on the 22nd at 04:00"));
+        // Past midnight in Paris: Tuesday to Saturday there, not weekdays.
+        assert_eq!(words("30 23 * * 1-5", &paris), None);
+        assert_eq!(words("30 23 * * *", &paris).as_deref(), Some("every day at 00:30"));
+        for unusual in ["0 8,20 * * *", "0 0 1 jan *", "0-30 * * * *", "0 9 * * 1,3", "0 0 1 * FRI"] {
+            assert_eq!(words(unusual, &utc), None, "{unusual}");
+        }
     }
 
     #[test]

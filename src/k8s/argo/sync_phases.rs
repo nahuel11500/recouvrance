@@ -55,22 +55,6 @@ impl Outcome {
             _ => Self::Syncing,
         }
     }
-
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Syncing => "Syncing",
-            Self::Succeeded => "Succeeded",
-            Self::Failed => "Failed",
-        }
-    }
-
-    pub fn tone(self) -> Tone {
-        match self {
-            Self::Syncing => Tone::Busy,
-            Self::Succeeded => Tone::Good,
-            Self::Failed => Tone::Bad,
-        }
-    }
 }
 
 /// The phases of a sync as the dialog shows them, in the order they run.
@@ -85,15 +69,6 @@ pub enum PhaseName {
 
 impl PhaseName {
     pub const ALL: [Self; 4] = [Self::PreSync, Self::Sync, Self::Rollout, Self::PostSync];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::PreSync => "PreSync",
-            Self::Sync => "Sync",
-            Self::Rollout => "Rollout",
-            Self::PostSync => "PostSync",
-        }
-    }
 
     /// The phase a hook runs in, from Argo CD's phase of its step: a `Sync` hook runs with the
     /// resources, a `SyncFail` one after a failure (shown with `PostSync`'s).
@@ -117,27 +92,6 @@ pub enum PhaseState {
     Pending,
     /// The sync ended before it.
     NotRun,
-}
-
-impl PhaseState {
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::Running => "running",
-            Self::Problem => "problem",
-            Self::Pending => "pending",
-            Self::NotRun => "not run",
-        }
-    }
-
-    pub fn tone(self) -> Tone {
-        match self {
-            Self::Done => Tone::Good,
-            Self::Running => Tone::Busy,
-            Self::Problem => Tone::Bad,
-            Self::Pending | Self::NotRun => Tone::Done,
-        }
-    }
 }
 
 /// A hook of the sync.
@@ -230,6 +184,7 @@ impl Phase {
     }
 
     /// Sync's count: `58 Synced · 0 SyncFailed`, and those not done yet.
+    #[cfg(test)]
     pub fn count(&self) -> String {
         let mut out = format!("{} Synced · {} SyncFailed", self.synced, self.failed.len());
         if self.unfinished > 0 {
@@ -242,7 +197,8 @@ impl Phase {
 /// What a running sync waits for, from its message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
-    /// `healthy state of`, `completion of hook`, `deletion of`.
+    /// `healthy state of`, `completion of hook`, `deletion of hook` (one deleted before it is
+    /// created again), `deletion of`.
     pub what: String,
     pub res: Res,
     /// Others waited for too, and what they are (`resources`, `hooks`).
@@ -258,7 +214,7 @@ impl Waiting {
 }
 
 /// What the waits Argo CD says start with, as it words them.
-const WAITS: [&str; 3] = ["healthy state of ", "completion of hook ", "deletion of "];
+const WAITS: [&str; 4] = ["healthy state of ", "completion of hook ", "deletion of hook ", "deletion of "];
 
 /// What a sync waits for, read from its operation's message: `waiting for healthy state of
 /// apps/Deployment/web and 2 more resources`. The object is `group/kind/name` (the group empty
@@ -401,6 +357,7 @@ impl SyncPhases {
     }
 
     /// `4 min 12 s, usually ~5 min`.
+    #[cfg(test)]
     pub fn duration_text(&self, now: Timestamp) -> Option<String> {
         let took = clock(self.elapsed(now)?);
         Some(match self.usual {
@@ -455,8 +412,8 @@ pub fn of(app: &Value, steps: &[Step], tree: Option<&Value>) -> Option<SyncPhase
     }
     let reached = match outcome {
         Outcome::Succeeded => None,
-        Outcome::Syncing => Some(running_phase(&phases, wait.as_ref(), steps)),
-        Outcome::Failed => Some(failed_phase(&phases, wait.as_ref(), steps)),
+        Outcome::Syncing => Some(running_phase(app, &phases, wait.as_ref(), steps)),
+        Outcome::Failed => Some(failed_phase(app, &phases, wait.as_ref(), steps)),
     };
     for p in &mut phases {
         p.state = match reached {
@@ -503,32 +460,56 @@ fn hook_phase(w: &Waiting, steps: &[Step]) -> Option<PhaseName> {
 }
 
 /// The phase a running sync is in: what it waits for says it, else the last phase that ran.
-fn running_phase(phases: &[Phase], waiting: Option<&Waiting>, steps: &[Step]) -> PhaseName {
+/// Waiting for the health of resources is Rollout only in the last wave: between two waves,
+/// Argo CD still has resources and hooks to apply, so it is still Sync.
+fn running_phase(app: &Value, phases: &[Phase], waiting: Option<&Waiting>, steps: &[Step]) -> PhaseName {
     let post_ran = phases[PhaseName::PostSync as usize].ran();
     if let Some(w) = waiting {
         match w.what.as_str() {
-            "completion of hook" => {
-                if let Some(p) = hook_phase(w, steps) {
-                    return p;
-                }
-            }
+            // A hook not listed yet (deleted before it is created again): where the sync got to.
+            "completion of hook" | "deletion of hook" => return hook_phase(w, steps).unwrap_or_else(|| got_to(phases)),
             "healthy state of" if post_ran => return PhaseName::PostSync,
-            "healthy state of" => return PhaseName::Rollout,
+            "healthy state of" if in_last_wave(app, &w.res) => return PhaseName::Rollout,
             _ => return PhaseName::Sync,
         }
     }
-    last_ran(phases)
+    got_to(phases)
+}
+
+/// Where a running sync got to when what it waits for doesn't say: the last phase something
+/// ran in, `PreSync` when nothing has yet. Never `Rollout`: workloads not healthy may be old news.
+fn got_to(phases: &[Phase]) -> PhaseName {
+    [PhaseName::PostSync, PhaseName::Sync, PhaseName::PreSync]
+        .into_iter()
+        .find(|p| phases[*p as usize].ran())
+        .unwrap_or(PhaseName::PreSync)
+}
+
+/// Whether `res` is in the Application's last wave: no resource it manages has a later one
+/// (`status.resources[].syncWave`, 0 when not said; hooks aren't listed there). One not listed
+/// counts as in it.
+fn in_last_wave(app: &Value, res: &Res) -> bool {
+    let entries = arr(app, "/status/resources");
+    let wave = |r: &Value| r.get("syncWave").and_then(Value::as_i64).unwrap_or(0);
+    let same = |r: &Value| {
+        s(r, "/kind") == Some(res.kind.as_str())
+            && s(r, "/name") == Some(res.name.as_str())
+            && s(r, "/group").unwrap_or_default() == res.group
+            && s(r, "/namespace").is_none_or(|n| n == res.namespace)
+    };
+    let Some(this) = entries.iter().find(|r| same(r)).map(wave) else { return true };
+    entries.iter().filter(|r| r["hook"] != true).map(wave).max().is_none_or(|last| this >= last)
 }
 
 /// The phase a failed sync stopped at: the first with a hook or a resource that failed, else
 /// the one it waited for, else the workloads when one isn't healthy, else the last that ran.
-fn failed_phase(phases: &[Phase], waiting: Option<&Waiting>, steps: &[Step]) -> PhaseName {
+fn failed_phase(app: &Value, phases: &[Phase], waiting: Option<&Waiting>, steps: &[Step]) -> PhaseName {
     let failed = |p: &Phase| !p.failed.is_empty() || p.hooks.iter().any(|h| h.tone == Tone::Bad);
     if let Some(p) = phases.iter().find(|p| failed(p)) {
         return p.name;
     }
     if waiting.is_some() {
-        return running_phase(phases, waiting, steps);
+        return running_phase(app, phases, waiting, steps);
     }
     if phases[PhaseName::Rollout as usize].troubled() {
         return PhaseName::Rollout;

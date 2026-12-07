@@ -9,9 +9,14 @@
 //! with `WWW-Authenticate: Bearer realm=…` gets a pull token from its realm), only https is
 //! used, and a credential never shows in an error.
 //!
+//! When the Docker config has no credentials for the registry, the git tags of the image's
+//! project on a GitLab set up for glab stand for its tags (`git_host::tags`, glab's login):
+//! the newest release is that of the project. A calendar version (`vYY.M.N`) dated a month
+//! before its own name is a typo there and is left out.
+//!
 //! Each answer is kept 5 minutes. When the registry can't be read, the last answer stays,
 //! with why. The date of a newer tag comes from its image's config (`created`), when it can be
-//! read.
+//! read; from GitLab, its commit's date.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -439,7 +444,8 @@ where
 /// What the registry says of a deployed tag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
-    /// The Docker config has no credentials for its registry: not checked.
+    /// The Docker config has no credentials for its registry, and no GitLab set up for glab
+    /// has its project: not checked.
     NoCredentials(String),
     /// No release tag is newer.
     Latest,
@@ -459,6 +465,8 @@ pub struct Check {
     pub stale: Option<String>,
     /// When it was read.
     pub at: jiff::Timestamp,
+    /// Where: the image's registry (its host), or `GitLab` (its project's git tags).
+    pub from: String,
 }
 
 /// Check `repo` (an image repository) at the tag `deployed`, with the credentials `creds`, by
@@ -484,6 +492,50 @@ where
     })
 }
 
+/// What the git tags of the image's project say of `deployed`: its newest release tag newer
+/// than it (compared as numbers, as in a registry), dated by its commit. A calendar version
+/// dated a month before its own name (`v26.11.15` made in January 2026) is a typo and left
+/// out.
+pub fn from_git_tags(tags: &[crate::git_host::Tag], deployed: &str) -> Status {
+    let version: Version = release::version_of(deployed);
+    if !version.numeric() {
+        return Status::NotAVersion;
+    }
+    let kept: Vec<&crate::git_host::Tag> = tags.iter().filter(|t| !before_its_name(t)).collect();
+    match release::newest(kept.iter().map(|t| t.name.as_str()), &version) {
+        None => Status::Latest,
+        Some((tag, v)) => {
+            let published = kept.iter().find(|t| t.name == tag).and_then(|t| t.created);
+            Status::Newer { tag, version: v.text, published }
+        }
+    }
+}
+
+/// A tag named as a calendar version (`v26.11.15`: 2026, November) whose commit was made more
+/// than a month before: a typo in its name. A release is often tagged late in the month
+/// before its name's, so that month counts. Only a name whose year is within one of its
+/// commit's reads as a date: `v27.1.0` made in 2024 is a plain version.
+fn before_its_name(t: &crate::git_host::Tag) -> bool {
+    let Some(created) = t.created else { return false };
+    let body = t.name.strip_prefix(['v', 'V']).unwrap_or(&t.name);
+    let mut parts = body.split(['.', '-']);
+    let (Some(Ok(year)), Some(Ok(month))) = (parts.next().map(str::parse::<i64>), parts.next().map(str::parse::<i64>))
+    else {
+        return false;
+    };
+    if !(20..=99).contains(&year) || !(1..=12).contains(&month) {
+        return false;
+    }
+    let made = jiff::tz::Offset::UTC.to_datetime(created);
+    let made_year = i64::from(made.year());
+    if (2000 + year - made_year).abs() > 1 {
+        return false;
+    }
+    let named = (2000 + year) * 12 + month - 1;
+    let made = made_year * 12 + i64::from(made.month()) - 1;
+    named > made + 1
+}
+
 type Cache = HashMap<(String, String), (Check, Instant)>;
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 /// Answers kept, at most.
@@ -499,20 +551,20 @@ pub fn known(repo: &str, deployed: &str) -> (Option<Check>, bool) {
     }
 }
 
-/// Keep what reading `key` gave: an answer replaces the one kept; a failure keeps the last
-/// answer, saying why.
-fn keep(key: (String, String), read: Result<Status, String>) {
+/// Keep what reading `key` from `from` gave: an answer replaces the one kept; a failure
+/// keeps the last answer, saying why.
+fn keep(key: (String, String), from: String, read: Result<Status, String>) {
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     if cache.len() >= KEPT && !cache.contains_key(&key) {
         cache.clear();
     }
     let now = jiff::Timestamp::now();
     let check = match (read, cache.get(&key)) {
-        (Ok(status), _) => Check { status, stale: None, at: now },
+        (Ok(status), _) => Check { status, stale: None, at: now, from },
         (Err(why), Some((last, _))) if !matches!(last.status, Status::Failed(_)) => {
-            Check { status: last.status.clone(), stale: Some(why), at: last.at }
+            Check { status: last.status.clone(), stale: Some(why), at: last.at, from: last.from.clone() }
         }
-        (Err(why), _) => Check { status: Status::Failed(why), stale: None, at: now },
+        (Err(why), _) => Check { status: Status::Failed(why), stale: None, at: now, from },
     };
     cache.insert(key, (check, Instant::now()));
 }
@@ -521,7 +573,7 @@ fn keep(key: (String, String), read: Result<Status, String>) {
 /// made-up example.
 #[cfg(feature = "dev")]
 pub fn pretend(repo: &str, deployed: &str, status: Status) {
-    keep((repo.to_string(), deployed.to_string()), Ok(status));
+    keep((repo.to_string(), deployed.to_string()), registry_of(repo).0, Ok(status));
 }
 
 /// Check each of `images` (repository, tag deployed) not checked within [`KEPT_FOR`], one
@@ -534,14 +586,24 @@ pub async fn check(images: Vec<(String, String)>) {
                 continue;
             }
             let (host, _) = registry_of(&repo);
-            let read = match creds(&host).await {
-                None => Ok(Status::NoCredentials(host)),
-                Some(c) => tokio::time::timeout(TIMEOUT * 3, check_with(&repo, &tag, &c, &get))
-                    .await
-                    .unwrap_or_else(|_| Err(format!("{host} did not answer within {} s", (TIMEOUT * 3).as_secs())))
-                    .map_err(|e| c.hide(e)),
+            let wait = |what: &str| format!("{what} did not answer within {} s", (TIMEOUT * 3).as_secs());
+            let (from, read) = match creds(&host).await {
+                // No login for the registry: its project's git tags on the GitLab that claims
+                // the registry, with glab's (none claims it: nothing is asked).
+                None => match tokio::time::timeout(TIMEOUT * 3, crate::git_host::tags(&repo)).await {
+                    Ok(None) => (host.clone(), Ok(Status::NoCredentials(host))),
+                    Ok(Some(read)) => ("GitLab".to_string(), read.map(|(_, tags)| from_git_tags(&tags, &tag))),
+                    Err(_) => ("GitLab".to_string(), Err(wait("GitLab"))),
+                },
+                Some(c) => (
+                    host.clone(),
+                    tokio::time::timeout(TIMEOUT * 3, check_with(&repo, &tag, &c, &get))
+                        .await
+                        .unwrap_or_else(|_| Err(wait(&host)))
+                        .map_err(|e| c.hide(e)),
+                ),
             };
-            keep((repo, tag), read);
+            keep((repo, tag), from, read);
         }
         Ok::<(), anyhow::Error>(())
     };
@@ -706,14 +768,15 @@ mod tests {
     #[test]
     fn a_failed_read_keeps_the_last_answer() {
         let key = ("registry.example.com/test/keep".to_string(), "1.0.0".to_string());
-        keep(key.clone(), Ok(Status::Latest));
-        keep(key.clone(), Err("can't reach registry.example.com".into()));
+        keep(key.clone(), "GitLab".into(), Ok(Status::Latest));
+        keep(key.clone(), "registry.example.com".into(), Err("can't reach registry.example.com".into()));
         let (c, _) = known(&key.0, &key.1);
         let c = c.unwrap();
         assert_eq!(c.status, Status::Latest);
         assert_eq!(c.stale.as_deref(), Some("can't reach registry.example.com"));
+        assert_eq!(c.from, "GitLab", "the answer kept says where it was read");
         let fresh = ("registry.example.com/test/never".to_string(), "1.0.0".to_string());
-        keep(fresh.clone(), Err("down".into()));
+        keep(fresh.clone(), "registry.example.com".into(), Err("down".into()));
         assert_eq!(known(&fresh.0, &fresh.1).0.unwrap().status, Status::Failed("down".into()));
         assert!(known("registry.example.com/test/unknown", "1").1, "never read: to read");
     }
@@ -722,16 +785,16 @@ mod tests {
     fn an_answer_is_kept_for_a_while_beside_the_others() {
         let a = ("registry.example.com/test/kept-a".to_string(), "1".to_string());
         let b = ("registry.example.com/test/kept-b".to_string(), "1".to_string());
-        keep(a.clone(), Ok(Status::Latest));
-        keep(b.clone(), Ok(Status::NotAVersion));
-        keep(a, Ok(Status::Latest));
+        keep(a.clone(), "registry.example.com".into(), Ok(Status::Latest));
+        keep(b.clone(), "registry.example.com".into(), Ok(Status::NotAVersion));
+        keep(a, "registry.example.com".into(), Ok(Status::Latest));
         let (got, stale) = known(&b.0, &b.1);
         assert_eq!(got.map(|c| c.status), Some(Status::NotAVersion));
         assert!(!stale, "just read: not to read again");
         // A failure after a failure says the new one.
         let c = ("registry.example.com/test/kept-c".to_string(), "1".to_string());
-        keep(c.clone(), Err("first".into()));
-        keep(c.clone(), Err("second".into()));
+        keep(c.clone(), "registry.example.com".into(), Err("first".into()));
+        keep(c.clone(), "registry.example.com".into(), Err("second".into()));
         let got = known(&c.0, &c.1).0.unwrap();
         assert_eq!((got.status, got.stale), (Status::Failed("second".into()), None));
     }
@@ -754,5 +817,67 @@ mod tests {
         assert!(tags_of(br#"{"tags": null}"#).is_err());
         assert_eq!(host_of("https://ghcr.io/v2/team/web/tags/list"), "ghcr.io");
         assert_eq!(MAX_BYTES, 8 << 20);
+    }
+
+    fn tag(name: &str, created: &str) -> crate::git_host::Tag {
+        crate::git_host::Tag { name: name.into(), created: created.parse().ok() }
+    }
+
+    /// From a project's git tags: the newest release newer than the image's tag, dated by its
+    /// commit; none newer is the latest; a tag that isn't a release, or a calendar version
+    /// dated a month before its name, doesn't count.
+    #[test]
+    fn a_project_s_git_tags_say_whether_the_image_is_the_newest_release() {
+        let tags = [
+            tag("v26.11.36", "2026-11-29T10:00:00Z"),
+            tag("v26.11.37", "2026-11-30T16:40:00Z"),
+            tag("v26.11.38-rc.1", "2026-11-30T18:00:00Z"),
+            tag("v26.12.1", "2026-10-30T19:00:00Z"),
+            tag("before-refactor", "2026-11-30T20:00:00Z"),
+        ];
+        let deployed = "v26-11-36-f75a7804517b4e6eaf78ac670d829920a1b31a8b";
+        assert_eq!(
+            from_git_tags(&tags, deployed),
+            Status::Newer {
+                tag: "v26.11.37".into(),
+                version: "v26.11.37".into(),
+                published: "2026-11-30T16:40:00Z".parse().ok(),
+            },
+            "v26.12.1 was made in October: a typo, left out; the rc isn't a release"
+        );
+        assert_eq!(from_git_tags(&tags, "v26-11-37-f75a7804517b4e6eaf78ac670d829920a1b31a8b"), Status::Latest);
+        assert_eq!(from_git_tags(&tags, "main-f75a7804"), Status::NotAVersion);
+        assert_eq!(from_git_tags(&[], deployed), Status::Latest, "no tag: nothing newer");
+        // A release tagged late in the month before its name's counts.
+        let late = tag("v26.12.1", "2026-11-30T19:00:00Z");
+        assert_eq!(
+            from_git_tags(&[late], deployed),
+            Status::Newer {
+                tag: "v26.12.1".into(),
+                version: "v26.12.1".into(),
+                published: "2026-11-30T19:00:00Z".parse().ok()
+            }
+        );
+        let newest = |s: Status| match s {
+            Status::Newer { tag, .. } => Some(tag),
+            _ => None,
+        };
+        let new_year = tag("v27.1.1", "2026-12-31T19:00:00Z");
+        assert_eq!(newest(from_git_tags(&[new_year], "v26.12.1")).as_deref(), Some("v27.1.1"));
+        // A plain version whose major reads as a year far from its commit's: not a date.
+        let semver = tag("v27.1.0", "2024-03-01T00:00:00Z");
+        assert_eq!(newest(from_git_tags(&[semver], "v26.4.0")).as_deref(), Some("v27.1.0"));
+        // A calendar version two months ahead of its commit, even across a year: a typo.
+        let typo = tag("v27.1.1", "2026-11-15T00:00:00Z");
+        assert_eq!(from_git_tags(&[typo], "v26.11.1"), Status::Latest);
+        // Not a calendar version: no month to compare, never a typo.
+        assert_eq!(
+            from_git_tags(&[tag("1.5.1", "2020-01-01T00:00:00Z")], "1.4.1"),
+            Status::Newer {
+                tag: "1.5.1".into(),
+                version: "1.5.1".into(),
+                published: "2020-01-01T00:00:00Z".parse().ok()
+            }
+        );
     }
 }

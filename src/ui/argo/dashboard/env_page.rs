@@ -9,6 +9,8 @@
 //! anything; the views under them are tabs, so that what acts and what only shows don't look
 //! alike.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -21,12 +23,14 @@ use jiff::Timestamp;
 
 use super::super::{ArgoView, Key, Offers};
 use super::{Dashboard, card, chip, link, with_tip};
-use crate::details::{ArgoAction, OpenOn};
+use crate::details::{ArgoAction, ArgoExtra, OpenOn};
 use crate::k8s;
 use crate::k8s::argo::dashboard::{Cards, Category, Node, SyncRow, health_tone, sections};
 use crate::k8s::argo::diagnosis::{Res, span_text};
+use crate::k8s::argo::sync_phases::{PhaseName, SyncPhases};
+use crate::k8s::argo::sync_waves::{Member, Stage, SyncWaves, Wave, kind_count};
 use crate::k8s::argo::windows::{NextSync, Planner, SyncWindow};
-use crate::k8s::argo::{short_revision, steps};
+use crate::k8s::argo::{environments, short_revision, steps};
 use crate::status::Tone;
 use crate::ui::ToneColor as _;
 use crate::ui::selectable::selectable;
@@ -119,6 +123,23 @@ pub(super) fn window_status(
     (text, tone, tip)
 }
 
+/// A menu entry: what it does, and under it, smaller, what that means (in place of a tooltip).
+fn menu_entry_text(label: &str, what: &str, cx: &App) -> Div {
+    v_flex()
+        .py_0p5()
+        .child(label.to_string())
+        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(what.to_string()))
+}
+
+/// A menu entry that destroys: what it does in red, and under it what that means.
+fn danger_entry_text(label: &str, what: &str, cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .py_0p5()
+        .child(div().text_color(theme.danger).child(label.to_string()))
+        .child(div().text_xs().text_color(theme.muted_foreground).child(what.to_string()))
+}
+
 /// A time as the page says it: the local date and hour, and how long ago.
 fn stamp(t: Timestamp) -> String {
     let at = t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M:%S").to_string();
@@ -146,19 +167,6 @@ impl ArgoView {
         cx.notify();
     }
 
-    /// Open the sync page for the Application shown, or (`all`) every one of the environment.
-    fn sync_from_page(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = &self.dashboard else { return };
-        let keys: Vec<Key> = if all { d.members.clone() } else { d.current().cloned().into_iter().collect() };
-        let apps = keys.iter().filter_map(|k| self.find(k).cloned()).collect();
-        // Its confirmation says the versions before and after (the Application shown).
-        let versions = self.sync_versions();
-        self.sync_apps(apps, 0, window, cx);
-        if let Some(g) = &mut self.sync {
-            g.set_versions(versions);
-        }
-    }
-
     /// Confirm, then delete the Application `k` by Argo CD's API (see `confirm_api_delete`).
     fn delete_app(&mut self, k: &Key, cascade: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(a) = self.find(k).cloned() else { return };
@@ -180,51 +188,86 @@ impl ArgoView {
         Some((rows.fleet.sync_window(a, &mut plan, true), rows.now))
     }
 
-    /// Under the title, two rows that don't look alike: the actions on the Application shown
-    /// (and Sync environment… on all of them), bordered buttons of normal size, each saying on
-    /// hover what it does and whether it deploys anything, with the sync windows' state as a
-    /// labelled status; then the views, as tabs.
+    /// Under the title, two rows that don't look alike: the actions on the Application shown,
+    /// each named after what it does (a verb and its object, `…` when it asks first), then the
+    /// views, as tabs. One primary action: Sync N changes… (Sync again… with nothing to sync),
+    /// or Stop the sync… while one runs; Roll back… next to it, with why it can't when it
+    /// can't; Refresh from git and More as menus; Open in Argo CD on the right. No tooltip: what
+    /// a button does is in its words, and the menus say it under each entry.
     pub(super) fn action_bar(&self, d: &Dashboard, c: Option<&Cards>, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
         let k = d.current().cloned().filter(|k| self.find(k).is_some());
         let found = k.as_ref().and_then(|k| self.find(k));
         let offers = found.map(|a| Offers::of(&a.app));
         let running = offers.is_some_and(|o| o.terminate)
             || c.is_some_and(|c| c.summary.in_progress || c.last_sync.as_ref().is_some_and(|s| s.running));
-        let several = d.members.len() > 1;
-        let name = k.as_ref().map_or_else(|| d.title.clone(), |k| k.2.clone());
-        let act = |id: &'static str, label: &'static str, icon: Lucide, action: ArgoAction, cx: &mut Context<Self>| {
-            let k = k.clone();
-            Button::new(id).outline().icon(icon).label(label).disabled(k.is_none()).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    if let Some(k) = &k {
-                        this.act(k, action, window, cx);
-                    }
-                },
-            ))
+        // What a sync changes, counted as the Sync diff card counts it: one per component.
+        let changes = c.map_or(0, |c| if c.components.is_empty() { c.diff.total() } else { c.components.len() });
+        let (rollback_to, rollback_why, rollback_label) = match c {
+            Some(c) => self.rollback_choice(d, c),
+            None => (None, None, "Roll back to the previous release…".to_string()),
         };
-        let window = k.as_ref().and_then(|k| self.sync_window_status(k)).map(|(text, tone, tip)| {
-            with_tip("argo-dash-windows", tip)
-                .flex()
-                .flex_row()
+        let rollback_why =
+            if running { Some("A sync is running: roll back once it ends.".to_string()) } else { rollback_why };
+        let window = k.as_ref().and_then(|k| self.sync_window_status(k)).map(|(text, tone, _)| {
+            h_flex()
                 .flex_none()
                 .items_center()
                 .gap_1()
                 .px_1()
                 .text_xs()
-                .text_color(if tone == Tone::Done { theme.muted_foreground } else { tone.color(cx) })
+                .text_color(if tone == Tone::Done { muted } else { tone.color(cx) })
                 .child(Icon::new(Lucide::Timer).size_4())
                 .child(text)
         });
+        let refresh = {
+            let view = cx.entity().downgrade();
+            let k = k.clone();
+            Button::new("argo-dash-refresh")
+                .outline()
+                .icon(Lucide::RefreshCw)
+                .label("Refresh from git")
+                .dropdown_caret(true)
+                .disabled(k.is_none())
+                .dropdown_menu(move |menu: PopupMenu, _, _| {
+                    let Some(k) = k.clone() else { return menu };
+                    let run = |action: ArgoAction| {
+                        let (view, k) = (view.clone(), k.clone());
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = view.update(cx, |this, cx| this.act(&k, action, window, cx));
+                        }
+                    };
+                    menu.item(
+                        PopupMenuItem::element(move |_, cx| {
+                            menu_entry_text(
+                                "Refresh from git",
+                                "Argo CD reads git again and compares. Deploys nothing.",
+                                cx,
+                            )
+                        })
+                        .on_click(run(ArgoAction::Refresh)),
+                    )
+                    .item(
+                        PopupMenuItem::element(move |_, cx| {
+                            menu_entry_text(
+                                "Hard refresh from git",
+                                "Same, and renders the manifests again, without cache. Deploys nothing.",
+                                cx,
+                            )
+                        })
+                        .on_click(run(ArgoAction::HardRefresh)),
+                    )
+                })
+        };
         let more = {
             let view = cx.entity().downgrade();
             let k = k.clone();
-            let has_destination = found.is_some_and(|a| a.on.is_some() && !a.dest.namespace.is_empty());
+            let destination_ns = found.filter(|a| a.on.is_some()).map_or_default(|a| a.dest.namespace.clone());
             Button::new("argo-dash-more")
                 .ghost()
-                .icon(Lucide::Ellipsis)
-                .accessibility_label("More actions")
-                .tooltip("More: open the destination namespace, delete the Application")
+                .label("More")
+                .dropdown_caret(true)
                 .disabled(k.is_none())
                 .dropdown_menu(move |menu: PopupMenu, _, _| {
                     let Some(k) = k.clone() else { return menu };
@@ -240,20 +283,39 @@ impl ArgoView {
                             let _ = view.update(cx, |this, cx| this.open_destination(&k, cx));
                         }
                     };
+                    let ns = destination_ns.clone();
+                    let go = if ns.is_empty() {
+                        "Go to the destination namespace →".to_string()
+                    } else {
+                        format!("Go to the {ns} namespace →")
+                    };
                     menu.item(
-                        PopupMenuItem::new("Open destination namespace")
-                            .icon(Lucide::FolderOpen)
-                            .disabled(!has_destination)
-                            .on_click(destination),
+                        PopupMenuItem::element(move |_, cx| {
+                            menu_entry_text(&go, "Its resources, in recouvrance's lists.", cx)
+                        })
+                        .disabled(ns.is_empty())
+                        .on_click(destination),
                     )
                     .separator()
                     .item(
-                        PopupMenuItem::new("Delete with what it deployed…").icon(Lucide::Trash).on_click(delete(true)),
+                        PopupMenuItem::element(|_, cx| {
+                            danger_entry_text(
+                                "Delete with what it deployed…",
+                                "Removes the Application and its resources. Asks first.",
+                                cx,
+                            )
+                        })
+                        .on_click(delete(true)),
                     )
                     .item(
-                        PopupMenuItem::new("Delete, keeping what it deployed…")
-                            .icon(Lucide::Trash)
-                            .on_click(delete(false)),
+                        PopupMenuItem::element(|_, cx| {
+                            danger_entry_text(
+                                "Delete, keeping what it deployed…",
+                                "Removes the Application only. Asks first.",
+                                cx,
+                            )
+                        })
+                        .on_click(delete(false)),
                     )
                 })
         };
@@ -262,68 +324,62 @@ impl ArgoView {
                 .ghost()
                 .icon(Lucide::ExternalLink)
                 .label("Open in Argo CD")
-                .tooltip("Open this Application in Argo CD's web UI, in your browser. Changes nothing.")
                 .on_click(cx.listener(move |this, _, _, cx| this.open(&k, cx)))
         });
+        // The one primary action: sync what differs, or stop the sync running.
+        let primary = if running {
+            Button::new("argo-dash-terminate")
+                .danger()
+                .icon(Lucide::CircleStop)
+                .label("Stop the sync…")
+                .disabled(k.is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_stop(window, cx)))
+        } else {
+            let label = match changes {
+                0 => "Sync again…".to_string(),
+                1 => "Sync 1 change…".to_string(),
+                n => format!("Sync {n} changes…"),
+            };
+            Button::new("argo-dash-sync")
+                .when(changes > 0, ButtonVariants::primary)
+                .when(changes == 0, Button::outline)
+                .icon(Lucide::GitBranch)
+                .label(label)
+                .disabled(k.is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.open_sync_popup(window, cx)))
+        };
+        let rollback = Button::new("argo-dash-rollback")
+            .outline()
+            .icon(Lucide::Undo2)
+            .label(rollback_label)
+            .disabled(rollback_to.is_none() || running || k.is_none() || d.example.is_some())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(id) = rollback_to {
+                    this.confirm_rollback(id, window, cx);
+                }
+            }));
         let actions = h_flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .p_1p5()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary.opacity(0.5))
-            .child(
-                Button::new("argo-dash-sync")
-                    .primary()
-                    .icon(Lucide::GitBranch)
-                    .label("Sync…")
-                    .tooltip(format!(
-                        "Sync this Application ({name}) with git: opens the sync page to pick the options, then \
-                         deploys once you confirm."
-                    ))
-                    .disabled(k.is_none())
-                    .on_click(cx.listener(|this, _, window, cx| this.sync_from_page(false, window, cx))),
-            )
-            .when(several, |h| {
-                h.child(
-                    Button::new("argo-dash-sync-env")
-                        .outline()
-                        .icon(Lucide::Layers)
-                        .label("Sync environment…")
-                        .tooltip(format!(
-                            "Sync every Application of the environment ({}, the app of apps included): opens the \
-                             sync page to pick the options, then deploys once you confirm.",
-                            d.members.len()
-                        ))
-                        .disabled(k.is_none())
-                        .on_click(cx.listener(|this, _, window, cx| this.sync_from_page(true, window, cx))),
-                )
-            })
-            // Roll back is the Versions card's: to the previous release, saying what changes.
-            .when(running, |h| {
-                h.child(
-                    act("argo-dash-terminate", "Terminate…", Lucide::CircleStop, ArgoAction::Terminate, cx)
-                        .tooltip("Stop the sync running. What it applied so far stays as it is. Asks first."),
-                )
-            })
+            .child(primary)
+            .child(rollback)
             .child(div().w(px(1.)).h(px(20.)).bg(theme.border))
-            .child(
-                act("argo-dash-refresh-app", "Refresh", Lucide::RefreshCw, ArgoAction::Refresh, cx)
-                    .tooltip("Ask Argo CD to compare this Application with git again. Deploys nothing."),
-            )
-            .child(
-                act("argo-dash-hard-refresh", "Hard refresh", Lucide::RefreshCcwDot, ArgoAction::HardRefresh, cx)
-                    .tooltip(
-                        "Ask Argo CD to render the manifests again, without its cache, and compare them with the \
-                         cluster. Deploys nothing.",
-                    ),
-            )
+            .child(refresh)
             .child(more)
-            .children(window)
-            .child(div().flex_1())
-            .children(open);
+            .children(window);
+        // Why Roll back… can't be clicked, said under it rather than on hover.
+        let actions = v_flex().gap_0p5().child(actions).when_some(rollback_why.filter(|_| k.is_some()), |v, why| {
+            v.child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(Lucide::Info).size_3p5())
+                    .child(why),
+            )
+        });
         let counted = |label: &str, n: Option<usize>| match n {
             Some(n) if n > 0 => format!("{label} ({n})"),
             _ => label.to_string(),
@@ -333,11 +389,10 @@ impl ArgoView {
             (Some(n), Some(bad)) if bad > 0 => format!("Resources ({n}, {bad} in trouble)"),
             (n, _) => counted("Resources", n),
         };
-        let views: [(String, Lucide, View); 5] = [
+        // History and the last sync per resource open as dialogs from the Overview's cards.
+        let views: [(String, Lucide, View); 3] = [
             ("Overview".into(), Lucide::LayoutDashboard, View::Overview),
             (resources, Lucide::Boxes, View::Resources),
-            ("Sync status".into(), Lucide::ListChecks, View::SyncStatus),
-            ("History".into(), Lucide::ScrollText, View::History),
             ("Details".into(), Lucide::Info, View::Details),
         ];
         let selected = views.iter().position(|(_, _, v)| *v == d.view).unwrap_or(0);
@@ -346,12 +401,72 @@ impl ArgoView {
         let tabs = TabBar::new("argo-dash-views")
             .underline()
             .selected_index(selected)
-            .children(views.into_iter().map(|(label, icon, _)| Tab::new().icon(icon).label(label)))
+            // `icon` would replace the label: the icon goes before it.
+            .children(
+                views.into_iter().map(|(label, icon, _)| Tab::new().prefix(Icon::new(icon).size_3p5()).label(label)),
+            )
             .on_click(move |ix, _, cx| {
                 let Some(&view) = picked.get(*ix) else { return };
                 let _ = entity.update(cx, |this, cx| this.set_view(view, cx));
             });
-        v_flex().gap_2().child(actions).child(tabs)
+        // The views, then Open in Argo CD at the right of their row (it leaves the app).
+        v_flex().gap_2().child(actions).child(h_flex().items_end().child(div().flex_1().child(tabs)).children(open))
+    }
+
+    /// Confirm, then stop the sync running on the Application shown (Argo CD's terminate-op).
+    /// Its dialog says where the sync is (its waves), what stays as it is (what was applied,
+    /// the rollouts Kubernetes goes on with, what a running hook did), what won't happen (the
+    /// waves not reached, a retry), and what then. Its buttons: Keep syncing, and Stop the sync in red;
+    /// a production environment's name typed first.
+    fn confirm_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = &self.dashboard else { return };
+        let Some(k) = d.current().cloned() else { return };
+        let Some(a) = self.find(&k).cloned() else { return };
+        let (phases, waves) = match d.shown() {
+            Some(Ok(c)) => (c.sync_phases.clone(), c.sync_waves.clone()),
+            _ => (None, None),
+        };
+        let deploys: Vec<String> = self
+            .sync_versions()
+            .iter()
+            .filter(|c| c.changed())
+            .map(|c| format!("{} {}", c.name, c.after.clone().unwrap_or_else(|| "none".into())))
+            .collect();
+        let mut said = Vec::new();
+        if let Some(p) = &phases {
+            if let Some(t) = p.started {
+                said.push(format!("Started {} ago", k8s::age(t)));
+            }
+            if let Some(by) = &p.by {
+                said.push(format!("by {by}"));
+            }
+        }
+        if !deploys.is_empty() {
+            said.push(format!("deploys {}", deploys.join(", ")));
+        }
+        let note = if said.is_empty() { "Argo CD stops the sync running.".to_string() } else { said.join(" · ") };
+        let title = format!("Stop the sync of {}?", d.title);
+        let typed = environments::is_production(&d.kind).then(|| d.title.clone());
+        let body: Rc<dyn Fn(&App) -> AnyElement> =
+            Rc::new(move |cx: &App| stop_body(phases.as_ref(), waves.as_ref(), cx));
+        let extra = ArgoExtra {
+            title: Some(title),
+            note: Some(note),
+            body: Some(body),
+            typed,
+            ok: Some("Stop the sync".into()),
+            cancel: Some("Keep syncing".into()),
+            danger: true,
+        };
+        crate::details::confirm_api_action_with(
+            &a.server,
+            &a.app.namespace,
+            &a.app.name,
+            ArgoAction::Terminate,
+            extra,
+            window,
+            cx,
+        );
     }
 
     /// The state of the sync windows of the Application `k`'s project, as a status in words,
@@ -367,7 +482,7 @@ impl ArgoView {
     /// The view picked, full width; the cards for the Overview.
     pub(super) fn view_body(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> AnyElement {
         match d.view {
-            View::Overview => self.cards(d, c, cx),
+            View::Overview => self.overview(d, c, cx),
             View::Resources => self.resources_view(d, c, cx),
             View::SyncStatus => self.sync_status_view(d, c, cx),
             View::History => self.history_view(d, c, cx),
@@ -925,6 +1040,158 @@ const ROWS_SHOWN: usize = 500;
 /// A box full width.
 fn frame_full(cx: &App) -> Div {
     super::frame(cx).w_full()
+}
+
+/// What the Stop the sync dialog shows under its note: where the sync is (its waves), what
+/// stays as it is, what won't happen (each wave not reached), and what then. From Argo CD's
+/// code: a terminate deletes the hooks still running, leaves what was applied, runs no later
+/// wave and doesn't retry; Kubernetes goes on with the rollouts already applied.
+pub(super) fn stop_body(phases: Option<&SyncPhases>, waves: Option<&SyncWaves>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let heading = |text: &str| {
+        div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(text.to_uppercase())
+    };
+    let point = |warn: bool, bold: String, rest: String| {
+        h_flex()
+            .gap_1p5()
+            .items_start()
+            .text_sm()
+            .child(div().flex_none().text_color(if warn { theme.warning } else { muted }).child(if warn {
+                "⚠"
+            } else {
+                "–"
+            }))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(bold))
+                    .child(div().child(rest)),
+            )
+    };
+    let Some(p) = phases else {
+        return v_flex()
+            .gap_1()
+            .child(heading("Stays as it is"))
+            .child(point(true, "What was applied stays".into(), "and nothing is rolled back.".into()))
+            .child(point(
+                true,
+                "Workloads rolling out keep rolling out:".into(),
+                "Kubernetes does it, not Argo CD.".into(),
+            ))
+            .into_any_element();
+    };
+    let phase = |name: PhaseName| p.phases.iter().find(|x| x.name == name);
+    let applied = waves.map_or_else(|| phase(PhaseName::Sync).map_or(0, |x| x.synced), SyncWaves::applied);
+    let rolling = phase(PhaseName::Rollout).map_or(0, |x| x.workloads.iter().filter(|w| w.tone != Tone::Good).count());
+    let running_hooks: Vec<String> = match waves {
+        Some(w) => w.waves.iter().flat_map(Wave::hooks).filter(|m| m.waiting()).map(|m| m.res.name.clone()).collect(),
+        None => p
+            .phases
+            .iter()
+            .flat_map(|x| x.hooks.iter())
+            .filter(|h| h.status == "Running")
+            .map(|h| h.res.name.clone())
+            .collect(),
+    };
+    // Where it is: in which wave, what it waits for; what is done, what is to come.
+    let place = waves.and_then(|w| {
+        let c = w.current()?;
+        let at = w.place().filter(|(_, n)| *n > 1).map_or_default(|(i, n)| format!(", {i} of {n}"));
+        let waiting = c.waiting();
+        let what = if waiting > 0 {
+            format!("waiting for {} to be healthy.", crate::plural::count(waiting, "resource"))
+        } else {
+            "Argo CD is applying it.".to_string()
+        };
+        Some(format!("In {}{at}: {what}", c.name))
+    });
+    let running_text = if running_hooks.is_empty() { "none".to_string() } else { running_hooks.join(", ") };
+    let idle: Vec<&Wave> = waves.map_or_default(|w| w.idle().collect());
+    let mut won_t: Vec<Div> = Vec::new();
+    if idle.len() > 3 {
+        let resources: usize = idle.iter().map(|x| x.resources().count()).sum();
+        won_t.push(point(
+            false,
+            format!("The {} waves not reached:", idle.len()),
+            format!(
+                "{} keep their previous version, and their hooks don't run.",
+                crate::plural::count(resources, "resource")
+            ),
+        ));
+    } else {
+        for x in &idle {
+            let (bold, rest) = wont_run(x);
+            won_t.push(point(false, bold, rest));
+        }
+    }
+    won_t.push(point(
+        false,
+        "No retry:".into(),
+        "Argo CD marks the sync Failed (“Operation terminated”) and doesn't try it again by itself.".into(),
+    ));
+    v_flex()
+        .gap_1()
+        .child(heading("Where it is now"))
+        .children(waves.map(|w| super::waves::strip(w, cx)))
+        .children(place.map(|t| div().text_sm().child(t)))
+        .child(div().text_sm().text_color(muted).child(format!("Hooks running now: {running_text}.")))
+        .child(heading("Stays as it is"))
+        .child(point(
+            true,
+            format!("The {} already applied stay,", crate::plural::count(applied, "resource")),
+            "new images included. Nothing is rolled back.".into(),
+        ))
+        .when(rolling > 0, |v| {
+            v.child(point(
+                true,
+                format!("The {} rolling out keep rolling out:", crate::plural::count(rolling, "workload")),
+                "Kubernetes does it, not Argo CD. Stopping Argo CD doesn't stop them.".into(),
+            ))
+        })
+        .child(point(
+            false,
+            "A hook still running is deleted;".into(),
+            "what it already did stays.".into(),
+        ))
+        .child(heading("Won't happen"))
+        .children(won_t)
+        .child(
+            div()
+                .pt_2()
+                .text_sm()
+                .text_color(muted)
+                .child("Then: Sync again to finish (every hook runs again, a migration included), or Roll back to the previous release."),
+        )
+        .into_any_element()
+}
+
+/// What won't happen of a wave not reached, in two parts (the first in bold): `Wave +10:`, `the
+/// 34 CronJobs keep their previous version.`; `The PostSync hooks:`, `notify, restore.`
+fn wont_run(x: &Wave) -> (String, String) {
+    let hooks: Vec<String> = x.hooks().map(|m| m.res.name.clone()).collect();
+    let resources: Vec<&Member> = x.resources().collect();
+    if x.stage != Stage::Sync && resources.is_empty() {
+        let names = if hooks.is_empty() { "they don't run.".to_string() } else { format!("{}.", hooks.join(", ")) };
+        return (format!("The {} hooks:", x.stage.title()), names);
+    }
+    let mut parts: Vec<String> = Vec::new();
+    match (resources.as_slice(), x.kinds().as_slice()) {
+        ([], _) => {}
+        ([one], _) => parts.push(format!("{} {} keeps its previous version", one.res.kind, one.res.name)),
+        (_, [(k, n)]) => parts.push(format!("the {} keep their previous version", kind_count(k, *n))),
+        (all, _) => {
+            parts.push(format!("its {} keep their previous version", crate::plural::count(all.len(), "resource")));
+        }
+    }
+    match hooks.as_slice() {
+        [] => {}
+        [one] => parts.push(format!("the hook {one} doesn't run")),
+        many => parts.push(format!("the hooks {} don't run", many.join(", "))),
+    }
+    (format!("{}:", super::waves::capital(&x.name)), format!("{}.", parts.join("; ")))
 }
 
 #[cfg(test)]

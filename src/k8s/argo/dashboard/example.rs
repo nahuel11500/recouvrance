@@ -43,11 +43,14 @@ fn image(component: &str, tag: &str) -> String {
     format!("{REGISTRY}/{component}:{tag}")
 }
 
-/// A deployment of the history, pinning `tag` for `api` and `worker` (kustomize images).
+/// A deployment of the history, pinning `tag` for `api` and `worker` (kustomize images). It
+/// took between 30 s and 80 s, a different time each.
 fn deployment(now: Timestamp, id: i64, secs_ago: i64, tag: &str, by: Value) -> Value {
+    let took = 30 + (id * 17) % 50;
     json!({
         "id": id,
         "revision": format!("{id:x}0c4f1e2d3b4a5968778695a4b3c2d1e0f9a8b7c6").chars().take(40).collect::<String>(),
+        "deployStartedAt": at(now, secs_ago + took),
         "deployedAt": at(now, secs_ago),
         "initiatedBy": by,
         "source": {
@@ -177,7 +180,11 @@ fn node(kind: &str, group: &str, name: &str, uid: &str, parent: Option<&str>, he
 
 fn pod(name: &str, rs: &str, reason: &str, health: &str, message: &str, created: String) -> Value {
     let mut p = node("Pod", "", name, name, Some(rs), Some((health, message)));
-    p["info"] = json!([{"name": "Status Reason", "value": reason}, {"name": "Containers", "value": "0/1"}]);
+    let ready = if reason == "Running" { "1/1" } else { "0/1" };
+    let restarts = if reason == "CrashLoopBackOff" { "14" } else { "0" };
+    let node = if name.len().is_multiple_of(2) { "node-pool-a-1" } else { "node-pool-b-2" };
+    p["info"] = json!([{"name": "Status Reason", "value": reason}, {"name": "Containers", "value": ready},
+        {"name": "Restart Count", "value": restarts}, {"name": "Node", "value": node}]);
     p["createdAt"] = json!(created);
     p
 }
@@ -220,7 +227,8 @@ pub fn tree(env: &str, now: Timestamp) -> Value {
             "Pending",
             "Progressing",
             "0/6 nodes are available: insufficient memory",
-            at(now, 4 * 60),
+            // Past starting (five minutes): stuck.
+            at(now, 9 * 60),
         )
     } else {
         ok("worker-mail-5f2a-1", "rs-mail")
@@ -341,5 +349,6 @@ pub fn read(env: &str, now: Timestamp) -> Read {
         managed: Some(managed(env)),
         commits: vec![Some(Ok(commit))],
         note: None,
+        journal: None,
     }
 }
