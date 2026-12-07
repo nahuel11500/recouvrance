@@ -250,9 +250,8 @@ impl AppView {
 
     pub(super) fn render_contexts(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        v_flex().size_full().items_center().justify_center().child(
+        welcome(
             v_flex()
-                .w(px(900.))
                 .gap_4()
                 .child(
                     h_flex()
@@ -377,6 +376,18 @@ impl AppView {
     }
 }
 
+/// The welcome's column, centered in the page: 900px wide, or the page's width when the page
+/// is narrower (the docked Assistant beside it). A column wider than the page would be
+/// centered past its left edge, under the sidebar.
+fn welcome(column: impl IntoElement) -> impl IntoElement {
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .px_4()
+        .child(div().debug_selector(|| "welcome".into()).w_full().max_w(px(900.)).min_w_0().child(column))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -412,6 +423,53 @@ mod tests {
             prop_assert!(s * 1000 >= early && s * 1000 < early + 1000);
             prop_assert!(shown(&refused_in(Duration::from_millis(late))) <= s);
             prop_assert_eq!(s == 0, early == 0);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "dev"))]
+mod layout_tests {
+    // Not `gpui_kit::*`: its `test` macro would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+    use gpui_kit::{
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+        div, px,
+    };
+
+    use super::welcome;
+
+    /// The welcome in a page `width` wide, beside a sidebar.
+    struct Page {
+        width: f32,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().size_full().child(div().w(px(200.)).h_full().flex_none()).child(
+                div()
+                    .debug_selector(|| "page".into())
+                    .w(px(self.width))
+                    .h_full()
+                    .flex_none()
+                    .child(welcome(div().w_full().h(px(40.)))),
+            )
+        }
+    }
+
+    /// The welcome stays within its page, whatever the page's width (the docked Assistant
+    /// takes part of the window): never past its left edge, under the sidebar.
+    #[gpui_kit::test]
+    fn the_welcome_stays_within_a_narrow_page(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        for width in [300., 500., 700., 900., 1400.] {
+            let (_, cx) = cx.add_window_view(|_, _| Page { width });
+            cx.update(|window, cx| drop(window.draw(cx)));
+            let page = cx.debug_bounds("page").expect("page is drawn");
+            let column = cx.debug_bounds("welcome").expect("welcome is drawn");
+            assert!(
+                column.left() >= page.left() && column.right() <= page.right(),
+                "in {width}px: the welcome {column:?} runs out of the page {page:?}"
+            );
+            assert!(f32::from(column.size.width) <= 900.5, "in {width}px: the welcome is {column:?}");
         }
     }
 }
