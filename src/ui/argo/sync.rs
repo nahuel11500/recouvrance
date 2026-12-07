@@ -269,6 +269,9 @@ pub(super) struct GroupedSync {
     unpicked: Vec<(usize, Res)>,
     /// Shown instead of the list (hidden while it runs, when left).
     pub(super) shown: bool,
+    /// Opened by the environment page's Sync popup, which shows it instead of this page: it is
+    /// followed as often as when shown.
+    in_popup: bool,
     /// Followed too long: no longer read.
     gave_up: bool,
     checks: crate::latest::Latest,
@@ -357,7 +360,7 @@ impl GroupedSync {
     }
 
     /// Change the options: a second click is asked again.
-    fn set_opts(&mut self, f: impl FnOnce(&mut Options)) {
+    pub(super) fn set_opts(&mut self, f: impl FnOnce(&mut Options)) {
         f(&mut self.opts);
         self.armed = false;
     }
@@ -373,7 +376,55 @@ impl GroupedSync {
             .map(|(i, r)| (i, r.target.clone(), r.before.clone()))
             .collect();
         let sending = self.rows.iter().any(|r| r.in_sync && r.sent.is_none());
-        (follow, sending, self.shown)
+        (follow, sending, self.shown || self.in_popup)
+    }
+
+    /// The first Application's check (the environment page's popup syncs one): None while it
+    /// is read.
+    pub(super) fn first_check(&self) -> Option<Result<&Checked, &str>> {
+        self.rows.first()?.checked.as_ref().map(|c| c.as_ref().map_err(String::as_str))
+    }
+
+    /// The first Application's operation sent, as last read: None until it is sent and read.
+    pub(super) fn first_progress(&self) -> Option<Result<&Progress, &str>> {
+        self.rows.first()?.progress.as_ref().map(|p| p.as_ref().map_err(String::as_str))
+    }
+
+    /// The options set, or those it was sent with.
+    pub(super) fn options(&self) -> Options {
+        self.sent_with.unwrap_or(self.opts)
+    }
+
+    /// Sent (a sync or a dry run).
+    pub(super) fn sent(&self) -> bool {
+        self.sent_with.is_some()
+    }
+
+    /// The first Application's environment type when it is a production one (`prod`): what
+    /// its sync asks to type.
+    pub(super) fn production_type(&self) -> Option<&str> {
+        self.rows.first()?.production.as_deref()
+    }
+
+    /// The first Application's Argo CD (the context or server it is read from): what Settings
+    /// protects.
+    pub(super) fn first_source(&self) -> Option<&str> {
+        self.rows.first().map(|r| r.source.as_str())
+    }
+
+    /// The versions running and after the sync, set by the environment page.
+    pub(super) fn versions(&self) -> &[crate::k8s::argo::release::Change] {
+        &self.versions
+    }
+
+    /// The first Application's name.
+    pub(super) fn first_name(&self) -> &str {
+        self.rows.first().map_or("", |r| r.target.name.as_str())
+    }
+
+    /// Whether it is the environment page's popup's.
+    pub(super) fn in_popup(&self) -> bool {
+        self.in_popup
     }
 }
 
@@ -449,6 +500,7 @@ impl ArgoView {
             armed: false,
             unpicked: Vec::new(),
             shown: true,
+            in_popup: false,
             gave_up: false,
             checks: Default::default(),
             sends: None,
@@ -560,7 +612,7 @@ impl ArgoView {
         cx.notify();
     }
 
-    fn update_sync(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut GroupedSync)) {
+    pub(super) fn update_sync(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut GroupedSync)) {
         if let Some(g) = &mut self.sync {
             f(g);
         }
@@ -604,6 +656,91 @@ impl ArgoView {
                 c.refused = grouped_sync::window_refusal(&r.window, now);
             }
         }
+    }
+
+    /// The environment page's Sync popup: open the sync of `app` without its page (the popup
+    /// shows it, with `versions` running and after), and read it.
+    pub(super) fn open_popup_sync(
+        &mut self,
+        app: FleetApp,
+        versions: Vec<crate::k8s::argo::release::Change>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_sync(vec![app], 0, cx);
+        if let Some(g) = &mut self.sync {
+            g.shown = false;
+            g.in_popup = true;
+            g.set_versions(versions);
+        }
+    }
+
+    /// The environment page's Sync popup on the made-up example: one of the example list's
+    /// production Applications, checked as `checked` says (nothing is read or sent).
+    #[cfg(feature = "dev")]
+    pub(super) fn demo_popup_sync(
+        &mut self,
+        checked: Checked,
+        versions: Vec<crate::k8s::argo::release::Change>,
+        cx: &mut Context<Self>,
+    ) {
+        self.demo_list(false, cx);
+        let Some(listed) = &self.rows else { return };
+        let apps = &listed.fleet.apps;
+        let pick = apps.iter().find(|a| a.app.name.contains("-prod-") && a.app.name.ends_with("-workload"));
+        let Some(app) = pick.or_else(|| apps.first()).cloned() else { return };
+        self.open_popup_sync(app, versions, cx);
+        let Some(g) = &mut self.sync else { return };
+        g.checks.cancel();
+        if let Some(r) = g.rows.first_mut() {
+            r.checked = Some(Ok(checked));
+            r.production = Some("prod".into());
+        }
+        cx.notify();
+    }
+
+    /// Send the sync the popup shows with its options (a dry run when `dry_run`), once its
+    /// word is typed (the caller checks it): the sync windows are worked out again, and write
+    /// mode is asked for when it is off (nothing is sent then). True when sent.
+    pub(super) fn send_popup_sync(&mut self, dry_run: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.recheck_windows();
+        let Some(g) = &self.sync else { return false };
+        if g.sent_with.is_some() || g.checking() {
+            return false;
+        }
+        let mut opts = g.opts;
+        opts.dry_run = dry_run;
+        let jobs = g.jobs(opts);
+        let Some(source) = jobs.first().and_then(|(i, _)| g.rows.get(*i)).map(|r| r.source.clone()) else {
+            return false;
+        };
+        let asked = if dry_run { "dry-run a sync of this Application" } else { "sync this Application" };
+        if !crate::details::ensure_argo_writes(asked, &source, window, cx) {
+            return false;
+        }
+        if !crate::details::writes_still_on(window, cx) {
+            return false;
+        }
+        self.send_grouped(opts, jobs, cx);
+        true
+    }
+
+    /// A dry run ended: the popup can now sync for real. The Application is read again (the
+    /// dry run is its last operation now, and git may have moved on).
+    pub(super) fn sync_after_dry_run(&mut self, cx: &mut Context<Self>) {
+        let Some(g) = &mut self.sync else { return };
+        g.sent_with = None;
+        g.gave_up = false;
+        g.follow = None;
+        g.sends = None;
+        g.opts.dry_run = false;
+        for r in &mut g.rows {
+            r.in_sync = false;
+            r.sent = None;
+            r.before = None;
+            r.progress = None;
+            r.note = None;
+        }
+        self.check_grouped(cx);
     }
 
     /// Confirm the sync of the Applications ready (their count typed, or a wait), then send it.

@@ -90,17 +90,6 @@ pub enum Change {
     Removed,
 }
 
-impl Change {
-    /// Its sign in a one-line summary.
-    pub fn sign(self) -> &'static str {
-        match self {
-            Self::Image | Self::Changed => "~",
-            Self::Added => "+",
-            Self::Removed => "–",
-        }
-    }
-}
-
 /// One component's line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
@@ -178,6 +167,25 @@ fn names(list: impl IntoIterator<Item = String>) -> Vec<String> {
     out
 }
 
+/// An image's two tags as its line says them (`v26.12.1-chrome → v26.12.2-chrome`): each
+/// one's version and the variant after its commit (`release::version_of`), the commit's sha
+/// left out. When the two would read the same (only the sha changed), they are said whole.
+fn tags_said(from: &str, to: &str) -> String {
+    let said = |tag: &str| {
+        let version = super::release::version_of(tag).text;
+        let variant = super::release::sha_in(tag)
+            .and_then(|sha| tag.split_once(sha))
+            .map(|(_, after)| after.trim_start_matches('-'))
+            .filter(|v| !v.is_empty());
+        match variant {
+            Some(v) => format!("{version}-{v}"),
+            None => version,
+        }
+    };
+    let (a, b) = (said(from), said(to));
+    if a == b { format!("{from} → {to}") } else { format!("{a} → {b}") }
+}
+
 /// What a sync would change, one line per component (see the module's doc): `git_unchanged`
 /// when git has not moved since the last sync, so that what differs was changed in the cluster.
 pub fn lines(diff: &DiffSummary, smart: Option<&SmartDiff>, git_unchanged: bool) -> Vec<Line> {
@@ -210,7 +218,7 @@ pub fn lines(diff: &DiffSummary, smart: Option<&SmartDiff>, git_unchanged: bool)
             Line {
                 change: Change::Image,
                 name,
-                what: Some(format!("{from} → {to}")),
+                what: Some(tags_said(&from, &to)),
                 detail: workloads.join(", "),
                 noise: 0,
                 resources: keys,
@@ -307,11 +315,6 @@ pub fn pruned(diff: &DiffSummary, smart: Option<&SmartDiff>) -> Vec<Res> {
     out
 }
 
-/// The lines in one: `~ api · + search · – old-worker`.
-pub fn one_line(lines: &[Line]) -> String {
-    lines.iter().map(|l| format!("{} {}", l.change.sign(), l.name)).collect::<Vec<_>>().join(" · ")
-}
-
 /// The noise left out, in one sentence: `Left out as noise: 14 changes (checksum annotation
 /// 9, chart label 5).`; None without any.
 pub fn noise_sentence(smart: &SmartDiff) -> Option<String> {
@@ -334,36 +337,6 @@ pub fn git_unchanged(summary: &Summary) -> bool {
         (Some(target), Some(last)) => !target.is_empty() && *target == last.revision,
         _ => false,
     }
-}
-
-/// An Argo CD state of resources out of sync, with what it means and the resources in it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArgoState {
-    /// `OutOfSync`, `Missing`, `Prune`.
-    pub state: &'static str,
-    pub meaning: &'static str,
-    pub resources: Vec<Res>,
-    /// Resources past those listed.
-    pub more: usize,
-}
-
-/// What is out of sync, by Argo CD state: `OutOfSync` (differs from git), `Missing` (in git, not
-/// in the cluster), `Prune` (in the cluster, no longer in git); those with none left out.
-pub fn argo_states(diff: &DiffSummary) -> Vec<ArgoState> {
-    let differs: Vec<Res> = diff.changed.iter().chain(&diff.unknown).cloned().collect();
-    [
-        ArgoState { state: "OutOfSync", meaning: "differs from git", resources: differs, more: diff.more },
-        ArgoState { state: "Missing", meaning: "in git, not in the cluster", resources: diff.added.clone(), more: 0 },
-        ArgoState {
-            state: "Prune",
-            meaning: "in the cluster, no longer in git",
-            resources: diff.pruned.clone(),
-            more: 0,
-        },
-    ]
-    .into_iter()
-    .filter(|s| !s.resources.is_empty() || s.more > 0)
-    .collect()
 }
 
 #[cfg(test)]
@@ -440,7 +413,6 @@ mod tests {
         assert_eq!(order, [(Change::Changed, "web"), (Change::Added, "browser"), (Change::Removed, "old")]);
         assert_eq!(lines[1].detail, "new · Deployment, HPA");
         assert_eq!(lines[0].detail, "differs from git · Deployment", "nothing known of what differs");
-        assert_eq!(one_line(&lines), "~ web · + browser · – old");
     }
 
     /// An image bump is one line per image and versions, with its workloads; a replicas change
@@ -469,6 +441,24 @@ mod tests {
         assert_eq!(lines[1].detail, "changed in the cluster, not in git");
     }
 
+    /// An image's tags are said by their versions and variants, the commit's sha left out,
+    /// unless that is all that changed.
+    #[test]
+    fn an_image_s_tags_are_said_by_their_versions() {
+        let sha1 = "7be2685b931c9f0e1bf137c55fc4f37154fbba40";
+        let sha2 = "d25e1c0aa1b2c3d4e5f60718293a4b5c6d7e8f90";
+        assert_eq!(
+            tags_said(&format!("v26-12-1-{sha1}-chrome"), &format!("v26-12-2-{sha2}-chrome")),
+            "v26.12.1-chrome → v26.12.2-chrome"
+        );
+        assert_eq!(tags_said(&format!("v26-12-1-{sha1}"), &format!("v26-12-2-{sha2}")), "v26.12.1 → v26.12.2");
+        assert_eq!(tags_said("v1.4", "v1.5"), "v1.4 → v1.5");
+        // Only the commit changed: said whole, or both would read `v26.12.1`.
+        let (a, b) = (format!("v26-12-1-{sha1}"), format!("v26-12-1-{sha2}"));
+        assert_eq!(tags_said(&a, &b), format!("{a} → {b}"));
+        assert_eq!(tags_said("1.0-alpine", "1.0-debian"), "1.0-alpine → 1.0-debian");
+    }
+
     /// A resource the smart diff found noise only in gets no line, even when Argo CD lists it.
     #[test]
     fn noise_only_gets_no_line() {
@@ -483,18 +473,6 @@ mod tests {
             noise_sentence(&smart).as_deref(),
             Some("Left out as noise: 1 change (chart label 1). They come with a real change and say nothing alone.")
         );
-    }
-
-    #[test]
-    fn argo_states_say_what_they_mean() {
-        let diff = DiffSummary {
-            changed: vec![res("apps", "Deployment", "web")],
-            pruned: vec![res("", "ConfigMap", "old")],
-            ..Default::default()
-        };
-        let states = argo_states(&diff);
-        let said: Vec<(&str, &str)> = states.iter().map(|s| (s.state, s.meaning)).collect();
-        assert_eq!(said, [("OutOfSync", "differs from git"), ("Prune", "in the cluster, no longer in git")]);
     }
 
     #[test]

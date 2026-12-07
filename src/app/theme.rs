@@ -89,6 +89,12 @@ pub fn bright_status() -> StatusColors {
     StatusColors { success: c(0x5cb88f), warning: c(0xe3a23b), danger: c(0xe58178) }
 }
 
+/// A card's background, a shade off the page's (the mockups' `--card`): the navy lifted in
+/// the dark theme, a paler paper in the light one. gpui's theme has no color for it.
+pub fn card_bg(cx: &App) -> Hsla {
+    c(if cx.theme().is_dark() { 0x15213a } else { 0xfffdf8 })
+}
+
 /// The app's colors over gpui's defaults, the accent apart: "Harbour", after the schooner
 /// Recouvrance. A deep navy hull for the sidebar, sail-canvas pages, brass fittings for
 /// selection and primary actions, and sea and signal colors for status.

@@ -1,85 +1,139 @@
-//! The Sync dialog of the environment page: a sync running, or the last one, over the
-//! overview (see `k8s::argo::sync_phases`). Its header says the result, who, and how long
-//! against the usual duration; a bar fills toward the usual duration while it runs; one line
-//! says what it waits for, or why it failed; then the four phases as a stepper, each with its
-//! hooks, resources or workloads. The table of every resource and the journal are a click
-//! away.
+//! The Sync dialog of the environment page (`Sync running`, or `Last sync`): like a CI run,
+//! its state in one line (`Failed · stopped in wave 0`), the reason in plain words and
+//! Argo CD's own message under it, four facts (who started it, when, how long against the
+//! usual, the versions it deploys), then its waves in a cascade, as Argo CD runs them: a row
+//! each, with a bar on a time axis common to all when the app saw them. The wave running, or
+//! where the sync stopped, is unfolded; a click on another unfolds it. A wave running or
+//! stopped lists its workloads (broken, rolling out, ready), with tabs that count them, a
+//! filter, and `Events & logs →` on each.
 //!
 //! It reads nothing: it shows the cards of the tab, read again by the page as they are (its
 //! stream, and every few seconds while a sync runs), and follows each new read.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 
-use super::super::{ArgoView, Key};
+use super::super::ArgoView;
 use super::View;
-use crate::k8s;
-use crate::k8s::argo::diagnosis::Res;
-use crate::k8s::argo::sync_phases::{Hook, Outcome, Phase, PhaseName, PhaseState, SyncPhases, Workload};
+use super::dialogs::words_match;
+use super::waves::{capital, idle, idle_text, stuck, wave_color};
+use crate::k8s::argo::dashboard::Category;
+use crate::k8s::argo::diagnosis::{Res, span_text};
+use crate::k8s::argo::release::Change;
+use crate::k8s::argo::short_revision;
+use crate::k8s::argo::sync_phases::{self, Outcome, PhaseName, SyncPhases, Workload};
+use crate::k8s::argo::sync_waves::{Member, Stage, SyncWaves, Wave, WaveState, kind_count};
 use crate::status::Tone;
-use crate::ui::ToneColor as _;
 use crate::ui::selectable::selectable;
 
-/// The dialog's width, at most (narrower on a small window).
-const WIDTH: f32 = 780.;
+/// The dialog's width, at most (narrower on a small window): as wide as Problems.
+const WIDTH: f32 = 1100.;
 /// The name column of a hook's or a workload's row.
-const NAME_W: f32 = 220.;
+const NAME_W: f32 = 240.;
 /// A workload's bar.
 const BAR_W: f32 = 110.;
-/// Resources that failed named, at most.
-const FAILED_SHOWN: usize = 10;
-/// Workloads listed, at most.
-const WORKLOADS_SHOWN: usize = 20;
-/// Hooks listed per phase, at most.
-const HOOKS_SHOWN: usize = 20;
+/// Resources and hooks of a wave listed, at most.
+const MEMBERS_SHOWN: usize = 10;
+/// A workload's row in Rollout.
+const ROW_H: f32 = 30.;
+/// The Rollout list's height: nine rows and a half (more below shows), then it scrolls.
+const ROLLOUT_H: f32 = 9.5 * ROW_H;
+/// A fact's value, in pixels.
+const VALUE_PX: f32 = 17.;
+/// The text of the Rollout list and its summary, in pixels.
+const LIST_PX: f32 = 15.;
+/// The columns of a wave's row: its mark, its number, its bar, its time (wider without bars).
+const DOT_W: f32 = 26.;
+const NUM_W: f32 = 50.;
+const BAR_COL: f32 = 300.;
+const TIME_W: f32 = 84.;
+const TIME_W_ALONE: f32 = 110.;
+/// A wave's row.
+const WAVE_H: f32 = 32.;
+/// The kind column of a wave's member.
+const KIND_W: f32 = 190.;
 
 impl ArgoView {
-    /// The Last sync card's one entry to the dialog: `Follow` while a sync runs.
+    /// The Sync card's one entry to the dialog, `label ↗` as every detail button: `Follow the
+    /// sync` while one runs, else `Last sync steps`.
     pub(super) fn sync_dialog_button(&self, running: bool, cx: &mut Context<Self>) -> Button {
-        let (label, tip) = if running {
-            ("Follow", "Follow this sync: its phases, what it waits for, how long against the usual")
-        } else {
-            ("Details", "This sync: its phases, why it failed if it did, how long against the usual")
-        };
+        let label = if running { "Follow the sync ↗" } else { "Last sync steps ↗" };
         Button::new("argo-dash-sync-open")
             .xsmall()
             .outline()
-            .icon(Lucide::ExternalLink)
             .label(label)
-            .tooltip(tip)
             .on_click(cx.listener(|this, _, window, cx| this.open_sync_dialog(window, cx)))
     }
 
     /// Open the Sync dialog of the tab shown, over the page.
     pub(super) fn open_sync_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = &self.dashboard else { return };
-        let title = match d.current() {
-            Some(k) if d.example.is_none() => format!("Sync of {}", k.2),
-            _ => "Sync".to_string(),
-        };
+        if self.dashboard.is_none() {
+            return;
+        }
         let argo = cx.entity();
-        let view = cx.new(|cx| SyncDialog::new(&argo, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title(title.clone()).w(px(WIDTH)).on_ok(|_, _, _| true).child(view.clone())
+        let view = cx.new(|cx| SyncDialog::new(&argo, window, cx));
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let title = view.read(cx).title(cx);
+            dialog.title(div().text_lg().font_weight(FontWeight::BOLD).child(title)).w(px(WIDTH)).child(view.clone())
         });
     }
+}
+
+/// Which wave shows unfolded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Open {
+    /// The one running, or where the sync stopped.
+    Current,
+    /// The one picked, by its phase, its number and its first member (two waves of hooks
+    /// whose number isn't known): kept as the sync goes on.
+    Wave(Stage, Option<i64>, String),
+    /// None: the one unfolded was folded.
+    Closed,
 }
 
 /// The dialog's content: the page's cards of the tab shown, as they are read again.
 pub(super) struct SyncDialog {
     argo: WeakEntity<ArgoView>,
+    open: Open,
+    /// Rollout's tab: all, broken, rolling out, ready.
+    roll_tab: usize,
+    /// Rollout's `Filter by name`, kept across tabs and phases.
+    filter: Entity<InputState>,
+    /// Where Rollout's list is scrolled, for its scrollbar.
+    roll_scroll: ScrollHandle,
     _follow: Subscription,
 }
 
 impl SyncDialog {
-    fn new(argo: &Entity<ArgoView>, cx: &mut Context<Self>) -> Self {
+    fn new(argo: &Entity<ArgoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Each new read of the page shows here.
         let follow = cx.observe(argo, |_, _, cx| cx.notify());
-        Self { argo: argo.downgrade(), _follow: follow }
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
+        Self {
+            argo: argo.downgrade(),
+            open: Open::Current,
+            roll_tab: 0,
+            filter,
+            roll_scroll: ScrollHandle::new(),
+            _follow: follow,
+        }
+    }
+
+    /// `Sync running` while one runs, else `Last sync`.
+    fn title(&self, cx: &App) -> &'static str {
+        let running = self.argo.upgrade().is_some_and(|argo| {
+            let a = argo.read(cx);
+            a.dashboard
+                .as_ref()
+                .and_then(|d| d.shown()?.ok())
+                .is_some_and(|c| c.sync_phases.as_ref().is_some_and(|p| p.outcome == Outcome::Syncing))
+        });
+        if running { "Sync running" } else { "Last sync" }
     }
 
     /// Close the dialog, then do `then` on the page.
@@ -93,400 +147,827 @@ impl SyncDialog {
         let _ = self.argo.update(cx, |a, cx| then(a, window, cx));
     }
 
-    /// A button that opens `res` on the context that reaches its cluster, the dialog closed.
-    fn open_button(
-        &self,
-        id: impl Into<ElementId>,
-        label: &str,
-        tip: &str,
-        k: &Key,
-        res: &Res,
-        cx: &mut Context<Self>,
-    ) -> Button {
-        let (k, res) = (k.clone(), res.clone());
-        Button::new(id).xsmall().outline().label(label.to_string()).tooltip(tip.to_string()).on_click(cx.listener(
-            move |this, _, window, cx| {
-                let (k, res) = (k.clone(), res.clone());
-                this.on_page(window, cx, move |a, _, cx| a.open_deployed(&k, res, cx));
-            },
-        ))
+    /// A resource or a hook of a wave: its mark, its kind (`Job · hook`), its name, where it is
+    /// (`healthy`, `not healthy yet`, a hook's `Succeeded`), what it says when it failed; with
+    /// `panel`, `Events & logs →` on one this sync applied.
+    fn member_row(&self, i: usize, m: &Member, panel: bool, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let (mark, color) = if m.failed() {
+            ("✕", theme.danger)
+        } else if m.waiting() {
+            ("⧗", theme.blue)
+        } else if m.step.is_some() {
+            ("✓", theme.success)
+        } else {
+            ("○", muted)
+        };
+        let status = match &m.step {
+            Some(st) if m.hook => st.result().to_string(),
+            Some(st) if m.failed() => st.result().to_string(),
+            Some(_) if m.waiting() => "not healthy yet".to_string(),
+            Some(_) => "healthy".to_string(),
+            None if m.past => "ran in the last sync".to_string(),
+            None => String::new(),
+        };
+        let kind = if m.hook { format!("{} · hook", m.res.kind) } else { m.res.kind.clone() };
+        let open = (panel && m.step.is_some()).then(|| self.panel_button(("argo-wave-member", i), &m.res, cx));
+        let message = m.step.as_ref().filter(|_| m.failed()).map(|st| st.message.clone()).filter(|t| !t.is_empty());
+        v_flex()
+            .gap_0p5()
+            .when(m.failed(), |v| v.pl_1().border_l_2().border_color(theme.danger))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .min_h(px(26.))
+                    .text_sm()
+                    .child(div().w(px(18.)).flex_none().font_weight(FontWeight::BOLD).text_color(color).child(mark))
+                    .child(div().w(px(KIND_W)).flex_none().min_w_0().truncate().text_color(muted).child(kind))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(selectable(m.res.name.clone())),
+                    )
+                    .child(
+                        div().flex_none().text_xs().text_color(if m.waiting() { color } else { muted }).child(status),
+                    )
+                    .children(open),
+            )
+            .children(message.map(|t| div().pl(px(26.)).text_xs().text_color(muted).line_clamp(3).child(selectable(t))))
+    }
+
+    /// `Events & logs →`: `res` in the Events & logs panel, over the dialog.
+    fn panel_button(&self, id: impl Into<ElementId>, res: &Res, cx: &mut Context<Self>) -> Button {
+        let res = res.clone();
+        Button::new(id).xsmall().outline().label("Events & logs →").on_click(cx.listener(move |this, _, window, cx| {
+            let res = res.clone();
+            let _ = this.argo.update(cx, |a, cx| a.open_panel(res, window, cx));
+        }))
     }
 }
 
-/// What the page holds for the dialog: the tab's sync, the Application (when a context reaches
-/// its cluster, to open what it deployed), and its name (for the journal).
+/// A workload of Rollout, as its list shows it.
+struct Rolled {
+    res: Res,
+    tone: Tone,
+    /// Not ready yet: what Argo CD says of it.
+    workload: Option<Workload>,
+}
+
+/// What the page holds for the dialog.
 struct Shown {
     phases: Option<SyncPhases>,
-    opens: Option<Key>,
+    waves: Option<SyncWaves>,
+    /// The Application's name (for the journal), unless it is the made-up example.
     name: Option<String>,
     has_steps: bool,
+    /// `Events & logs →` can read what it opens (a context reaches the cluster, or the example).
+    panel: bool,
+    /// The versions it deploys (none: config only); None when it can't be told.
+    versions: Option<Vec<Change>>,
+    revision: Option<String>,
+    /// Every workload the Application has (a wave lists those it holds).
+    workloads: Vec<Res>,
 }
 
 impl Render for SyncDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
         let shown = self.argo.upgrade().and_then(|argo| {
             let a = argo.read(cx);
             let d = a.dashboard.as_ref()?;
             let cards = d.shown()?.ok()?;
             let k = d.current().cloned().filter(|_| d.example.is_none());
-            let opens = k.clone().filter(|k| a.find(k).is_some_and(|app| app.on.is_some()));
+            let reaches = k.as_ref().is_some_and(|k| a.find(k).is_some_and(|app| app.on.is_some()));
+            let phases = cards.sync_phases.clone();
+            let busy = phases.as_ref().is_some_and(|p| p.outcome != Outcome::Succeeded);
             Some(Shown {
-                phases: cards.sync_phases.clone(),
-                opens,
+                phases,
+                waves: cards.sync_waves.clone(),
                 name: k.map(|k| k.2),
                 has_steps: cards.last_sync.as_ref().is_some_and(|s| !s.steps.is_empty()),
+                panel: reaches || d.example.is_some(),
+                versions: a.last_sync_versions(busy),
+                revision: cards.last_sync.as_ref().and_then(|s| s.revision.clone()),
+                workloads: cards
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        n.category == Category::Workloads
+                            && crate::k8s::argo::sync_waves::WORKLOAD_KINDS.contains(&n.res.kind.as_str())
+                    })
+                    .map(|n| n.res.clone())
+                    .collect(),
             })
         });
         let Some(shown) = shown else {
-            return v_flex().pb_2().text_color(theme.muted_foreground).child("Nothing read yet.");
+            return v_flex().pb_2().text_color(muted).child("Nothing read yet.");
         };
         let Some(p) = &shown.phases else {
-            return v_flex().pb_2().text_color(theme.muted_foreground).child("This Application has never synced.");
+            return v_flex().pb_2().text_color(muted).child("This Application has never synced.");
         };
         let now = Timestamp::now();
-        let k = shown.opens.as_ref();
-        let last = p.phases.len().saturating_sub(1);
-        let phases: Vec<Div> =
-            p.phases.iter().enumerate().map(|(i, ph)| self.phase_row(ph, i == last, k, cx)).collect();
+        let waves = shown.waves.as_ref();
         v_flex()
             .gap_3()
             .pb_2()
-            .child(header(p, now, cx))
+            .child(status_line(p, waves, cx))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(reason(p, waves, now)))
+                    // What it waits for, in the Events & logs panel: a hook's pod logs.
+                    .children(
+                        p.waiting
+                            .as_ref()
+                            .filter(|_| shown.panel && p.outcome == Outcome::Syncing)
+                            .map(|w| self.panel_button("argo-sync-waiting-panel", &w.res, cx)),
+                    ),
+            )
+            .children(raw_message(p, cx))
             .children((p.outcome == Outcome::Syncing).then(|| p.share(now)).flatten().map(|s| {
-                // Amber past the usual duration.
                 let fill = if p.slow(now) { theme.warning } else { theme.blue };
                 bar(s, fill, 6., cx)
             }))
-            .children(self.reason(p, k, cx))
-            .child(v_flex().children(phases))
+            .child(facts(p, &shown, now, cx))
+            .children(waves.map(|w| self.wave_list(p, w, &shown, now, cx)))
             .child(self.footer(&shown, cx))
     }
 }
 
-impl SyncDialog {
-    /// The reason first, in one line: what it waits for, else Argo CD's message unless it went
-    /// well.
-    fn reason(&self, p: &SyncPhases, k: Option<&Key>, cx: &mut Context<Self>) -> Option<Div> {
-        let theme = cx.theme().clone();
-        let boxed = |tone: Tone| {
-            let color = match tone {
-                Tone::Bad => theme.danger,
-                _ => theme.blue,
+/// `✕ Failed · stopped in wave 0`, `⟳ Syncing · wave 0`, `✓ Succeeded`.
+fn status_line(p: &SyncPhases, waves: Option<&SyncWaves>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (icon, color) = match p.outcome {
+        Outcome::Syncing => (Lucide::LoaderCircle, theme.blue),
+        Outcome::Succeeded => (Lucide::CircleCheck, theme.success),
+        Outcome::Failed => (Lucide::CircleX, theme.danger),
+    };
+    let at = waves.and_then(SyncWaves::current).map(|w| w.name.clone());
+    let text = match (p.outcome, at) {
+        (Outcome::Syncing, Some(w)) => format!("Syncing · {w}"),
+        (Outcome::Syncing, None) => "Syncing".into(),
+        (Outcome::Failed, Some(w)) => format!("Failed · stopped in {w}"),
+        (Outcome::Failed, None) => "Failed".into(),
+        (Outcome::Succeeded, _) => "Succeeded".into(),
+    };
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(Icon::new(icon).size_5().text_color(color))
+        .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).text_color(color).child(text))
+}
+
+/// The reason in plain words: in which wave, what it waits for, why it stopped and what didn't
+/// run, or that it went through.
+fn reason(p: &SyncPhases, waves: Option<&SyncWaves>, now: Timestamp) -> Div {
+    let bold = |text: String| div().font_weight(FontWeight::SEMIBOLD).child(text);
+    let line = h_flex().flex_wrap().gap_1().text_base();
+    let healthy = |w: &sync_phases::Waiting| w.what.contains("healthy");
+    let more = |w: &sync_phases::Waiting| {
+        (w.more > 0).then(|| {
+            if healthy(w) { format!("and {} more", w.more) } else { format!("and {} more {}", w.more, w.more_of) }
+        })
+    };
+    let cur = waves.and_then(SyncWaves::current);
+    // `Wave 0 (15 of 16):` while it runs; `In wave 0,` once it stopped.
+    let place = match (cur, waves.and_then(SyncWaves::place)) {
+        (Some(c), Some((i, n))) if n > 1 => Some(format!("{} ({i} of {n}):", capital(&c.name))),
+        (Some(c), _) => Some(format!("{}:", capital(&c.name))),
+        _ => None,
+    };
+    let stopped_in = cur.map(|c| format!("In {},", c.name));
+    let not_run = waves.and_then(idle_text).map(|t| format!("{} didn't run.", capital(&t)));
+    let after = p.elapsed(now).map_or_default(|t| format!(" after {}", sync_phases::clock(t)));
+    match (p.outcome, &p.waiting) {
+        (Outcome::Syncing, Some(w)) => {
+            let to = if healthy(w) {
+                "to be healthy."
+            } else if w.what.contains("deletion") {
+                "to be deleted."
+            } else if w.what.contains("hook") {
+                "to complete."
+            } else {
+                "."
             };
+            let wait = if place.is_some() { "waiting for" } else { "Waiting for" };
+            line.children(place.map(bold)).child(wait).child(bold(w.res.name.clone())).children(more(w)).child(to)
+        }
+        (Outcome::Failed, Some(w)) if healthy(w) => line
+            .children(stopped_in)
+            .child(bold(w.res.name.clone()))
+            .child(format!("never became healthy; Argo CD stopped waiting{after}."))
+            .children(not_run),
+        (Outcome::Failed, _) => {
+            let failed = cur.and_then(|c| c.members.iter().find(|m| m.failed()));
+            let stuck = cur.and_then(|c| stuck(c, Some(p)));
+            // `In wave 0, the hook…`; without a wave, `The hook…`.
+            let start = |t: &str| if stopped_in.is_some() { t.to_string() } else { capital(t) };
+            let (the_hook, the_sync) = (start("the hook"), start("the sync failed: Argo CD's message below says why."));
+            let line = line.children(stopped_in);
+            match (failed, stuck) {
+                (Some(m), _) if m.hook => line.child(the_hook).child(bold(m.res.name.clone())).child("failed."),
+                (Some(m), _) => {
+                    line.child(bold(m.res.name.clone())).child(format!("({}) couldn't be applied.", m.res.kind))
+                }
+                (None, Some(name)) => {
+                    line.child(bold(name)).child(format!("never became healthy; Argo CD stopped waiting{after}."))
+                }
+                (None, None) => line.child(the_sync),
+            }
+            .children(not_run)
+        }
+        (Outcome::Syncing, None) => line.children(place.map(bold)).child("Argo CD is applying its resources."),
+        (Outcome::Succeeded, _) => match waves.map(|w| w.waves.len()) {
+            Some(n) if n > 1 => line.child(format!("All {n} waves went through.")),
+            _ => line.child("It went through."),
+        },
+    }
+}
+
+/// Argo CD's own message, in small under the reason (not when it went through).
+fn raw_message(p: &SyncPhases, cx: &App) -> Option<Div> {
+    let m = p.message.clone().filter(|_| p.outcome != Outcome::Succeeded)?;
+    Some(
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .line_clamp(3)
+            .child(selectable(format!("Argo CD: “{m}”"))),
+    )
+}
+
+/// The four facts in four columns under a thin line, as in the mockup: a small label in
+/// capitals over each value, a detail in small (the usual time, the commit): who started it,
+/// when, how long against the usual, what it deploys.
+fn facts(p: &SyncPhases, shown: &Shown, now: Timestamp, cx: &App) -> Div {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let fact = |key: &str, value: AnyElement| {
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(key.to_uppercase()))
+            .child(value)
+    };
+    let value =
+        || h_flex().flex_wrap().items_baseline().gap_x_1p5().text_size(px(VALUE_PX)).font_weight(FontWeight::SEMIBOLD);
+    let small = |t: String| div().text_sm().font_weight(FontWeight::NORMAL).text_color(muted).child(t);
+    let text = |t: String| value().child(t).into_any_element();
+    let started = p.started.map(|t| {
+        let local = t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string();
+        format!("{local} · {} ago", span_text(now.as_second() - t.as_second()))
+    });
+    let took = p.elapsed(now).map(|t| {
+        let bad = p.outcome == Outcome::Failed || p.slow(now);
+        value()
+            .child(
+                div()
+                    .when(bad, |d| {
+                        d.text_color(if p.outcome == Outcome::Failed { theme.danger } else { theme.warning })
+                    })
+                    .child(sync_phases::clock(t)),
+            )
+            .children(p.usual.map(|u| small(format!("usually {}", sync_phases::about(u)))))
+            .into_any_element()
+    });
+    let commit = shown.revision.as_deref().map(short_revision);
+    let sha = |t: String| div().text_xs().text_color(muted).child(t);
+    let versions = match &shown.versions {
+        Some(list) if !list.is_empty() => v_flex()
+            .children(list.iter().take(3).map(|v| {
+                value()
+                    .child(div().text_color(muted).child(v.name.clone()))
+                    .child(
+                        div()
+                            .text_color(muted)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(v.before.clone().unwrap_or_default()),
+                    )
+                    .child("→")
+                    .child(v.after.clone().unwrap_or_default())
+            }))
+            .children(commit.map(|c| sha(format!("commit {c}")))),
+        Some(_) => v_flex().child(value().child("No new version")).child(sha(match &commit {
+            Some(c) => format!("config only · commit {c}"),
+            None => "config only".to_string(),
+        })),
+        None => v_flex().child(value().text_color(muted).child(match &commit {
+            Some(c) => format!("commit {c}"),
+            None => "not known".to_string(),
+        })),
+    };
+    let what = match p.outcome {
+        Outcome::Syncing => "Deploys",
+        Outcome::Failed => "Tried to deploy",
+        Outcome::Succeeded => "Deployed",
+    };
+    h_flex()
+        .gap_5()
+        .items_start()
+        .pt_3()
+        .border_t_1()
+        .border_color(theme.foreground.opacity(0.1))
+        .child(fact("Started by", text(p.by.clone().unwrap_or_else(|| "not known".into()))))
+        .child(fact("Started", text(started.unwrap_or_else(|| "not known".into()))))
+        .child(fact(
+            if p.outcome == Outcome::Syncing { "So far" } else { "Took" },
+            took.unwrap_or_else(|| text("not known".into())),
+        ))
+        .child(fact(what, versions.into_any_element()))
+}
+
+impl SyncDialog {
+    /// The waves in a cascade, as in the mockup: per phase a heading (its waves, how long it
+    /// took), a row per wave (its mark, its number, what it holds, a bar on a time axis common
+    /// to all when the app saw it, how long it took), the one unfolded under its row, then what
+    /// the marks say.
+    fn wave_list(&self, p: &SyncPhases, w: &SyncWaves, shown: &Shown, now: Timestamp, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let open = match self.open {
+            Open::Current => w.current,
+            Open::Wave(stage, n, ref first) => {
+                w.waves.iter().position(|x| x.stage == stage && x.number == n && first_of(x) == *first)
+            }
+            Open::Closed => None,
+        };
+        let timed = w.timed();
+        let total = p.elapsed(now).unwrap_or(0).max(1);
+        let time_w = if timed { TIME_W } else { TIME_W_ALONE };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if timed {
+            rows.push(axis(total, time_w, cx).into_any_element());
+        }
+        for stage in [Stage::PreSync, Stage::Sync, Stage::PostSync, Stage::SyncFail] {
+            let list: Vec<(usize, &Wave)> = w.of_stage(stage).collect();
+            if list.is_empty() {
+                continue;
+            }
+            // How long the phase took: from its first wave's start to its last one's end.
+            let starts = list.iter().filter_map(|(_, x)| x.start);
+            let ends = list.iter().filter_map(|(_, x)| Some(x.start? + x.took(total)?));
+            let span = starts.min().zip(ends.max()).map(|(s, e)| e - s);
+            let so_far = w.outcome == Outcome::Syncing && list.iter().any(|(_, x)| x.state != WaveState::Done);
+            rows.push(
+                h_flex()
+                    .mt_2()
+                    .pt_1()
+                    .pb(px(3.))
+                    .gap_2()
+                    .items_baseline()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(muted)
+                    .child(stage.title().to_uppercase())
+                    .when(stage == Stage::Sync, |h| {
+                        h.child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("· {}", crate::plural::count(list.len(), "wave"))),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .children(span.map(|d| {
+                        let more = if so_far { " so far" } else { "" };
+                        div().font_weight(FontWeight::MEDIUM).child(format!("{}{more}", sync_phases::clock(d)))
+                    }))
+                    .into_any_element(),
+            );
+            for (i, x) in list {
+                let unfolded = open == Some(i);
+                rows.push(self.wave_row(i, x, w, p, unfolded, timed, total, cx).into_any_element());
+                if unfolded {
+                    rows.push(self.wave_detail(p, w, x, shown, total, cx).into_any_element());
+                }
+            }
+        }
+        let note = |t: &str| div().text_sm().text_color(muted).child(t.to_string());
+        let when = if !timed {
+            Some("The app wasn't open during this sync: no time per wave.")
+        } else if !w.seen_from_start {
+            Some("The app opened during this sync: times only for the waves it saw start.")
+        } else {
+            None
+        };
+        v_flex()
+            .gap_1()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_x_2()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("WAVES"))
+                    .child(note(
+                        "Argo CD applies one wave at a time and waits until all of it is healthy before the next.",
+                    ))
+                    .children(when.map(note)),
+            )
+            .child(v_flex().children(rows))
+            .child(legend(w, cx))
+    }
+
+    /// A wave's row: its mark, its number, what it holds, its bar, how long it took. A click
+    /// unfolds it, or folds it back.
+    #[allow(clippy::too_many_arguments)]
+    fn wave_row(
+        &self,
+        i: usize,
+        x: &Wave,
+        w: &SyncWaves,
+        p: &SyncPhases,
+        unfolded: bool,
+        timed: bool,
+        total: i64,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let color = wave_color(x.state, cx);
+        let current = w.current == Some(i);
+        let time_w = if timed { TIME_W } else { TIME_W_ALONE };
+        let bar = timed.then(|| {
+            let track =
+                div().relative().flex_none().w(px(BAR_COL)).h(px(10.)).rounded_full().bg(theme.muted.opacity(0.6));
+            match (x.start, x.took(total)) {
+                (Some(s), Some(d)) => track.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(s as f32 / total as f32))
+                        .w(relative((d as f32 / total as f32).max(0.004)))
+                        .rounded(px(3.))
+                        .bg(color),
+                ),
+                _ => track,
+            }
+        });
+        let time = match (x.took(total), x.state) {
+            (Some(d), _) => sync_phases::clock(d),
+            (None, WaveState::NotRun) => "not run".into(),
+            (None, WaveState::ToCome) if timed => "to come".into(),
+            _ => String::new(),
+        };
+        let stuck = stuck(x, Some(p));
+        let key = (x.stage, x.number, first_of(x));
+        h_flex()
+            .id(("argo-wave", i))
+            .min_h(px(WAVE_H))
+            .gap(px(10.))
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border.opacity(0.6))
+            .cursor_pointer()
+            .when(current || unfolded, |d| d.bg(color.opacity(0.1)))
+            .when(!(current || unfolded), |d| d.hover(|s| s.bg(theme.muted.opacity(0.5))))
+            .child(div().w(px(DOT_W)).flex_none().flex().justify_center().child(dot(x.state, x.past_only(), cx)))
+            .child(
+                div()
+                    .w(px(NUM_W))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .pr_1()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .when(x.state.idle(), |d| d.text_color(muted))
+                    .child(x.number_text()),
+            )
+            .child(div().flex_1().min_w_0().child(summary(x, stuck.as_deref(), cx)))
+            .children(bar)
+            .child(div().w(px(time_w)).flex_none().text_sm().text_color(muted).child(time))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open = if unfolded { Open::Closed } else { Open::Wave(key.0, key.1, key.2.clone()) };
+                cx.notify();
+            }))
+    }
+
+    /// What a wave unfolded shows: where it is in a sentence, then its hooks and resources (those
+    /// not healthy first); a wave running or stopped lists its workloads as Rollout did.
+    fn wave_detail(
+        &self,
+        p: &SyncPhases,
+        w: &SyncWaves,
+        x: &Wave,
+        shown: &Shown,
+        total: i64,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let color = wave_color(x.state, cx);
+        let n = x.members.len();
+        let waiting = x.waiting();
+        let at = w.current().map_or_else(String::new, |c| c.name.clone());
+        let took = x.took(total).map_or_default(|d| format!(" in {}", sync_phases::clock(d)));
+        let head = match x.state {
+            WaveState::Running if waiting > 0 => {
+                let rest = n - waiting;
+                let others = if rest > 0 { format!(" The {rest} others already are.") } else { String::new() };
+                format!("Applied; waiting for {waiting} of {n} to be healthy.{others}")
+            }
+            WaveState::Running => "Applied and healthy: the next wave starts.".into(),
+            WaveState::Failed => {
+                match (x.members.iter().find(|m| m.failed()), x.members.iter().find(|m| m.waiting())) {
+                    (Some(m), _) if m.hook => format!("The hook {} failed.", m.res.name),
+                    (Some(m), _) => format!("{} ({}) couldn't be applied.", m.res.name, m.res.kind),
+                    (None, Some(_)) => {
+                        let name = stuck(x, Some(p)).unwrap_or_default();
+                        let after = x.took(total).map_or_default(|d| format!(" after {}", sync_phases::clock(d)));
+                        let rest = n.saturating_sub(waiting);
+                        let others = if rest > 0 { format!(" The other {rest} are healthy.") } else { String::new() };
+                        format!("{name} never became healthy; Argo CD stopped waiting{after} in this wave.{others}")
+                    }
+                    (None, None) => "The sync stopped in this wave.".into(),
+                }
+            }
+            WaveState::Done => format!("All {n} healthy{took}."),
+            WaveState::ToCome if x.past_only() => {
+                "Not started yet. Argo CD lists its hooks once they start: these are the ones the last sync ran.".into()
+            }
+            WaveState::ToCome => format!("To come: Argo CD applies it once {at} is healthy."),
+            WaveState::NotRun => format!("Not run: the sync stopped in {at}."),
+        };
+        let live = matches!(x.state, WaveState::Running | WaveState::Failed);
+        // A wave running or stopped: its workloads in the rollout list, the others not healthy above.
+        let workloads: Vec<&Member> = x.members.iter().filter(|m| m.is_workload()).collect();
+        let rollout = (live && !workloads.is_empty()).then(|| {
+            let mine = |r: &Res| workloads.iter().any(|m| m.res.same(r));
+            let not_ready: Vec<Workload> = p
+                .phases
+                .iter()
+                .filter(|ph| ph.name == PhaseName::Rollout)
+                .flat_map(|ph| ph.workloads.iter())
+                .filter(|wl| mine(&wl.res))
+                .cloned()
+                .collect();
+            let mut all: Vec<Res> = shown.workloads.iter().filter(|r| mine(r)).cloned().collect();
+            // A workload not in the tree (yet): as its step names it.
+            for m in &workloads {
+                if !all.iter().any(|r| r.same(&m.res)) {
+                    all.push(m.res.clone());
+                }
+            }
+            self.rollout(&format!("{} · workloads", x.name), &not_ready, &all, shown.panel, cx)
+        });
+        let mut listed: Vec<&Member> = x
+            .members
+            .iter()
+            .filter(|m| !(rollout.is_some() && m.is_workload()))
+            .filter(|m| !live || m.hook || m.waiting() || m.failed())
+            .collect();
+        listed.sort_by_key(|m| (!m.failed(), !m.waiting(), !m.hook));
+        let more = listed.len().saturating_sub(MEMBERS_SHOWN);
+        let rows: Vec<Div> = listed
+            .iter()
+            .take(MEMBERS_SHOWN)
+            .enumerate()
+            .map(|(i, m)| self.member_row(i, m, shown.panel, cx))
+            .collect();
+        v_flex()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .border_l_2()
+            .border_color(color)
+            .bg(color.opacity(0.04))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(if x.state.idle() { muted } else { color })
+                    .when(live, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(head),
+            )
+            .children(rows)
+            .when(more > 0, |v| v.child(div().text_sm().text_color(muted).child(format!("and {more} more"))))
+            .children(rollout)
+    }
+
+    /// A wave's workloads (`title`): how many are ready and why the others aren't yet, then
+    /// each (the worst first: `not_ready`, then the others of `all`) with tabs that count
+    /// them, a filter, and `Events & logs →` when `panel`.
+    fn rollout(&self, title: &str, not_ready: &[Workload], all: &[Res], panel: bool, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let mut rows: Vec<Rolled> = Vec::new();
+        for w in not_ready.iter().filter(|w| w.tone == Tone::Bad) {
+            rows.push(Rolled { res: w.res.clone(), tone: Tone::Bad, workload: Some(w.clone()) });
+        }
+        for w in not_ready.iter().filter(|w| w.tone != Tone::Bad) {
+            rows.push(Rolled { res: w.res.clone(), tone: Tone::Busy, workload: Some(w.clone()) });
+        }
+        let mut ready: Vec<&Res> = all.iter().filter(|r| !not_ready.iter().any(|w| w.res.same(r))).collect();
+        ready.sort_by(|a, b| a.name.cmp(&b.name));
+        rows.extend(ready.into_iter().map(|r| Rolled { res: r.clone(), tone: Tone::Good, workload: None }));
+        let count = |t: Tone| rows.iter().filter(|r| r.tone == t).count();
+        let (broken, rolling, ok) = (count(Tone::Bad), count(Tone::Busy), count(Tone::Good));
+        let total = rows.len();
+        // Why the others aren't ready yet, by cause: `178 ContainerCreating · 51 Pending`.
+        let mut causes: Vec<(String, usize)> = Vec::new();
+        for w in not_ready.iter().filter(|w| w.tone != Tone::Bad) {
+            if let Some(r) = w.reasons.first() {
+                match causes.iter_mut().find(|(c, _)| *c == r.status) {
+                    Some((_, n)) => *n += 1,
+                    None => causes.push((r.status.clone(), 1)),
+                }
+            }
+        }
+        causes.sort_by_key(|c| std::cmp::Reverse(c.1));
+        let cause_text: Vec<String> = causes.iter().map(|(c, n)| format!("{n} {c}")).collect();
+        let overview = v_flex()
+            .gap_1()
+            .child(bar(
+                if total == 0 { 1. } else { ok as f32 / total as f32 },
+                if ok == total { theme.success } else { theme.blue },
+                8.,
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .flex_wrap()
+                    .text_size(px(LIST_PX))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{ok} of {} ready", crate::plural::count(total, "workload"))),
+                    )
+                    .when(broken > 0, |h| h.child(div().text_color(theme.danger).child(format!("✕ {broken} broken"))))
+                    .when(rolling > 0, |h| {
+                        let why = if cause_text.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {}", cause_text.join(" · "))
+                        };
+                        h.child(div().text_color(theme.blue).child(format!("⧗ {rolling} rolling out{why}")))
+                    }),
+            );
+        let tabs = [
+            ("All", None, total),
+            ("✕ Broken", Some(Tone::Bad), broken),
+            ("⧗ Rolling out", Some(Tone::Busy), rolling),
+            ("✓ Ready", Some(Tone::Good), ok),
+        ];
+        let tab = if self.roll_tab < tabs.len() && (self.roll_tab == 0 || tabs[self.roll_tab].2 > 0) {
+            self.roll_tab
+        } else {
+            0
+        };
+        let pick = tabs[tab].1;
+        let filter = self.filter.read(cx).value().trim().to_string();
+        let in_tab: Vec<&Rolled> = rows.iter().filter(|r| pick.is_none_or(|t| r.tone == t)).collect();
+        let kept: Vec<&Rolled> = in_tab.iter().copied().filter(|r| words_match(&filter, &r.res.name)).collect();
+        let tab_bar = h_flex().gap_1().children(tabs.iter().enumerate().filter(|(i, t)| *i == 0 || t.2 > 0).map(
+            |(i, (label, _, n))| {
+                Button::new(("argo-roll-tab", i))
+                    .small()
+                    .outline()
+                    .selected(i == tab)
+                    .label(format!("{label} {n}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.roll_tab = i;
+                        cx.notify();
+                    }))
+            },
+        ));
+        let head = h_flex()
+            .gap_2p5()
+            .items_center()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(title.to_uppercase()))
+            .child(div().flex_1())
+            .child(tab_bar)
+            .child(
+                div().w(px(210.)).child(
+                    Input::new(&self.filter)
+                        .small()
+                        .prefix(Icon::new(Lucide::Search).size_3p5().text_color(muted))
+                        .cleanable(true),
+                ),
+            )
+            .child(div().text_sm().text_color(muted).child(format!("{} of {}", kept.len(), in_tab.len())));
+        let list_rows: Vec<Div> = kept.iter().enumerate().map(|(i, r)| self.rolled_row(i, r, panel, cx)).collect();
+        let empty = (kept.is_empty() && !filter.is_empty()).then(|| {
             h_flex()
                 .gap_2()
                 .items_center()
-                .min_w_0()
-                .px_3()
                 .py_2()
-                .rounded_md()
                 .text_sm()
-                .bg(color.opacity(0.1))
-                .border_1()
-                .border_color(color.opacity(0.3))
-        };
-        let label = |text: &str, color: Hsla| {
-            div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(color).child(text.to_string())
-        };
-        if let Some(w) = &p.waiting {
-            let tone = if p.outcome == Outcome::Failed { Tone::Bad } else { Tone::Busy };
-            let color = if tone == Tone::Bad { theme.danger } else { theme.blue };
-            let what = if p.outcome == Outcome::Syncing { "Waiting for:" } else { "Was waiting for:" };
-            let open =
-                k.map(|k| self.open_button("argo-sync-waiting-open", "open", "Open it in its cluster", k, &w.res, cx));
-            return Some(
-                boxed(tone)
-                    .child(label(what, color))
-                    .child(div().flex_none().text_color(color).child(w.what.clone()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color)
-                            .child(selectable(w.res.name.clone())),
-                    )
-                    .children(
-                        w.more_text().map(|m| div().flex_none().text_xs().text_color(theme.muted_foreground).child(m)),
-                    )
-                    .children(open),
-            );
-        }
-        let message = p.message.clone().filter(|_| p.outcome != Outcome::Succeeded)?;
-        let tone = if p.outcome == Outcome::Failed { Tone::Bad } else { Tone::Busy };
-        let color = if tone == Tone::Bad { theme.danger } else { theme.blue };
-        Some(
-            boxed(tone)
-                .items_start()
-                .child(label("Argo CD:", color))
-                .child(div().min_w_0().line_clamp(4).text_color(color).child(selectable(message))),
-        )
+                .text_color(muted)
+                .child(format!("No workload matches “{filter}”."))
+                .child(Button::new("argo-roll-clear").xsmall().outline().label("Clear the filter").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.filter.update(cx, |i, cx| i.set_value("", window, cx));
+                    }),
+                ))
+        });
+        v_flex().gap_2().child(overview).child(head).children(empty).child(super::overview::scroll_list(
+            v_flex().id("argo-rollout-list").children(list_rows),
+            &self.roll_scroll,
+            ROLLOUT_H,
+            None,
+            cx,
+        ))
     }
 
-    /// A phase of the stepper: its mark on a line down to the next, its name and state, then
-    /// what it holds.
-    fn phase_row(&self, ph: &Phase, last: bool, k: Option<&Key>, cx: &mut Context<Self>) -> Div {
+    /// A workload of Rollout, as in the mockup: its mark (`!`, `⧗`, `✓`), its name in bold,
+    /// its replicas ready as a bar and why the others aren't (broken: `Degraded` and the cause
+    /// in red; ready: `ready`), then `Events & logs →`.
+    fn rolled_row(&self, i: usize, r: &Rolled, panel: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
-        let color = state_color(ph.state, cx);
-        let icon = match ph.state {
-            PhaseState::Done => Lucide::Check,
-            PhaseState::Running => Lucide::LoaderCircle,
-            PhaseState::Problem => Lucide::TriangleAlert,
-            PhaseState::Pending | PhaseState::NotRun => Lucide::Minus,
+        let (mark, color) = match r.tone {
+            Tone::Bad => ("!", theme.danger),
+            Tone::Busy => ("⧗", theme.blue),
+            _ => ("✓", theme.success),
         };
-        let mark = v_flex()
-            .flex_none()
-            .items_center()
-            .w(px(28.))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
+        let middle = match &r.workload {
+            None => h_flex().child(div().text_color(muted).child("ready")),
+            Some(w) => {
+                let causes: Vec<String> = w.reasons.iter().map(sync_phases::Reason::text).collect();
+                let ready = w.ready.map(|(n, m)| {
+                    let share = if m == 0 { 1. } else { n as f32 / m as f32 };
+                    h_flex()
+                        .flex_none()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(BAR_W)).child(bar(share, color, 8., cx)))
+                        .child(div().child(format!("{n}/{m}")))
+                });
+                h_flex()
+                    .gap_2()
                     .items_center()
-                    .justify_center()
-                    .size(px(26.))
-                    .rounded_full()
-                    .bg(color.opacity(0.14))
-                    .border_1()
-                    .border_color(color.opacity(0.4))
-                    .child(Icon::new(icon).size_3p5().text_color(color)),
-            )
-            .when(!last, |v| v.child(div().flex_1().w(px(2.)).min_h(px(8.)).bg(theme.border)));
-        let greyed = matches!(ph.state, PhaseState::Pending | PhaseState::NotRun);
-        let title = h_flex()
+                    .min_w_0()
+                    .when(r.tone == Tone::Bad, |h| h.child(div().text_color(muted).child(w.health.clone())))
+                    .children(ready)
+                    .child(div().min_w_0().truncate().text_color(color).child(causes.join(" · ")))
+            }
+        };
+        h_flex()
             .gap_2()
             .items_center()
-            .h(px(26.))
+            .h(px(ROW_H))
+            .text_size(px(LIST_PX))
+            .child(div().w(px(18.)).flex_none().font_weight(FontWeight::BOLD).text_color(color).child(mark))
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if greyed { muted } else { theme.foreground })
-                    .child(ph.name.title()),
+                    .w(px(NAME_W))
+                    .flex_none()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::BOLD)
+                    .child(selectable(r.res.name.clone())),
             )
-            .child(div().text_xs().text_color(color).child(ph.state.word()));
-        let body = self.phase_body(ph, k, cx);
-        h_flex()
-            .items_stretch()
-            .gap_3()
-            .child(mark)
-            .child(v_flex().flex_1().min_w_0().gap_1().pb_3().child(title).children(body))
-    }
-
-    /// What a phase holds: hooks, a count and the resources that failed, or the workloads.
-    fn phase_body(&self, ph: &Phase, k: Option<&Key>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let muted = cx.theme().muted_foreground;
-        let note = |text: String| div().text_sm().text_color(muted).child(text).into_any_element();
-        let not_run = ph.state == PhaseState::NotRun;
-        match ph.name {
-            PhaseName::PreSync | PhaseName::PostSync => {
-                // Pending or not run: its title says so already.
-                if ph.hooks.is_empty() {
-                    return match ph.state {
-                        PhaseState::Pending | PhaseState::NotRun => Vec::new(),
-                        _ => vec![note("no hooks".into())],
-                    };
-                }
-                let mut rows: Vec<AnyElement> = ph
-                    .hooks
-                    .iter()
-                    .take(HOOKS_SHOWN)
-                    .enumerate()
-                    .map(|(i, h)| hook_row(ph.name, i, h, not_run, cx).into_any_element())
-                    .collect();
-                if ph.hooks.len() > HOOKS_SHOWN {
-                    rows.push(note(format!("+{} more", ph.hooks.len() - HOOKS_SHOWN)));
-                }
-                rows
-            }
-            PhaseName::Sync => {
-                if not_run || (ph.state == PhaseState::Pending && !ph_ran(ph)) {
-                    return Vec::new();
-                }
-                let mut rows = vec![note(ph.count())];
-                for (i, f) in ph.failed.iter().take(FAILED_SHOWN).enumerate() {
-                    let open = k.map(|k| {
-                        self.open_button(("argo-sync-failed-open", i), "open", "Open it in its cluster", k, &f.res, cx)
-                    });
-                    rows.push(
-                        problem_line(cx)
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(Icon::new(Lucide::CircleX).size_3p5().text_color(cx.theme().danger))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(selectable(f.res.name.clone())),
-                                    )
-                                    .child(div().flex_none().text_xs().text_color(muted).child(f.res.kind.clone()))
-                                    .child(div().flex_1())
-                                    .children(open),
-                            )
-                            .children(
-                                f.message
-                                    .clone()
-                                    .map(|m| div().text_xs().text_color(muted).line_clamp(3).child(selectable(m))),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                if ph.failed.len() > FAILED_SHOWN {
-                    rows.push(note(format!("+{} more failed", ph.failed.len() - FAILED_SHOWN)));
-                }
-                for (i, h) in ph.hooks.iter().take(HOOKS_SHOWN).enumerate() {
-                    rows.push(hook_row(ph.name, i, h, false, cx).into_any_element());
-                }
-                rows
-            }
-            PhaseName::Rollout => {
-                if not_run {
-                    return Vec::new();
-                }
-                if ph.workloads.is_empty() {
-                    return if ph.state == PhaseState::Pending { Vec::new() } else { vec![note("all ready".into())] };
-                }
-                let mut rows: Vec<AnyElement> = ph
-                    .workloads
-                    .iter()
-                    .take(WORKLOADS_SHOWN)
-                    .enumerate()
-                    .map(|(i, w)| self.workload_row(i, w, k, cx).into_any_element())
-                    .collect();
-                if ph.workloads.len() > WORKLOADS_SHOWN {
-                    rows.push(note(format!("+{} more", ph.workloads.len() - WORKLOADS_SHOWN)));
-                }
-                rows
-            }
-        }
-    }
-
-    /// A workload not healthy yet: its mark, its name, its replicas ready as a bar, its pods'
-    /// reasons (starting in blue, broken in red), and, when broken, its actions on the row.
-    fn workload_row(&self, i: usize, w: &Workload, k: Option<&Key>, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        let bad = w.tone == Tone::Bad;
-        let (icon, color) =
-            if bad { (Lucide::TriangleAlert, theme.danger) } else { (Lucide::LoaderCircle, theme.blue) };
-        let ready = w.ready.map(|(n, m)| {
-            let share = if m == 0 { 1. } else { n as f32 / m as f32 };
-            h_flex()
-                .flex_none()
-                .gap_1p5()
-                .items_center()
-                .child(div().w(px(BAR_W)).child(bar(share, color, 5., cx)))
-                .child(div().text_xs().text_color(muted).child(format!("{n}/{m}")))
-        });
-        let health =
-            (w.ready.is_none() || bad).then(|| div().flex_none().text_xs().text_color(color).child(w.health.clone()));
-        let reasons = w.reasons.iter().map(|r| {
-            let c = if r.tone == Tone::Bad { theme.danger } else { theme.blue };
-            div().flex_none().text_xs().text_color(c).child(r.text())
-        });
-        let actions = k.map(|k| {
-            let pod = w.pod.as_ref().map(|pod| {
-                self.open_button(
-                    ("argo-sync-pod", i),
-                    "pod",
-                    "Open its pod in trouble: its state, events and logs",
-                    k,
-                    pod,
-                    cx,
-                )
-            });
-            let open = self.open_button(("argo-sync-workload", i), "open", "Open it in its cluster", k, &w.res, cx);
-            h_flex().flex_none().gap_1().children(pod).child(open)
-        });
-        let row = h_flex()
-            .gap_2()
-            .items_center()
-            .min_w_0()
-            .child(Icon::new(icon).size_3p5().text_color(color))
-            .child(div().w(px(NAME_W)).flex_none().min_w_0().truncate().text_sm().child(selectable(w.res.name.clone())))
-            .children(ready)
-            .children(health)
-            .children(reasons)
-            .child(div().flex_1());
-        // Its actions on the row when it is broken; on hover otherwise would hide them.
-        let row = row.children(actions);
-        let line = if bad { problem_line(cx) } else { v_flex().gap_0p5().py_0p5().pl_2() };
-        line.child(row).when(bad, |v| {
-            v.children(w.message.clone().map(|m| div().text_xs().text_color(muted).line_clamp(2).child(selectable(m))))
-        })
+            .child(div().flex_1().min_w_0().child(middle))
+            .children(panel.then(|| self.panel_button(("argo-roll-panel", i), &r.res, cx)))
     }
 
     /// The links to what the dialog sums up: the table of every resource, the journal.
     fn footer(&self, shown: &Shown, cx: &mut Context<Self>) -> Div {
         let table = shown.has_steps.then(|| {
-            Button::new("argo-sync-table")
-                .small()
-                .ghost()
-                .icon(Lucide::ListChecks)
-                .label("Every resource")
-                .tooltip("The result of each resource of this sync, in a table on the page")
-                .on_click(cx.listener(|this, _, window, cx| {
+            Button::new("argo-sync-table").small().ghost().icon(Lucide::ListChecks).label("Every resource").on_click(
+                cx.listener(|this, _, window, cx| {
                     this.on_page(window, cx, |a, _, cx| a.set_view(View::SyncStatus, cx));
-                }))
+                }),
+            )
         });
         let journal = shown.name.clone().map(|name| {
-            Button::new("argo-sync-journal")
-                .small()
-                .ghost()
-                .icon(Lucide::ScrollText)
-                .label("Journal")
-                .tooltip("Every sync of this Application this app has seen, even those Argo CD's history no longer has")
-                .on_click(cx.listener(move |this, _, window, cx| {
+            Button::new("argo-sync-journal").small().ghost().icon(Lucide::ScrollText).label("Journal").on_click(
+                cx.listener(move |this, _, window, cx| {
                     let name = name.clone();
                     this.on_page(window, cx, move |a, window, cx| a.open_journal(Some(name), window, cx));
-                }))
+                }),
+            )
         });
-        h_flex().gap_2().pt_2().border_t_1().border_color(cx.theme().border).children(table).children(journal)
+        h_flex()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .children(table)
+            .children(journal)
+            .child(div().flex_1())
+            .child(
+                Button::new("argo-sync-close")
+                    .small()
+                    .outline()
+                    .label("Close")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
     }
-}
-
-/// Something ran in the Sync phase.
-fn ph_ran(ph: &Phase) -> bool {
-    ph.synced > 0 || !ph.failed.is_empty() || ph.unfinished > 0 || !ph.hooks.is_empty()
-}
-
-/// The result, who started it, how long against the usual, and when it ended.
-fn header(p: &SyncPhases, now: Timestamp, cx: &App) -> Div {
-    let theme = cx.theme();
-    let color = p.outcome.tone().color(cx);
-    let color = if p.outcome == Outcome::Syncing { theme.blue } else { color };
-    let icon = match p.outcome {
-        Outcome::Syncing => Lucide::LoaderCircle,
-        Outcome::Succeeded => Lucide::CircleCheck,
-        Outcome::Failed => Lucide::CircleX,
-    };
-    let mut facts = Vec::new();
-    if let Some(by) = &p.by {
-        facts.push(by.clone());
-    }
-    if let Some(t) = p.duration_text(now) {
-        facts.push(t);
-    }
-    if let Some(t) = p.finished {
-        facts.push(format!("{} ago", k8s::age(t)));
-    }
-    let slow = p.slow(now);
-    h_flex()
-        .gap_2()
-        .items_center()
-        .flex_wrap()
-        .child(Icon::new(icon).size_5().text_color(color))
-        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(color).child(p.outcome.word()))
-        .when(slow && p.outcome == Outcome::Syncing, |h| {
-            h.child(div().text_xs().text_color(theme.warning).child("longer than usual"))
-        })
-        .child(div().flex_1())
-        .child(div().text_sm().text_color(theme.muted_foreground).child(selectable(facts.join(" · "))))
 }
 
 /// A bar filled to `share` with `fill`.
@@ -500,76 +981,178 @@ fn bar(share: f32, fill: Hsla, height: f32, cx: &App) -> Div {
         .child(div().h_full().w(relative(share.clamp(0., 1.))).rounded_full().bg(fill))
 }
 
-/// A row that failed: a red edge on its left, its actions on it.
-fn problem_line(cx: &App) -> Div {
-    let danger = cx.theme().danger;
-    v_flex().gap_0p5().py_1().pl_2().pr_1().rounded_sm().border_l_2().border_color(danger).bg(danger.opacity(0.06))
+/// A wave's first member, which tells apart two waves whose number isn't known.
+fn first_of(x: &Wave) -> String {
+    x.members.first().map_or_default(|m| m.res.name.clone())
 }
 
-/// A phase's color: green done, blue running, red in trouble, grey not reached.
-fn state_color(state: PhaseState, cx: &App) -> Hsla {
+/// A wave's mark in its row: `✓` done, `⟳` running, `✕` failed, a ring to come (dashed for the
+/// last sync's hooks), `–` not run.
+fn dot(state: WaveState, past: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let color = wave_color(state, cx);
+    let ring = div().size(px(20.)).flex_none().rounded_full().flex().items_center().justify_center();
+    let icon = |i: Lucide| Icon::new(i).size_3().text_color(theme.background);
     match state {
-        PhaseState::Running => cx.theme().blue,
-        s => s.tone().color(cx),
+        WaveState::Done => ring.bg(color).child(icon(Lucide::Check)),
+        WaveState::Running => ring.bg(color).child(icon(Lucide::LoaderCircle)),
+        WaveState::Failed => ring.bg(color).child(icon(Lucide::X)),
+        WaveState::ToCome => ring.border_1().border_color(idle(cx)).when(past, Styled::border_dashed),
+        WaveState::NotRun => {
+            ring.border_1().border_color(idle(cx)).child(Icon::new(Lucide::Minus).size_3().text_color(idle(cx)))
+        }
     }
 }
 
-/// A hook: its mark, its name, its status (`not run` when the sync stopped before its phase),
-/// and what it says when it failed.
-fn hook_row(phase: PhaseName, i: usize, h: &Hook, not_run: bool, cx: &App) -> Stateful<Div> {
+/// `HOOK`, before a hook's name.
+fn hook_chip(cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    div()
+        .flex_none()
+        .px_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(muted.opacity(0.5))
+        .text_size(px(10.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(muted)
+        .child("HOOK")
+}
+
+/// What a wave holds, in one line: its hooks by name, then its resources (`etcd-patroni`
+/// and its kinds, `34 CronJobs`, `294 resources · 57 Deployments, 34 ConfigMaps…`); a wave
+/// running says how many aren't healthy yet, one stopped what never became healthy.
+fn summary(x: &Wave, stuck: Option<&str>, cx: &App) -> Div {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    let (status, tone) = if not_run && !matches!(h.tone, Tone::Good | Tone::Bad) {
-        ("not run".to_string(), Tone::Done)
+    let quiet = |t: String| div().flex_none().text_color(muted).child(t);
+    let strong = |t: String| div().flex_none().font_weight(FontWeight::SEMIBOLD).child(t);
+    let mut out = h_flex().gap_1().items_center().overflow_hidden().whitespace_nowrap().text_sm();
+    if x.state.idle() && x.past_only() {
+        let when = if x.state == WaveState::NotRun { "Not run" } else { "Not started" };
+        out = out.child(quiet(format!("{when} · last sync ran")));
+    }
+    let hooks: Vec<&Member> = x.hooks().collect();
+    if hooks.len() > 3 {
+        out = out.child(hook_chip(cx)).child(strong(crate::plural::count(hooks.len(), "hook")));
     } else {
-        (h.status.clone(), h.tone)
+        for (k, h) in hooks.iter().enumerate() {
+            let comma = if k + 1 < hooks.len() { "," } else { "" };
+            out = out
+                .child(hook_chip(cx))
+                .child(strong(h.res.name.clone()))
+                .child(quiet(format!("{}{comma}", h.res.kind)));
+        }
+    }
+    let res: Vec<&Member> = x.resources().collect();
+    if !res.is_empty() {
+        if !hooks.is_empty() {
+            out = out.child(quiet("+".into()));
+        }
+        let kinds = x.kinds();
+        let one_name = res.iter().all(|m| m.res.name == res[0].res.name);
+        if one_name && res.len() > 1 {
+            let ks: Vec<&str> = res.iter().map(|m| m.res.kind.as_str()).collect();
+            out = out.child(strong(res[0].res.name.clone())).child(quiet(ks.join(", ")));
+        } else if res.len() <= 2 {
+            for (k, m) in res.iter().enumerate() {
+                let comma = if k + 1 < res.len() { "," } else { "" };
+                out = out.child(quiet(m.res.kind.clone())).child(strong(format!("{}{comma}", m.res.name)));
+            }
+        } else if let [(k, n)] = kinds.as_slice() {
+            out = out.child(strong(kind_count(k, *n)));
+        } else {
+            let top: Vec<String> = kinds.iter().take(3).map(|(k, n)| kind_count(k, *n)).collect();
+            out = out
+                .child(strong(crate::plural::count(res.len(), "resource")))
+                .child(quiet(format!("· {}", top.join(", "))))
+                .when(kinds.len() > 3, |o| o.child(quiet(format!("+{} kinds", kinds.len() - 3))));
+        }
+    }
+    let loud = |t: String, c: Hsla| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c).child(t);
+    match x.state {
+        WaveState::Running if x.waiting() > 0 => {
+            out.child(loud(format!("· {} not healthy yet", x.waiting()), theme.blue))
+        }
+        WaveState::Failed => match (x.members.iter().find(|m| m.failed()), x.members.iter().find(|m| m.waiting())) {
+            (Some(m), _) => out.child(loud(format!("· {} failed", m.res.name), theme.danger)),
+            (None, Some(m)) => {
+                let name = stuck.map_or_else(|| m.res.name.clone(), String::from);
+                out.child(loud(format!("· {name} never healthy"), theme.danger))
+            }
+            (None, None) => out,
+        },
+        _ => out,
+    }
+}
+
+/// The time axis over the bars: a tick every round step, about five of them.
+fn axis(total: i64, time_w: f32, cx: &App) -> Div {
+    let theme = cx.theme();
+    let step = [5, 10, 15, 30, 60, 120, 300, 600].into_iter().find(|s| total / s <= 5).unwrap_or(1200);
+    let ticks = (0..=total).step_by(step as usize).map(|s| {
+        let label = if s == 0 { "0".to_string() } else { sync_phases::clock(s) };
+        div()
+            .absolute()
+            .bottom(px(2.))
+            .left(relative(s as f32 / total as f32))
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .whitespace_nowrap()
+            .child(label)
+    });
+    h_flex()
+        .gap(px(10.))
+        .child(div().w(px(DOT_W)).flex_none())
+        .child(div().w(px(NUM_W)).flex_none())
+        .child(div().flex_1())
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .w(px(BAR_COL))
+                .h(px(18.))
+                .border_b_1()
+                .border_color(theme.border)
+                .children(ticks),
+        )
+        .child(div().w(px(time_w)).flex_none())
+}
+
+/// What the marks shown say.
+fn legend(w: &SyncWaves, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let mark = |state: WaveState, text: &str| {
+        h_flex().gap_1p5().items_center().child(dot(state, false, cx)).child(text.to_string())
     };
-    let (icon, color) = match tone {
-        Tone::Good => (Lucide::Check, theme.success),
-        Tone::Bad => (Lucide::CircleX, theme.danger),
-        Tone::Busy if h.status != "pending" => (Lucide::LoaderCircle, theme.blue),
-        _ => (Lucide::Minus, muted),
-    };
-    let id = SharedString::from(format!("argo-sync-hook-{}-{i}", phase.title()));
-    div().id(id).child(
-        v_flex()
-            .gap_0p5()
-            .pl_2()
-            .when(tone == Tone::Bad, |v| v.border_l_2().border_color(theme.danger))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .min_w_0()
-                    .child(Icon::new(icon).size_3p5().text_color(color))
-                    .child(
-                        div()
-                            .w(px(NAME_W))
-                            .flex_none()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(selectable(h.res.name.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(if tone == Tone::Done { muted } else { color })
-                            .child(status),
-                    ),
-            )
-            .when(tone == Tone::Bad, |v| {
-                v.children(
-                    h.message.clone().map(|m| div().text_xs().text_color(muted).line_clamp(2).child(selectable(m))),
-                )
-            }),
-    )
+    let has = |state: WaveState| w.waves.iter().any(|x| x.state == state);
+    let marks = [
+        (WaveState::Done, "healthy, next wave started"),
+        (WaveState::Running, "applied, waiting to be healthy"),
+        (WaveState::Failed, "where the sync stopped"),
+        (WaveState::ToCome, "to come"),
+        (WaveState::NotRun, "not run"),
+    ];
+    h_flex()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_1()
+        .pt_2()
+        .text_xs()
+        .text_color(muted)
+        .children(marks.into_iter().filter(|(s, _)| has(*s)).map(|(s, t)| mark(s, t)))
+        .when(w.waves.iter().any(|x| x.hooks().next().is_some()), |h| {
+            h.child(h_flex().gap_1p5().items_center().child(hook_chip(cx)).child("a Job Argo CD runs and waits for"))
+        })
 }
 
 /// The developer tools' example of the dialog (`RECOUVRANCE_ACT=page:argo,argo-example-sync:running`,
-/// or `:failed`, `:done`): the example's first tab with a sync running (hooks done, two
-/// workloads rolling, one of them crash-looping), stopped by a timeout, or the last one done.
+/// or `:failed`, `:done`): the example's first tab with a sync running in wave 0 (`PreSync`
+/// and waves -5 and -3 done, two workloads rolling, one of them crash-looping, wave +10 and
+/// `PostSync` to come), stopped there by a timeout, or the last one done; the journal saw it
+/// from its start.
+/// With `-card` after it (`:running-card`), the same on the Overview, the dialog left closed;
+/// with `-stop` (`:running-stop`), what Stop the sync says of it.
 /// Nothing is read.
 #[cfg(feature = "dev")]
 impl ArgoView {
@@ -579,7 +1162,10 @@ impl ArgoView {
         use serde_json::{Value, json};
 
         use crate::k8s::argo::dashboard::{Cards, example};
+        use crate::k8s::argo::journal::{OpTimes, Seen, Step};
 
+        let (which, card) = which.strip_suffix("-card").map_or((which, false), |w| (w, true));
+        let (which, stop) = which.strip_suffix("-stop").map_or((which, false), |w| (w, true));
         self.demo_dashboard(cx);
         let now = Timestamp::now();
         let ago = |secs: i64| Timestamp::from_second(now.as_second() - secs).unwrap_or(now).to_string();
@@ -597,18 +1183,47 @@ impl ArgoView {
                 json!({"group": "batch", "kind": "Job", "namespace": "shop", "name": name, "hookType": "PreSync",
                     "syncPhase": "PreSync", "hookPhase": "Succeeded", "status": "Synced", "message": "job completed"})
             };
+            // Argo CD gives every step a `hookPhase`, resources too.
             let applied = |kind: &str, group: &str, name: &str| {
                 json!({"group": group, "kind": kind, "namespace": "shop", "name": name, "status": "Synced",
-                    "syncPhase": "Sync", "message": "configured"})
+                    "syncPhase": "Sync", "hookPhase": "Succeeded", "message": "configured"})
             };
+            let rolling = |name: &str| {
+                json!({"group": "apps", "kind": "Deployment", "namespace": "shop", "name": name, "status": "Synced",
+                    "syncPhase": "Sync", "hookPhase": "Running", "message": "configured"})
+            };
+            let seed = json!({"group": "batch", "kind": "Job", "namespace": "shop", "name": "seed-cache",
+                "hookType": "Sync", "syncPhase": "Sync", "hookPhase": "Succeeded", "status": "Synced",
+                "message": "job completed"});
             let resources = json!([
                 hook("db-migrate"),
                 hook("refresh-secrets"),
                 applied("ConfigMap", "", "shop-config"),
+                applied("Service", "", "api"),
+                seed,
                 applied("Deployment", "apps", "api"),
-                applied("Deployment", "apps", "worker-crawl"),
-                applied("Deployment", "apps", "worker-mail"),
+                rolling("worker-crawl"),
+                rolling("worker-mail"),
             ]);
+            // The waves: config first, a hook that fills the cache, the workloads, CronJobs last.
+            if let Some(status) = read.app.pointer_mut("/status/resources").and_then(Value::as_array_mut) {
+                for r in status.iter_mut() {
+                    let wave = match (r["kind"].as_str(), r["name"].as_str()) {
+                        (Some("ConfigMap" | "Service"), _) => -5,
+                        _ => 0,
+                    };
+                    r["syncWave"] = json!(wave);
+                }
+                status.push(json!({"group": "batch", "kind": "CronJob", "namespace": "shop", "name": "nightly-report",
+                    "status": "Synced", "syncWave": 10}));
+                status.push(json!({"group": "batch", "kind": "Job", "namespace": "shop", "name": "seed-cache",
+                    "status": "Synced", "syncWave": -3, "hook": true}));
+            }
+            // When the app saw each step, from the sync's start; the last sync ran a PostSync hook.
+            let steps: Vec<Step> = resources.as_array().map_or_default(|r| r.iter().map(Step::of).collect());
+            let at: [(i64, i64); 8] = [(3, 20), (3, 18), (21, 24), (21, 23), (26, 61), (62, 80), (62, 62), (62, 62)];
+            let notify = Step::of(&json!({"group": "batch", "kind": "Job", "namespace": "shop",
+                "name": "notify-release", "hookType": "PostSync", "syncPhase": "PostSync", "hookPhase": "Succeeded"}));
             let (phase, message, started, finished) = if which == "failed" {
                 ("Failed", "Operation terminated, triggered by controller sync timeout", 22 * 60, Some(7 * 60))
             } else {
@@ -622,6 +1237,13 @@ impl ArgoView {
                 "operation": {"initiatedBy": {"username": "dev-user"}, "sync": {}},
                 "syncResult": {"resources": resources},
             });
+            let t0 = now.as_second() - started;
+            let seen: Vec<(&Step, Seen)> = steps
+                .iter()
+                .zip(at)
+                .map(|(st, (first, settled))| (st, Seen { first: t0 + first, settled: t0 + settled }))
+                .collect();
+            read.journal = Some(OpTimes::example(t0 + 2, &seen, vec![notify]));
             // worker-mail rolls out: one pod of two starting.
             if let Some(Ok(tree)) = &mut read.tree
                 && let Some(nodes) = tree.pointer_mut("/nodes").and_then(Value::as_array_mut)
@@ -643,7 +1265,25 @@ impl ArgoView {
         if let Some((_, cards)) = self.dashboard.as_mut().and_then(|d| d.example.as_mut()).and_then(|t| t.get_mut(0)) {
             *cards = Arc::new(Cards::of(read, None, now));
         }
-        self.open_sync_dialog(window, cx);
+        if stop {
+            // What Stop the sync says, without its buttons: the example has no Argo CD to stop.
+            let cards = self
+                .dashboard
+                .as_ref()
+                .and_then(|d| d.example.as_ref())
+                .and_then(|t| t.first())
+                .map(|(_, c)| c.clone());
+            if let Some(c) = cards {
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    dialog
+                        .title("Stop the sync of shop-prod-acme? (example)")
+                        .w(px(640.))
+                        .child(super::env_page::stop_body(c.sync_phases.as_ref(), c.sync_waves.as_ref(), cx))
+                });
+            }
+        } else if !card {
+            self.open_sync_dialog(window, cx);
+        }
         cx.notify();
     }
 }

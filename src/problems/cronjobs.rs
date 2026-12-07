@@ -68,6 +68,36 @@ fn time(t: Option<&str>) -> Option<Timestamp> {
     t.and_then(|t| t.parse().ok())
 }
 
+impl LeanCronJob {
+    /// Its schedule's five fields and its time zone (see `zone_and_fields`); None without one.
+    pub fn schedule(&self) -> Option<(&str, Option<&str>)> {
+        let (zone, fields) = zone_and_fields(self.spec.schedule.as_deref()?, self.spec.time_zone.as_deref());
+        Some((fields, zone))
+    }
+
+    pub fn suspended(&self) -> bool {
+        self.spec.suspend == Some(true)
+    }
+
+    /// When it last started a run.
+    pub fn last_run(&self) -> Option<Timestamp> {
+        time(self.status.last_schedule_time.as_deref())
+    }
+
+    pub fn created(&self) -> Option<Timestamp> {
+        time(self.metadata.creation_timestamp.as_deref())
+    }
+}
+
+/// What `verdict` finds wrong with a CronJob, in words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// It should have run by now and hasn't.
+    Stopped(String),
+    /// Its runs keep failing.
+    Failing(String),
+}
+
 /// The schedule's time zone and its five fields: `spec.timeZone`, else a `CRON_TZ=` or
 /// `TZ=` prefix of the schedule (the older way), else none.
 fn zone_and_fields<'a>(schedule: &'a str, time_zone: Option<&'a str>) -> (Option<&'a str>, &'a str) {
@@ -89,6 +119,13 @@ fn zone_and_fields<'a>(schedule: &'a str, time_zone: Option<&'a str>) -> (Option
 /// one, isn't called missed. Failing: `FAILED_RUNS` runs or more were scheduled since its
 /// last success (since it was created when it never had one).
 pub fn judge(job: &LeanCronJob, now: Timestamp) -> Option<(Severity, String)> {
+    verdict(job, now).map(|v| match v {
+        Verdict::Stopped(why) | Verdict::Failing(why) => (Severity::Warning, why),
+    })
+}
+
+/// What `judge` finds, told apart: stopped or failing.
+pub fn verdict(job: &LeanCronJob, now: Timestamp) -> Option<Verdict> {
     if job.spec.suspend == Some(true) {
         return None;
     }
@@ -107,7 +144,7 @@ pub fn judge(job: &LeanCronJob, now: Timestamp) -> Option<(Severity, String)> {
                 // it never ran.
                 let old = created.is_some_and(|c| now.as_second() - c.as_second() > 3600);
                 return (last_run.is_none() && old)
-                    .then(|| (Severity::Warning, format!("never ran: its time zone `{name}` is unknown")));
+                    .then(|| Verdict::Stopped(format!("never ran: its time zone `{name}` is unknown")));
             }
         }
     };
@@ -135,7 +172,7 @@ pub fn judge(job: &LeanCronJob, now: Timestamp) -> Option<(Severity, String)> {
         if job.spec.concurrency_policy.as_deref() == Some("Forbid") && !job.status.active.is_empty() {
             reason.push_str(": a Job still running holds the next runs (concurrencyPolicy Forbid)");
         }
-        return Some((Severity::Warning, reason));
+        return Some(Verdict::Stopped(reason));
     }
 
     let last_run = last_run?;
@@ -163,7 +200,7 @@ pub fn judge(job: &LeanCronJob, now: Timestamp) -> Option<(Severity, String)> {
         ),
         None => format!("no run succeeded in {count}, schedule {schedule}"),
     };
-    Some((Severity::Warning, reason))
+    Some(Verdict::Failing(reason))
 }
 
 /// The CronJobs of `namespace` (every one when None) that stopped running or keep

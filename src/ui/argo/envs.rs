@@ -203,7 +203,8 @@ pub fn environments(
     // project of its own, `shop-platform` over `shop`).
     let mains: Vec<usize> = groups.iter().map(|m| main_of(apps, m)).collect();
     // The product's images: those whose tags differ between the project's environments, and
-    // those named after the project.
+    // those named after the project; then every one of the registry folder most of them sit in,
+    // and none outside it (`product_folder`).
     let mut by_project: HashMap<&str, Vec<usize>> = HashMap::new();
     for (e, &main) in mains.iter().enumerate() {
         by_project.entry(apps[main].app.project.as_str()).or_default().push(e);
@@ -218,6 +219,7 @@ pub fn environments(
                 .filter(|i| environments::named_after(&i.repo, project))
                 .map(|i| i.repo.clone()),
         );
+        let own = environments::product_folder(&own, all.iter().flat_map(|i| i.iter()).map(|i| i.repo.as_str()));
         for &e in envs {
             product[e].clone_from(&own);
         }

@@ -15,15 +15,17 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::radio::Radio;
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use jiff::Timestamp;
 
-use super::{ArgoView, Dashboard, Key, card, with_tip};
+use super::{ArgoView, Dashboard, Key, frame_toned};
 use crate::details::{ArgoAction, ArgoExtra};
 use crate::k8s;
 use crate::k8s::argo::dashboard::{Cards, split_image};
+use crate::k8s::argo::diagnosis::span_text;
 use crate::k8s::argo::release::{self, Change, Chip, Names, Pick, Release};
 use crate::k8s::argo::{api, environments, short_revision, sync_diff};
 use crate::registry::{self, Status};
@@ -245,10 +247,16 @@ impl ArgoView {
         });
     }
 
-    /// The product's chips, one line (who released it, the previous release), and Roll back.
+    /// As in the mockup: the title, then a column per component of the product (its name, its
+    /// version in big, what its registry says), a line (who released it, the previous
+    /// release), and at the card's foot what reached the cluster: the commit Argo CD deployed
+    /// last, its author and when, its sha. Each part across the card under a thin line. Roll
+    /// back is the action bar's.
     pub(super) fn versions_card(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
+        let now = Timestamp::now();
+        let ago = |t: Timestamp| format!("{} ago", span_text(now.as_second() - t.as_second()));
         let m = self.versions_model(d, c);
         let check = crate::settings::with(|s| release::checks_tags(&s.argocd_tag_check_types, &d.kind));
         let chips: Vec<Stateful<Div>> =
@@ -258,7 +266,7 @@ impl ArgoView {
         if let Some(dot) = dot {
             let mut released = String::from("Released");
             if let Some(t) = dot.at {
-                released.push_str(&format!(" {} ago", k8s::age(t)));
+                released.push_str(&format!(" {}", ago(t)));
             }
             if let Some(by) = &dot.by {
                 released.push_str(&format!(" by {by}"));
@@ -281,36 +289,96 @@ impl ArgoView {
         } else {
             "No image of the product is known: name them in Settings → Argo CD."
         };
-        card("Versions", None, cx)
-            .when(m.chips.is_empty(), |v| v.child(div().text_sm().text_color(muted).child(empty)))
-            .when(!chips.is_empty(), |v| v.child(h_flex().flex_wrap().gap_1p5().children(chips)))
-            .when(!line.is_empty(), |v| {
-                // What git deployed, on hover: each source's revision and commit.
-                let deployed: Vec<String> = c
-                    .deployed
-                    .iter()
-                    .map(|(dep, commit)| {
-                        let mut s = format!("git {}", short_revision(&dep.revision));
-                        if let Some(Ok(commit)) = commit {
-                            s.push_str(&format!(": {}", commit.message.lines().next().unwrap_or_default()));
-                        }
-                        s
-                    })
-                    .collect();
-                let text = div().text_xs().text_color(muted).child(selectable(line.join(" · ")));
-                if deployed.is_empty() {
-                    v.child(text)
-                } else {
-                    v.child(with_tip("argo-dash-released", deployed.join("\n")).child(text))
-                }
+        let part = || div().px_5().py_2p5().border_t_1().border_color(theme.border);
+        // What reached the cluster: the commit of each source Argo CD deployed last.
+        let in_cluster = c.deployed.iter().enumerate().map(|(i, (dep, commit))| {
+            let commit = commit.as_ref().and_then(|r| r.as_ref().ok());
+            let subject = commit.map_or_else(
+                || "its revision".to_string(),
+                |k| k.message.lines().next().unwrap_or_default().to_string(),
+            );
+            let mut said = Vec::new();
+            // Its author's name, without the address git adds: `Dev User <dev@example.com>`.
+            if let Some(author) = commit.and_then(|k| k.author.as_deref()) {
+                let name = author.split('<').next().unwrap_or_default().trim();
+                said.push(if name.is_empty() { author.to_string() } else { name.to_string() });
+            }
+            if let Some(t) = commit.and_then(|k| k.date) {
+                said.push(ago(t));
+            }
+            let said = (!said.is_empty()).then(|| format!("· {}", said.join(" · ")));
+            h_flex()
+                .gap_2p5()
+                .items_center()
+                .px_5()
+                .py_2p5()
+                .border_t_1()
+                .border_color(theme.border)
+                .when(i == 0, Styled::mt_auto)
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(28.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.secondary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(Lucide::GitMerge).size_4().text_color(muted)),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(div().flex_none().text_color(muted).child("In cluster:"))
+                        .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(selectable(subject)))
+                        .children(said.map(|s| div().flex_none().text_color(muted).child(selectable(s)))),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.secondary)
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(muted)
+                        .child(selectable(short_revision(&dep.revision))),
+                )
+        });
+        frame_toned(None, cx)
+            .p_0()
+            .gap_0()
+            .child(
+                div()
+                    .px_5()
+                    .pt_3()
+                    .pb_2()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted)
+                    .child("VERSIONS"),
+            )
+            .when(m.chips.is_empty(), |v| v.child(part().text_sm().text_color(muted).child(empty)))
+            .when(!chips.is_empty(), |v| {
+                v.child(h_flex().items_stretch().border_t_1().border_color(theme.border).children(chips))
             })
-            .child(h_flex().pt_1().child(self.rollback_button(d, c, &m, cx)))
+            .when(!line.is_empty(), |v| {
+                v.child(part().text_color(muted).text_size(px(15.)).child(selectable(line.join(" · "))))
+            })
+            .children(in_cluster)
     }
 
-    /// Roll back to the previous release; disabled, saying why, when there is none (or
-    /// auto-sync is on). When the previous release can't be told, the deployment before the
-    /// newest.
-    fn rollback_button(&self, d: &Dashboard, c: &Cards, m: &Model, cx: &mut Context<Self>) -> AnyElement {
+    /// Where Roll back… goes: the previous release, or why there is none to go to (auto-sync
+    /// on, no deployment before, still being found). When the previous release can't be told,
+    /// the deployment before the newest. With its button's label.
+    pub(super) fn rollback_choice(&self, d: &Dashboard, c: &Cards) -> (Option<i64>, Option<String>, String) {
+        let m = self.versions_model(d, c);
         let fallback = c.versions.rollback_to;
         let (target, why): (Option<i64>, Option<String>) = if c.versions.auto_sync {
             (None, Some("Auto-sync is on: Argo CD allows no rollback.".into()))
@@ -335,29 +403,32 @@ impl ArgoView {
         let label = match (&m.previous, target) {
             (Previous::Found { .. }, Some(_)) => "Roll back to the previous release…".to_string(),
             (_, Some(id)) => format!("Roll back to #{id}…"),
-            _ => "Roll back…".to_string(),
+            _ => "Roll back to the previous release…".to_string(),
         };
-        let k = d.current().cloned();
-        let button = Button::new("argo-dash-rollback")
-            .small()
-            .outline()
-            .icon(Lucide::Undo2)
-            .label(label)
-            .disabled(target.is_none() || k.is_none() || d.example.is_some())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(id) = target {
-                    this.confirm_rollback(id, window, cx);
-                }
-            }));
-        match why {
-            Some(why) => with_tip("argo-dash-rollback-why", why).child(button).into_any_element(),
-            None => button.into_any_element(),
-        }
+        (target, why, label)
     }
 
     /// Confirm, then roll the tab shown back to the deployment `id`: its dialog says which
     /// deployment, what changes (each chip's version now and after), and what to know first.
-    fn confirm_rollback(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_rollback(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_rollback_with(id, false, window, cx);
+    }
+
+    /// The versions the deployment `id` ran, when they are known (pinned in its sources, or
+    /// its images read).
+    fn release_of(&self, d: &Dashboard, c: &Cards, m: &Model, id: i64) -> Option<Release> {
+        let e = c.history.entries.iter().find(|e| e.id == id)?;
+        if let Some(r) = release::pinned_release(&m.chips, &release::pinned_images(&e.sources)) {
+            return Some(r);
+        }
+        match d.versions.images.get(&(d.current()?.clone(), id, c.history.spec.hash)) {
+            Some(Ok(images)) => Some(release::release_in(&m.chips, images)),
+            _ => None,
+        }
+    }
+
+    /// [`Self::confirm_rollback`], its list of other deployments unfolded when `picking`.
+    fn confirm_rollback_with(&mut self, id: i64, picking: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = &self.dashboard else { return };
         let Some(Ok(c)) = d.shown() else { return };
         let Some(k) = d.current().cloned() else { return };
@@ -365,27 +436,113 @@ impl ArgoView {
         let m = self.versions_model(d, &c);
         let after = match &m.previous {
             Previous::Found { id: found, release, .. } if *found == id => Ok(release.clone()),
-            Previous::Unknown(why) => Err(format!("The versions it ran can't be told: {why}.")),
-            _ => Err("The versions it ran aren't known yet.".to_string()),
+            _ => match self.release_of(d, &c, &m, id) {
+                Some(r) => Ok(r),
+                None => match &m.previous {
+                    Previous::Unknown(why) => Err(format!("The versions it ran can't be told: {why}.")),
+                    _ => Err("The versions it ran aren't known yet.".to_string()),
+                },
+            },
+        };
+        // Every deployment Argo CD keeps, newest first, to pick another: its number, when, who,
+        // its revision, the versions it ran against those running, and how long it ran.
+        let previous_id = match &m.previous {
+            Previous::Found { id, .. } => Some(*id),
+            _ => None,
+        };
+        let now = Timestamp::now();
+        let dots: Vec<_> = c.history.dots.iter().filter(|x| x.ok && x.id.is_some()).collect();
+        let newest = dots.last().and_then(|x| x.id);
+        let picks: Vec<PickRow> = dots
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, x)| {
+                let pid = x.id.unwrap_or_default();
+                let live = match dots.get(i + 1).and_then(|n| n.at).or(Some(now)) {
+                    Some(end) => x.at.map(|t| span_text(end.as_second() - t.as_second())),
+                    None => None,
+                };
+                let versions = self.release_of(d, &c, &m, pid).map(|r| {
+                    release::changes(&m.chips, &m.current, &r)
+                        .into_iter()
+                        .map(|ch| (ch.name.clone(), ch.after.clone().unwrap_or_default(), ch.changed()))
+                        .collect()
+                });
+                PickRow {
+                    id: pid,
+                    when: x.at.map_or_default(|t| format!("{} ago", span_text(now.as_second() - t.as_second()))),
+                    by: x.by.clone().unwrap_or_default(),
+                    sha: short_revision(&x.revision),
+                    previous: Some(pid) == previous_id,
+                    running: Some(pid) == newest,
+                    live,
+                    versions,
+                }
+            })
+            .collect();
+        // What git asks for, of what the rollback changes: what the next sync deploys again.
+        let git = c.workloads.as_ref().map(|(_, target)| release::release_in(&m.chips, target));
+        let git_text = match (&after, &git) {
+            (Ok(back), Some(git)) => {
+                let text = release::changes(&m.chips, back, git)
+                    .iter()
+                    .filter(|ch| ch.changed())
+                    .map(|ch| format!("{} {}", ch.name, ch.after.clone().unwrap_or_else(|| "none".into())))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (!text.is_empty()).then_some(text)
+            }
+            _ => None,
         };
         let changes = after.map(|r| release::changes(&m.chips, &m.current, &r));
+        // The hooks the last sync ran: none of them runs on a rollback.
+        let hooks: Vec<String> = c
+            .sync_phases
+            .iter()
+            .flat_map(|s| s.phases.iter())
+            .flat_map(|p| p.hooks.iter().map(|h| h.res.name.clone()))
+            .collect();
         let dot = c.history.dots.iter().find(|x| x.id == Some(id));
-        let mut intro = format!("Argo CD redeploys history #{id}");
+        let mut intro = format!("Argo CD deploys #{id} of {} again", a.app.name);
+        let mut said = Vec::new();
         if let Some(dot) = dot {
             if !dot.revision.is_empty() {
-                intro.push_str(&format!(": git {}", short_revision(&dot.revision)));
+                said.push(format!("git {}", short_revision(&dot.revision)));
             }
             if let Some(t) = dot.at {
-                intro.push_str(&format!(", deployed {} ago", k8s::age(t)));
+                said.push(format!("deployed {} ago", k8s::age(t)));
+            }
+            if let Some(by) = &dot.by {
+                said.push(format!("by {by}"));
             }
         }
-        intro.push('.');
-        let found = matches!(&m.previous, Previous::Found { id: f, .. } if *f == id);
-        let title =
-            if found { "Roll back to the previous release?".to_string() } else { format!("Roll back to #{id}?") };
+        if !said.is_empty() {
+            intro.push_str(&format!(" ({})", said.join(", ")));
+        }
+        intro.push_str(
+            ", from its git revision, without hooks and without pruning. It becomes a new entry of the history.",
+        );
+        let title = format!("Roll back {}", d.title);
         let typed = environments::is_production(&d.kind).then(|| d.title.clone());
-        let body: Rc<dyn Fn(&App) -> AnyElement> = Rc::new(move |cx: &App| rollback_body(&changes, cx));
-        let extra = ArgoExtra { title: Some(title), note: Some(intro), body: Some(body), typed };
+        let info = RollbackInfo { app: a.app.name.clone(), git: git_text, hooks };
+        let picker = Picker {
+            target: id,
+            rows: picks,
+            open: Rc::new(std::cell::Cell::new(picking)),
+            view: cx.entity().downgrade(),
+        };
+        let body: Rc<dyn Fn(&App) -> AnyElement> = Rc::new(move |cx: &App| {
+            v_flex().gap_1().child(picker.render(cx)).child(rollback_body(&changes, &info, cx)).into_any_element()
+        });
+        let extra = ArgoExtra {
+            title: Some(title),
+            note: Some(intro),
+            body: Some(body),
+            typed,
+            ok: Some(format!("Roll back to #{id}")),
+            ..ArgoExtra::default()
+        };
         crate::details::confirm_api_action_with(
             &a.server,
             &a.app.namespace,
@@ -395,6 +552,27 @@ impl ArgoView {
             window,
             cx,
         );
+    }
+
+    /// What the last sync deployed, for the Sync dialog: each version it changed (none: config
+    /// only), or None when it can't be told yet. While a sync runs, or after one failed, what
+    /// git asks for against what runs.
+    pub(super) fn last_sync_versions(&self, running_or_failed: bool) -> Option<Vec<Change>> {
+        if running_or_failed {
+            return Some(self.sync_versions().into_iter().filter(Change::changed).collect());
+        }
+        let d = self.dashboard.as_ref()?;
+        let Some(Ok(c)) = d.shown() else { return None };
+        let m = self.versions_model(d, &c);
+        let newest = c.history.entries.last().map(|e| e.id);
+        match &m.previous {
+            // The newest deployment released what runs: it changed these versions.
+            Previous::Found { release: before, .. } if m.released == newest => {
+                Some(release::changes(&m.chips, before, &m.current).into_iter().filter(Change::changed).collect())
+            }
+            Previous::Found { .. } | Previous::None => Some(Vec::new()),
+            Previous::Reading(_) | Previous::Unknown(_) => None,
+        }
     }
 
     /// Each chip's version running and after a sync of the tab shown (what git renders): what
@@ -409,70 +587,83 @@ impl ArgoView {
     }
 }
 
-/// A chip: its short name and release version; red with the newer version when its registry
-/// has a newer release tag. Its tooltip says what the registry said and the whole references;
-/// a click copies them.
+/// A component's column, as in the mockup: its name in small capitals, its release version in
+/// big, then what its registry says (`● Latest`, or `● Behind` and the newer version, when it
+/// was published), said on the card rather than on hover. A click copies the image references.
 fn version_chip(i: usize, chip: &Chip, check: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
+    let muted = theme.muted_foreground;
     let read = deployed(chip).filter(|_| check && chip.version.numeric()).map(|(r, t)| registry::known(&r, &t).0);
-    let mut tip: Vec<String> = Vec::new();
-    let mut newer = None;
-    match &read {
-        Some(Some(c)) => {
-            match &c.status {
-                Status::Newer { version, published, .. } => {
-                    newer = Some(version.clone());
-                    tip.push(match published {
-                        Some(t) => format!("Not the latest tag: {version} was published {} ago.", k8s::age(*t)),
-                        None => format!("Not the latest tag: {version} exists."),
-                    });
-                }
-                Status::Latest => tip.push("The latest release tag.".into()),
-                Status::NoCredentials(host) => {
-                    tip.push(format!("Newer tags not checked: the Docker config has no credentials for {host}."));
-                }
-                Status::Failed(why) => tip.push(format!("Newer tags not checked: {why}.")),
-                Status::NotAVersion => {}
+    let now = Timestamp::now();
+    // The level (a dot and a word in its color), and the words under it.
+    let (level, sub): (Option<(&str, Hsla)>, Option<AnyElement>) = match &read {
+        Some(Some(c)) => match &c.status {
+            Status::Newer { version, published, .. } => {
+                let when = published
+                    .map_or_default(|t| format!(", published {} ago", span_text(now.as_second() - t.as_second())));
+                (
+                    Some(("Behind", theme.danger)),
+                    Some(
+                        h_flex()
+                            .child(
+                                div().font_weight(FontWeight::SEMIBOLD).text_color(theme.danger).child(version.clone()),
+                            )
+                            .child(format!(" exists{when}"))
+                            .into_any_element(),
+                    ),
+                )
             }
-            if let Some(why) = &c.stale {
-                tip.push(format!("The registry can't be read now ({why}): as read {} ago.", k8s::age(c.at)));
+            Status::Latest => {
+                (Some(("Latest", theme.success)), Some(format!("newest tag in {}", c.from).into_any_element()))
             }
-        }
-        Some(None) => tip.push("Checking the registry for a newer tag…".into()),
-        None => {}
-    }
-    if chip.several {
-        tip.push("It runs at several versions: the newest is shown.".into());
-    }
-    tip.push(chip.refs.join("\n"));
-    tip.push("Click to copy".into());
+            // Why it wasn't checked, said: what to fix is on the user's side.
+            Status::NoCredentials(host) => (
+                None,
+                Some(
+                    format!(
+                        "newer tags not checked: no Docker login for {host}, and no GitLab project for it with glab's"
+                    )
+                    .into_any_element(),
+                ),
+            ),
+            Status::Failed(why) => (None, Some(format!("newer tags not checked: {why}").into_any_element())),
+            Status::NotAVersion => (None, None),
+        },
+        Some(None) => (None, Some("checking the registry…".into_any_element())),
+        None => (None, None),
+    };
     let copied = chip.refs.join("\n");
-    let red = newer.is_some();
-    let (name_color, version_color) =
-        if red { (theme.danger, theme.danger) } else { (theme.muted_foreground, theme.foreground) };
-    with_tip(("argo-dash-version", i), tip.join("\n"))
+    div()
+        .id(("argo-dash-version", i))
         .flex()
-        .flex_row()
-        .flex_none()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py_0p5()
-        .rounded_full()
-        .border_1()
-        .text_sm()
+        .flex_col()
+        .flex_1()
+        .min_w(px(120.))
+        .gap(px(3.))
+        .px_5()
+        .py_2p5()
+        .when(i > 0, |d| d.border_l_1().border_color(theme.border))
         .cursor_pointer()
-        .border_color(if red { theme.danger.opacity(0.6) } else { theme.border })
-        .bg(if red { theme.danger.opacity(0.08) } else { theme.secondary })
-        .child(div().text_color(name_color).child(chip.name.clone()))
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(chip.name.to_uppercase()))
         .child(
             div()
+                .text_xl()
                 .font_family(theme.mono_font_family.clone())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(version_color)
+                .font_weight(FontWeight::BOLD)
                 .child(chip.version.text.clone()),
         )
-        .when_some(newer, |d, v| d.child(div().text_color(theme.danger).child(format!("→ {v}"))))
+        .children(level.map(|(word, color)| {
+            h_flex()
+                .gap_1p5()
+                .items_center()
+                .text_size(px(15.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(color)
+                .child(div().size(px(8.)).rounded_full().bg(color))
+                .child(word)
+        }))
+        .children(sub.map(|s| div().text_sm().text_color(muted).line_clamp(3).child(s)))
+        .when(chip.several, |d| d.child(div().text_sm().text_color(muted).child("runs at several versions")))
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())))
 }
 
@@ -513,8 +704,166 @@ pub(in crate::ui::argo) fn changes_table(changes: &[Change], cx: &App) -> Div {
     }))
 }
 
-/// What the rollback dialog shows under its note: what changes, then what to know before.
-fn rollback_body(changes: &Result<Vec<Change>, String>, cx: &App) -> AnyElement {
+/// A deployment the rollback can go back to, as its list shows it.
+struct PickRow {
+    id: i64,
+    when: String,
+    by: String,
+    sha: String,
+    /// The previous release (the default target).
+    previous: bool,
+    /// The deployment running now (not a target).
+    running: bool,
+    /// How long it ran (till the next one).
+    live: Option<String>,
+    /// The versions it ran, each with whether it differs from what runs; None when unknown.
+    versions: Option<Vec<(String, String, bool)>>,
+}
+
+/// `Back to`: the deployment the rollback goes to, and `Other deployments` to pick another
+/// among all those Argo CD keeps (the dialog opens again on the one picked).
+struct Picker {
+    target: i64,
+    rows: Vec<PickRow>,
+    open: Rc<std::cell::Cell<bool>>,
+    view: WeakEntity<ArgoView>,
+}
+
+impl Picker {
+    fn render(&self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let tag = |text: &str, color: Hsla| {
+            div()
+                .text_xs()
+                .px_1p5()
+                .rounded_sm()
+                .border_1()
+                .border_color(color)
+                .text_color(color)
+                .child(text.to_string())
+        };
+        let open = self.open.get();
+        let Some(t) = self.rows.iter().find(|r| r.id == self.target) else { return div().into_any_element() };
+        let flag = self.open.clone();
+        let head = h_flex()
+            .id("argo-rollback-pick")
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .px_2()
+            .py_1p5()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .text_sm()
+            .child(div().font_weight(FontWeight::BOLD).child(format!("#{}", t.id)))
+            .child(format!("{} · {}", t.when, t.by))
+            .child(
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("git {}", t.sha)),
+            )
+            .when(t.previous, |h| h.child(tag("previous release", theme.blue)))
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).size_3p5())
+                    .child(if open { "Hide" } else { "Other deployments" }),
+            )
+            .on_click(move |_, window, _| {
+                flag.set(!flag.get());
+                window.refresh();
+            });
+        let rows = open.then(|| {
+            v_flex()
+                .gap_0p5()
+                .children(self.rows.iter().map(|r| {
+                    let versions = r.versions.as_ref().map(|v| {
+                        h_flex().gap_1().flex_wrap().text_xs().children(v.iter().map(|(name, version, differs)| {
+                            div()
+                                .when(*differs, |d| d.font_weight(FontWeight::BOLD))
+                                .when(!*differs, |d| d.text_color(muted))
+                                .child(format!("{name} {version}"))
+                        }))
+                    });
+                    let (id, view) = (r.id, self.view.clone());
+                    h_flex()
+                        .id(("argo-rollback-row", r.id.unsigned_abs() as usize))
+                        .gap_2()
+                        .items_center()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .when(r.id == self.target, |h| h.bg(theme.blue.opacity(0.08)))
+                        .text_sm()
+                        .child(div().w(px(18.)).flex_none().children((!r.running).then(|| {
+                            Radio::new(("argo-rollback-radio", r.id.unsigned_abs() as usize))
+                                .checked(r.id == self.target)
+                        })))
+                        .child(div().w(px(48.)).flex_none().font_weight(FontWeight::BOLD).child(format!("#{}", r.id)))
+                        .child(div().w(px(170.)).flex_none().truncate().child(format!("{} · {}", r.when, r.by)))
+                        .child(
+                            div()
+                                .w(px(70.))
+                                .flex_none()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_xs()
+                                .text_color(muted)
+                                .child(r.sha.clone()),
+                        )
+                        .child(div().w(px(110.)).flex_none().children(if r.running {
+                            Some(tag("running now", theme.success))
+                        } else if r.previous {
+                            Some(tag("previous release", theme.blue))
+                        } else {
+                            None
+                        }))
+                        .child(div().flex_1().min_w_0().children(versions))
+                        .children(
+                            r.live
+                                .clone()
+                                .filter(|_| !r.running)
+                                .map(|l| div().flex_none().text_xs().text_color(muted).child(format!("live {l}"))),
+                        )
+                        .when(!r.running && r.id != self.target, |h| {
+                            h.cursor_pointer().on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = view.update(cx, |this, cx| this.confirm_rollback_with(id, true, window, cx));
+                            })
+                        })
+                }))
+                .child(
+                    div()
+                        .pl_6()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("Argo CD keeps the last 10 deployments; older ones can't be rolled back to."),
+                )
+        });
+        v_flex().gap_1().child(heading("Back to", cx)).child(head).children(rows).into_any_element()
+    }
+}
+
+/// What the rollback dialog says besides the versions: the Application, what git asks for of
+/// what it changes (the next sync deploys it again), and the hooks the last sync ran.
+struct RollbackInfo {
+    app: String,
+    git: Option<String>,
+    hooks: Vec<String>,
+}
+
+/// What the rollback dialog shows under its note: what it deploys, what follows (`OutOfSync`
+/// with git, auto-sync off), what it doesn't undo (hooks, deletions, data), and how to go forward
+/// again. A point's mark says its weight: a warning, or a plain fact.
+fn rollback_body(changes: &Result<Vec<Change>, String>, info: &RollbackInfo, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let what = match changes {
@@ -522,26 +871,63 @@ fn rollback_body(changes: &Result<Vec<Change>, String>, cx: &App) -> AnyElement 
         Ok(_) => div().text_sm().text_color(muted).child("No image of the product is known."),
         Err(why) => div().text_sm().text_color(theme.warning).child(why.clone()),
     };
-    let points = [
-        "It is temporary: keep auto-sync off. The Application is then OutOfSync with git.",
-        "The next sync deploys git's versions again: revert them in git to keep this release.",
-        "Nothing is pruned: what the release undone added stays.",
-        "Hooks don't run: a database migration of the release undone is not undone, and the older images run \
-         on the migrated schema.",
-        "Then follow it in the Last sync card.",
-    ];
+    let git = info.git.clone().unwrap_or_else(|| "its own versions".into());
+    let point = |warn: bool, bold: String, rest: String| {
+        h_flex()
+            .gap_1p5()
+            .items_start()
+            .text_sm()
+            .child(div().flex_none().text_color(if warn { theme.warning } else { muted }).child(if warn {
+                "⚠"
+            } else {
+                "–"
+            }))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(bold))
+                    .child(div().child(rest)),
+            )
+    };
+    let hooks = if info.hooks.is_empty() {
+        "no hook runs: a database migration of the newer version stays, check the older version works with it."
+            .to_string()
+    } else {
+        format!(
+            "{} don't run: a database migration of the newer version stays, check the older version works with it.",
+            info.hooks.join(", ")
+        )
+    };
     v_flex()
         .gap_1()
-        .child(heading("What changes", cx))
+        .child(heading("Deploys", cx))
         .child(what)
-        .child(heading("Before you click", cx))
-        .children(points.iter().map(|p| {
-            h_flex()
-                .gap_1p5()
-                .items_start()
+        .child(heading("After the rollback", cx))
+        .child(point(
+            true,
+            "OutOfSync with git.".into(),
+            format!(
+                "Git still asks for {git}: the next Sync deploys it again. To keep this version, revert the change in \
+                 git."
+            ),
+        ))
+        .child(point(
+            false,
+            "Auto-sync stays off".into(),
+            format!("on {}: nothing redeploys git on its own (Argo CD refuses a rollback while it is on).", info.app),
+        ))
+        .child(heading("Not undone", cx))
+        .child(point(false, "No hook runs:".into(), hooks))
+        .child(point(false, "Nothing is deleted:".into(), "what the newer version added stays (no Prune).".into()))
+        .child(point(false, "Volumes, databases and secrets".into(), "stay as they are now.".into()))
+        .child(
+            div()
+                .pt_2()
                 .text_sm()
-                .child(div().flex_none().text_color(muted).child("•"))
-                .child(div().min_w_0().child(p.to_string()))
-        }))
+                .text_color(muted)
+                .child(format!("To go forward again: a Sync deploys git's version ({git}).")),
+        )
         .into_any_element()
 }
