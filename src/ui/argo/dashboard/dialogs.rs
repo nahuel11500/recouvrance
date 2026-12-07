@@ -334,13 +334,12 @@ impl ArgoView {
         let argo = cx.entity().downgrade();
         if detail == Detail::Pods && d.pods_table.is_none() {
             let columns = vec![
-                Col("pod", "Pod", 370.),
+                Col("pod", "Pod", 450.),
                 Col("status", "Status", 165.),
                 Col("ready", "Ready", 60.),
                 Col("restarts", "Restarts", 80.),
                 Col("node", "Node", 150.),
-                Col("started", "Started", 75.),
-                Col("look", "", 140.),
+                Col("started", "Started", 110.),
             ];
             d.pods_table = Some(ListTable::state(columns, argo.clone(), window, cx));
         }
@@ -907,13 +906,15 @@ impl ArgoView {
     }
 
     /// Every pod, in a table: those in trouble first, then those starting, then the others by
-    /// name. A pod that crashed has `Previous logs →`, one that waits `Events →`, in the
-    /// Events & logs panel; one running has nothing. `Go to the Pods page →` below.
+    /// name. A click on a pod opens its page in the app, on the cluster the Application deploys
+    /// to (its events and logs are there). `Go to the Pods page →` below.
     fn pods_body(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> AnyElement {
         let p = &c.problems;
         let k = d.current().cloned();
-        let reaches =
-            k.as_ref().and_then(|k| self.find(k)).is_some_and(|a| a.on.is_some() && !a.dest.namespace.is_empty());
+        let app = k.as_ref().and_then(|k| self.find(k));
+        // A context reaches its cluster: a pod opens there, its namespace too when it has one.
+        let opens = app.is_some_and(|a| a.on.is_some());
+        let reaches = opens && app.is_some_and(|a| !a.dest.namespace.is_empty());
         let mut pods: Vec<&crate::k8s::argo::dashboard::Pod> = p.pods.iter().collect();
         pods.sort_by_key(|pod| {
             let rank = match pod.tone {
@@ -947,14 +948,6 @@ impl ArgoView {
         let rows: Vec<Vec<Cell>> = pods
             .iter()
             .map(|pod| {
-                let crashed = pod.tone == Tone::Bad
-                    && (pod.restarts.as_deref().is_some_and(|r| r != "0")
-                        || matches!(pod.status.as_str(), "CrashLoopBackOff" | "Error" | "OOMKilled"));
-                let action = match pod.tone {
-                    Tone::Good => None,
-                    _ if crashed => Some("Previous logs →"),
-                    _ => Some("Events →"),
-                };
                 let started = pod
                     .created
                     .as_deref()
@@ -973,13 +966,11 @@ impl ArgoView {
                     Cell::text(pod.restarts.clone().unwrap_or_default()),
                     Cell::muted(pod.node.clone().unwrap_or_default()),
                     Cell::muted(started.unwrap_or_default()),
-                    action
-                        .filter(|_| reaches)
-                        .map_or(Cell::Empty, |label| Cell::Open { label: label.into(), res: pod.res.clone() }),
                 ]
             })
             .collect();
-        let table = d.pods_table.clone().map(|state| list_table(&state, rows, cx));
+        let pod_opens = pods.iter().map(|pod| opens.then(|| pod.res.clone())).collect();
+        let table = d.pods_table.clone().map(|state| list_table(&state, rows, pod_opens, cx));
         let shown = pods.len();
         let go = reaches.then(|| {
             Button::new("argo-pods-namespace")
@@ -1052,7 +1043,7 @@ impl ArgoView {
             })
             .when(shown > 0, |v| {
                 let rows = crons.iter().map(|(n, s)| super::overview::cron_cells(c, n, *s, cx)).collect();
-                v.children(d.jobs_table.clone().map(|state| list_table(&state, rows, cx)))
+                v.children(d.jobs_table.clone().map(|state| list_table(&state, rows, Vec::new(), cx)))
             })
             .child(
                 div()

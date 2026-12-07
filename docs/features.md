@@ -466,8 +466,9 @@
   the tree holds only live objects); each row its status, its name whole (a click opens it on the
   context that reaches its cluster), its kind, its pods in trouble and for how long on one line,
   its *why* on hover; the first 6, then *+N more ↗* (every one in a dialog). Its foot counts the
-  pods and those in trouble, and *all pods ↗* lists them in a dialog (the worst first, with *Open
-  the namespace* on the context that reaches it). *Ask the assistant*
+  pods and those in trouble, and *all pods ↗* lists them in a dialog (the worst first, a click on
+  one opening its pod page, its events and logs there, and *Open the namespace*, on the context
+  that reaches its cluster). *Ask the assistant*
   (the header's, for them all, or a row's, for one) opens the assistant on a question naming the
   environment, the Application, its destination cluster and namespace, the context that reaches
   it and each problem with its why, asking for the cause, the evidence and the fix without
