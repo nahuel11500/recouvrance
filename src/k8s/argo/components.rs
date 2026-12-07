@@ -100,6 +100,9 @@ pub struct Line {
     pub what: Option<String>,
     /// Under the name: an image's workloads, where a change was made, or the kinds it touches.
     pub detail: String,
+    /// An image's line: the other changes of its workload, when it is one workload (its
+    /// component said once, not on a line of its own too): `annotation owner added: team`.
+    pub also: Option<String>,
     /// The resources it covers.
     pub resources: Vec<ObjectKey>,
     /// Changes of its resources left out as noise.
@@ -220,6 +223,7 @@ pub fn lines(diff: &DiffSummary, smart: Option<&SmartDiff>, git_unchanged: bool)
                 name,
                 what: Some(tags_said(&from, &to)),
                 detail: workloads.join(", "),
+                also: None,
                 noise: 0,
                 resources: keys,
             }
@@ -241,7 +245,48 @@ pub fn lines(diff: &DiffSummary, smart: Option<&SmartDiff>, git_unchanged: bool)
             None => components.push((name, vec![item])),
         }
     }
+    // Each fact of a component once; a resource of it added or removed said by its kind; the
+    // first few, then how many more.
+    let said = |list: &[Item]| {
+        let mut said: Vec<String> = Vec::new();
+        for i in list {
+            let words: Vec<String> = match i.change {
+                Change::Added => vec![format!("new {}", kind_word(&i.key.kind))],
+                Change::Removed => vec![format!("{} no longer in git", kind_word(&i.key.kind))],
+                _ => i.facts.iter().map(Fact::text).collect(),
+            };
+            for w in words {
+                if !said.contains(&w) {
+                    said.push(w);
+                }
+            }
+        }
+        let mut what: Vec<String> = said.iter().take(FACTS_SAID).cloned().collect();
+        if said.len() > FACTS_SAID {
+            what.push(format!("+{} more", said.len() - FACTS_SAID));
+        }
+        what
+    };
     for (name, list) in components {
+        // A workload whose image goes to another version: its other changes on its image's
+        // line, one line for it. An image several workloads run keeps its line to itself.
+        let image = out.iter_mut().find(|l| {
+            l.change == Change::Image && l.also.is_none() && l.resources.iter().all(|k| component_of(&k.name) == name)
+        });
+        if let Some(image) = image {
+            let mut also = said(&list);
+            if git_unchanged {
+                also.push("changed in the cluster, not in git".into());
+            }
+            image.also = (!also.is_empty()).then(|| also.join("; "));
+            image.noise += list.iter().map(|i| i.noise).sum::<usize>();
+            for i in &list {
+                if !image.resources.contains(&i.key) {
+                    image.resources.push(i.key.clone());
+                }
+            }
+            continue;
+        }
         let all = |c: Change| list.iter().all(|i| i.change == c);
         let change = if all(Change::Added) {
             Change::Added
@@ -257,25 +302,8 @@ pub fn lines(diff: &DiffSummary, smart: Option<&SmartDiff>, git_unchanged: bool)
             Change::Added => (None, format!("new · {kinds}")),
             Change::Removed => (None, format!("no longer in git · {kinds}")),
             _ => {
-                // Each fact once; a resource of it added or removed said by its kind.
-                let mut said: Vec<String> = Vec::new();
-                for i in &list {
-                    let words: Vec<String> = match i.change {
-                        Change::Added => vec![format!("new {}", kind_word(&i.key.kind))],
-                        Change::Removed => vec![format!("{} no longer in git", kind_word(&i.key.kind))],
-                        _ => i.facts.iter().map(Fact::text).collect(),
-                    };
-                    for w in words {
-                        if !said.contains(&w) {
-                            said.push(w);
-                        }
-                    }
-                }
-                let mut what: Vec<String> = said.iter().take(FACTS_SAID).cloned().collect();
-                if said.len() > FACTS_SAID {
-                    what.push(format!("+{} more", said.len() - FACTS_SAID));
-                }
-                let known = !said.is_empty();
+                let what = said(&list);
+                let known = !what.is_empty();
                 let detail = match (git_unchanged, known) {
                     (true, _) => "changed in the cluster, not in git".to_string(),
                     (false, true) => kinds,
@@ -284,7 +312,15 @@ pub fn lines(diff: &DiffSummary, smart: Option<&SmartDiff>, git_unchanged: bool)
                 ((!what.is_empty()).then(|| what.join("; ")), detail)
             }
         };
-        out.push(Line { change, name, what, detail, noise: list.iter().map(|i| i.noise).sum(), resources: keys });
+        out.push(Line {
+            change,
+            name,
+            what,
+            detail,
+            also: None,
+            noise: list.iter().map(|i| i.noise).sum(),
+            resources: keys,
+        });
     }
     // Changed first, then added, then removed; the order met within each.
     out.sort_by_key(|l| match l.change {
@@ -439,6 +475,39 @@ mod tests {
         assert_eq!(lines[1].name, "export");
         assert_eq!(lines[1].what.as_deref(), Some("replicas 5 → 3"));
         assert_eq!(lines[1].detail, "changed in the cluster, not in git");
+    }
+
+    /// A workload whose image goes to another version and that changes otherwise too is one
+    /// line: the versions in its chip, its other changes beside its workloads. An image several
+    /// workloads run keeps its own line, each workload's other changes on the workload's.
+    #[test]
+    fn an_image_bump_and_another_change_of_one_workload_are_one_line() {
+        let live = objects([
+            deployment("api", "registry.example.com/shop/api:1.4.1", 3),
+            deployment("web", "registry.example.com/shop/front:2.0", 2),
+            deployment("worker", "registry.example.com/shop/front:2.0", 2),
+        ]);
+        let desired = objects([
+            deployment("api", "registry.example.com/shop/api:1.5.0", 5),
+            deployment("web", "registry.example.com/shop/front:2.1", 4),
+            deployment("worker", "registry.example.com/shop/front:2.1", 2),
+        ]);
+        let smart = smartdiff::compare(&live, &desired);
+        let lines = lines(&DiffSummary::default(), Some(&smart), false);
+        let said: Vec<_> = lines
+            .iter()
+            .map(|l| (l.change, l.name.as_str(), l.what.as_deref(), l.detail.as_str(), l.also.as_deref()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (Change::Image, "api", Some("1.4.1 → 1.5.0"), "api", Some("replicas 3 → 5")),
+                (Change::Image, "front", Some("2.0 → 2.1"), "web, worker", None),
+                (Change::Changed, "web", Some("replicas 2 → 4"), "Deployment", None),
+            ]
+        );
+        // The workload's line covers all it changes.
+        assert_eq!(lines[0].resources.len(), 1);
     }
 
     /// An image's tags are said by their versions and variants, the commit's sha left out,

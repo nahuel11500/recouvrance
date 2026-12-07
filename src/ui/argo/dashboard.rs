@@ -141,9 +141,7 @@ pub(super) struct Dashboard {
     /// The parts unfolded: "history" (its list, on the History view), "images", "deployed";
     /// and the Resources view's categories folded (`"res-fold-<category>"`).
     open: HashSet<String>,
-    /// The Sync diff dialog's components unfolded (`details`), and its resources whose YAML
-    /// diff is unfolded.
-    diff_details: HashSet<String>,
+    /// The Sync diff dialog's resources whose YAML diff is unfolded.
     sync_open: HashSet<ObjectKey>,
     /// Made-up environments and their cards (the developer tools' example): nothing is read.
     example: Option<Vec<(String, Arc<Cards>)>>,
@@ -209,7 +207,6 @@ impl Dashboard {
             load: Default::default(),
             tick: None,
             open: HashSet::new(),
-            diff_details: HashSet::new(),
             sync_open: HashSet::new(),
             example: None,
             range: None,
@@ -383,7 +380,6 @@ impl ArgoView {
         d.range = None;
         d.open.clear();
         d.sync_open.clear();
-        d.diff_details.clear();
         d.close_compare();
         d.tick = None;
         d.dirty = false;
@@ -696,12 +692,6 @@ impl ArgoView {
             _ => return,
         };
         self.open_detail(detail, window, cx);
-        if detail == Detail::SyncDiff
-            && let Some(d) = &mut self.dashboard
-            && let Some(Ok(c)) = d.shown()
-        {
-            d.diff_details.extend(c.components.iter().map(|l| l.name.clone()));
-        }
         cx.notify();
     }
 

@@ -1131,7 +1131,7 @@ pub(super) fn change_row(l: &Line, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     let (icon, tone) = change_look(l.change);
     let color = tone.color(cx);
-    let under = [l.what.clone().unwrap_or_default(), l.detail.clone()]
+    let under = [l.what.clone().unwrap_or_default(), l.detail.clone(), l.also.clone().unwrap_or_default()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()

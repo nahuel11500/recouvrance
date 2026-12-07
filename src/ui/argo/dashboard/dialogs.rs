@@ -324,7 +324,6 @@ impl ArgoView {
     /// folded.
     pub(in crate::ui::argo) fn open_detail(&mut self, detail: Detail, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = &mut self.dashboard else { return };
-        d.diff_details.clear();
         d.sync_open.clear();
         d.diff_focus = None;
         if detail != Detail::SyncDiff {
@@ -604,6 +603,8 @@ impl ArgoView {
         } else {
             l.detail.clone()
         };
+        let under = [Some(under), l.also.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>();
+        let under = under.join(" · ");
         h_flex()
             .gap_3()
             .items_center()
