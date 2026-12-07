@@ -690,8 +690,7 @@ impl ArgoView {
         let muted = theme.muted_foreground;
         let pods = &c.problems.pods;
         let all = pods.len();
-        let bad = pods.iter().filter(|p| p.tone == Tone::Bad).count();
-        let starting = pods.iter().filter(|p| p.tone == Tone::Busy).count();
+        let (bad, starting) = c.problems.pod_counts();
         // Running, and those run to completion: nothing to look at.
         let good = all - bad - starting;
         let open = detail_button("argo-dash-pods", "All pods")

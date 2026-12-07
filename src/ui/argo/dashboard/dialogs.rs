@@ -922,8 +922,7 @@ impl ArgoView {
             };
             (rank, pod.res.name.clone())
         });
-        let bad = pods.iter().filter(|pod| pod.tone == Tone::Bad).count();
-        let starting = pods.iter().filter(|pod| pod.tone == Tone::Busy).count();
+        let (bad, starting) = p.pod_counts();
         let tabs =
             [("All".to_string(), pods.len()), ("⚠ In trouble".to_string(), bad), ("⟳ Starting".to_string(), starting)];
         let picked = match d.pods_tab {
@@ -932,8 +931,8 @@ impl ArgoView {
             _ => 0,
         };
         pods.retain(|pod| match picked {
-            1 => pod.tone == Tone::Bad,
-            2 => pod.tone == Tone::Busy,
+            1 => pod.trouble,
+            2 => pod.starting,
             _ => true,
         });
         let tab_total = pods.len();

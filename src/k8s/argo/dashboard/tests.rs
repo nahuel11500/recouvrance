@@ -170,7 +170,8 @@ fn problems_are_grouped_by_workload_from_the_tree() {
 
 /// A pod on its way (pending, creating its containers, init containers running, running not
 /// ready) is starting for five minutes, as on the Problems page: not in trouble, no row; past
-/// them, in trouble. One failing (`ImagePullBackOff`) is in trouble at once.
+/// them, in trouble. One failing (`ImagePullBackOff`) is in trouble at once, and one
+/// terminating is in trouble, never starting.
 #[test]
 fn a_pod_starting_for_long_is_in_trouble() {
     let pod = |name: &str, reason: &str, health: &str, mins: i64| {
@@ -184,14 +185,20 @@ fn a_pod_starting_for_long_is_in_trouble() {
         pod("stuck", "Pending", "Progressing", 12),
         pod("unready", "Running", "Progressing", 20),
         pod("pull", "ImagePullBackOff", "Degraded", 1),
+        pod("leaving", "Terminating", "Progressing", 30),
     ]});
     let p = problems_from_tree(&json!({}), &tree, now());
     let tone = |name: &str| p.pods.iter().find(|x| x.res.name == name).map(|x| x.tone);
     assert_eq!((tone("young"), tone("init")), (Some(Tone::Busy), Some(Tone::Busy)));
     assert_eq!((tone("stuck"), tone("unready"), tone("pull")), (Some(Tone::Bad), Some(Tone::Bad), Some(Tone::Bad)));
     let rows: Vec<&str> = p.rows.iter().map(|r| r.res.name.as_str()).collect();
-    assert_eq!(rows.len(), 3, "{rows:?}: the young ones have none");
-    assert_eq!(p.troubled, 3);
+    assert_eq!(rows.len(), 4, "{rows:?}: the young ones have none");
+    assert_eq!(p.troubled, 4);
+    // The Pods card and dialog count as the rows do: a pod terminating isn't starting.
+    assert_eq!(tone("leaving"), Some(Tone::Busy));
+    assert_eq!(p.pod_counts(), (4, 2));
+    let starting: Vec<&str> = p.pods.iter().filter(|x| x.starting).map(|x| x.res.name.as_str()).collect();
+    assert_eq!(starting, ["young", "init"]);
 }
 
 #[test]
@@ -294,6 +301,21 @@ fn history_says_how_long_each_sync_took() {
     let took: Vec<Option<i64>> = h.dots.iter().map(|d| d.took).collect();
     assert_eq!(took, [Some(226), None, None, Some(900)]);
     assert_eq!(h.usual, Some(226));
+}
+
+/// A dry run that failed deployed nothing: History doesn't list it as a failed sync.
+#[test]
+fn history_leaves_out_a_failed_dry_run() {
+    let mut a = json!({"status": {
+        "history": [{"id": 1, "deployedAt": "2026-11-30T10:00:00Z"}],
+        "operationState": {"phase": "Failed", "startedAt": "2026-11-30T13:00:00Z",
+                           "finishedAt": "2026-11-30T13:15:00Z",
+                           "operation": {"sync": {"dryRun": true}}},
+    }});
+    let h = history(&a, 10);
+    assert_eq!((h.succeeded, h.failed), (1, 0));
+    a["status"]["operationState"]["operation"]["sync"]["dryRun"] = json!(false);
+    assert_eq!(history(&a, 10).failed, 1);
 }
 
 /// The syncs this app saw fail join the deployments, each at its end, the last `n` kept; one

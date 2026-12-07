@@ -406,6 +406,12 @@ impl GroupedSync {
         self.rows.first()?.production.as_deref()
     }
 
+    /// The first Application's Argo CD (the context or server it is read from): what Settings
+    /// protects.
+    pub(super) fn first_source(&self) -> Option<&str> {
+        self.rows.first().map(|r| r.source.as_str())
+    }
+
     /// The versions running and after the sync, set by the environment page.
     pub(super) fn versions(&self) -> &[crate::k8s::argo::release::Change] {
         &self.versions

@@ -235,6 +235,26 @@ pub fn sha_of(tag: &str) -> Option<&str> {
     (hex && lower && last.bytes().any(|b| b.is_ascii_alphabetic())).then_some(last)
 }
 
+/// Whether `registry` (lowercase) is `h`'s: in its registry domains, or named as it
+/// (`gitlab.example.com`, `registry.gitlab.example.com`).
+fn owns_registry(h: &Host, registry: &str) -> bool {
+    h.registries.iter().any(|r| r == registry)
+        || registry == h.name
+        || registry.strip_prefix("registry.").is_some_and(|r| r == h.name)
+}
+
+/// Where an image's project's git tags may be: the candidates on a GitLab that claims the
+/// image's registry only. An image of another registry asks no host, so a GitLab down
+/// doesn't hold up every image without a registry login.
+pub fn tag_candidates(repo: &str, hosts: &[Host]) -> Vec<(usize, String)> {
+    let Some((registry, _)) = repo.split_once('/') else { return Vec::new() };
+    let registry = registry.to_lowercase();
+    candidates(repo, hosts)
+        .into_iter()
+        .filter(|(h, _)| hosts[*h].forge == Forge::GitLab && owns_registry(&hosts[*h], &registry))
+        .collect()
+}
+
 /// Where an image's project may be, in the order to ask: (host index, project path).
 pub fn candidates(repo: &str, hosts: &[Host]) -> Vec<(usize, String)> {
     let Some((registry, path)) = repo.split_once('/') else { return Vec::new() };
@@ -251,11 +271,7 @@ pub fn candidates(repo: &str, hosts: &[Host]) -> Vec<(usize, String)> {
             out.push((i, parts[..n].join("/")));
         }
     };
-    let owns = |h: &Host| {
-        h.registries.contains(&registry)
-            || registry == h.name
-            || registry.strip_prefix("registry.").is_some_and(|r| r == h.name)
-    };
+    let owns = |h: &Host| owns_registry(h, &registry);
     for (i, _) in hosts.iter().enumerate().filter(|(_, h)| h.forge == Forge::GitLab && owns(h)) {
         gitlab(i, &mut out);
     }
@@ -392,17 +408,14 @@ pub fn parse_tags(v: &Value) -> Vec<Tag> {
 }
 
 /// The tags of the project of `repo` (an image repository), the 100 updated last, on the
-/// first GitLab host set up here that has it (in `candidates`' order), with that host's name.
-/// None when no GitLab host is set up or none has the project; why when asking failed. Read
-/// only.
+/// first GitLab host set up here that claims its registry and has it (`tag_candidates`),
+/// with that host's name. None when no GitLab host claims the registry or none has the
+/// project (nothing is asked then); why when asking failed. Read only.
 pub async fn tags(repo: &str) -> Option<Result<(String, Vec<Tag>), String>> {
     let hosts = tokio::task::spawn_blocking(hosts).await.unwrap_or_default();
     let mut failed = None;
-    for (h, project) in candidates(repo, &hosts) {
+    for (h, project) in tag_candidates(repo, &hosts) {
         let host = &hosts[h];
-        if host.forge != Forge::GitLab {
-            continue;
-        }
         let url = format!("{}/projects/{}/repository/tags?per_page=100&order_by=updated", host.api, encode(&project));
         match get_json(host, url).await {
             Ok(Some(v)) if v.is_array() => return Some(Ok((host.name.clone(), parse_tags(&v)))),
@@ -566,6 +579,20 @@ mod tests {
         assert!(candidates("docker.io/library/redis", &hosts).is_empty());
         let gh = Host { forge: Forge::GitHub, name: "github.com".into(), ..gitlab("github.com", &[]) };
         assert_eq!(candidates("ghcr.io/owner/repo/sub", &[gh]), [(0, "owner/repo".to_string())]);
+    }
+
+    #[test]
+    fn git_tags_are_asked_only_of_the_gitlab_that_claims_the_registry() {
+        let hosts = [gitlab("gitlab.other.com", &[]), gitlab("gitlab.example.com", &["registry.example.com"])];
+        assert_eq!(
+            tag_candidates("registry.example.com/shop/back/api", &hosts),
+            [(1, "shop/back/api".to_string()), (1, "shop/back".to_string())]
+        );
+        assert_eq!(tag_candidates("Registry.Example.com/shop/api", &hosts), [(1, "shop/api".to_string())]);
+        assert!(tag_candidates("quay.example.org/shop/api", &hosts).is_empty(), "no GitLab claims it");
+        assert_eq!(tag_candidates("registry.gitlab.other.com/a/b", &hosts)[0], (0, "a/b".to_string()));
+        let gh = Host { forge: Forge::GitHub, name: "github.com".into(), ..gitlab("github.com", &[]) };
+        assert!(tag_candidates("ghcr.io/owner/repo", &[gh]).is_empty());
     }
 
     #[test]

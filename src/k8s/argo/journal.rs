@@ -392,7 +392,8 @@ pub fn observe(instance: &str, app: &Value) {
         sent.insert(id, print);
     }
     if let Some(r) = record_of(instance, app, jiff::Timestamp::now().as_second()) {
-        if let Some(f) = Failure::of(&r.phase, &r.started, r.finished.as_deref(), r.by.clone(), &r.revisions) {
+        if let Some(f) = Failure::of(&r.phase, r.dry_run, &r.started, r.finished.as_deref(), r.by.clone(), &r.revisions)
+        {
             note_failure((r.instance.clone(), r.namespace.clone(), r.name.clone()), f);
         }
         note_times(&r);
@@ -467,15 +468,17 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// The failure an operation in `phase` is; None when it didn't fail (or still runs).
+    /// The failure an operation in `phase` is; None when it didn't fail (or still runs), or
+    /// was a dry run: nothing was deployed, so no deployment failed.
     fn of(
         phase: &str,
+        dry_run: bool,
         started: &str,
         finished: Option<&str>,
         by: Option<String>,
         revisions: &[String],
     ) -> Option<Self> {
-        if !matches!(phase, "Failed" | "Error") || started.is_empty() {
+        if dry_run || !matches!(phase, "Failed" | "Error") || started.is_empty() {
             return None;
         }
         let at = |t: &str| t.parse::<jiff::Timestamp>().ok();
@@ -505,6 +508,8 @@ struct Head {
     by: Option<String>,
     #[serde(default)]
     revisions: Vec<String>,
+    #[serde(default)]
+    dry_run: bool,
 }
 
 /// An Application: its Argo CD instance, namespace and name.
@@ -534,7 +539,9 @@ fn failures_in(texts: &[&str], now: i64) -> Vec<(AppKey, Failure)> {
     let mut out = Vec::new();
     for line in texts.iter().flat_map(|t| t.lines()) {
         let Ok(h) = serde_json::from_str::<Head>(line) else { continue };
-        let Some(f) = Failure::of(&h.phase, &h.started, h.finished.as_deref(), h.by, &h.revisions) else { continue };
+        let Some(f) = Failure::of(&h.phase, h.dry_run, &h.started, h.finished.as_deref(), h.by, &h.revisions) else {
+            continue;
+        };
         if f.finished.is_some_and(|t| now - t.as_second() > KEEP_DAYS * 86400) {
             continue;
         }
@@ -611,7 +618,15 @@ type AppLog = Vec<OpLog>;
 
 /// The last operations of the Applications asked about (`op_times`), by Application: read
 /// from the journal at the first ask, then kept up to date by `observe`.
-static TIMES: LazyLock<Mutex<HashMap<AppKey, AppLog>>> = LazyLock::new(Default::default);
+#[derive(Default)]
+struct Times {
+    logs: HashMap<AppKey, AppLog>,
+    /// The Applications whose journal is being read, and the states `observe` saw meanwhile:
+    /// noted over what was read once it is.
+    loading: HashMap<AppKey, Vec<Record>>,
+}
+
+static TIMES: LazyLock<Mutex<Times>> = LazyLock::new(Default::default);
 
 /// Note the state `r` among the operations of its Application in `log`.
 fn note_op(log: &mut AppLog, r: &Record) {
@@ -677,10 +692,13 @@ fn times_in(log: &AppLog, started: &str) -> Option<OpTimes> {
     })
 }
 
-/// Note `r` for `op_times`, when its Application was asked about.
+/// Note `r` for `op_times`, when its Application was asked about (or is being read).
 fn note_times(r: &Record) {
+    let key = (r.instance.clone(), r.namespace.clone(), r.name.clone());
     let mut all = TIMES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(log) = all.get_mut(&(r.instance.clone(), r.namespace.clone(), r.name.clone())) {
+    if let Some(pending) = all.loading.get_mut(&key) {
+        pending.push(r.clone());
+    } else if let Some(log) = all.logs.get_mut(&key) {
         note_op(log, r);
     }
 }
@@ -691,8 +709,7 @@ fn note_times(r: &Record) {
 /// The first call for an Application reads its lines from the journal's files, so call it off
 /// the UI thread; `observe` keeps it up to date then.
 pub fn op_times(key: &AppKey, started: &str) -> Option<OpTimes> {
-    let loaded = TIMES.lock().unwrap_or_else(PoisonError::into_inner).contains_key(key);
-    if !loaded {
+    op_times_with(key, started, || {
         let path = path();
         let mut texts = Vec::new();
         for p in [older(&path), path] {
@@ -701,10 +718,31 @@ pub fn op_times(key: &AppKey, started: &str) -> Option<OpTimes> {
             }
         }
         let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let log = app_log_in(&refs, key, jiff::Timestamp::now().as_second());
-        TIMES.lock().unwrap_or_else(PoisonError::into_inner).entry(key.clone()).or_insert(log);
+        app_log_in(&refs, key, jiff::Timestamp::now().as_second())
+    })
+}
+
+/// [`op_times`], the journal's lines of `key` read by `read` the first time. The key is
+/// marked as being read before `read` runs (without the lock), so a state `observe` sees
+/// meanwhile is kept and noted over what was read, never lost. None while another call reads.
+fn op_times_with(key: &AppKey, started: &str, read: impl FnOnce() -> AppLog) -> Option<OpTimes> {
+    let first = {
+        let mut all = TIMES.lock().unwrap_or_else(PoisonError::into_inner);
+        let first = !all.logs.contains_key(key) && !all.loading.contains_key(key);
+        if first {
+            all.loading.insert(key.clone(), Vec::new());
+        }
+        first
+    };
+    if first {
+        let mut log = read();
+        let mut all = TIMES.lock().unwrap_or_else(PoisonError::into_inner);
+        for r in all.loading.remove(key).unwrap_or_default() {
+            note_op(&mut log, &r);
+        }
+        all.logs.insert(key.clone(), log);
     }
-    times_in(TIMES.lock().unwrap_or_else(PoisonError::into_inner).get(key)?, started)
+    times_in(TIMES.lock().unwrap_or_else(PoisonError::into_inner).logs.get(key)?, started)
 }
 
 // MARK: Reading
@@ -886,7 +924,8 @@ mod tests {
     }
 
     /// The failures of an Application are its operations that failed, each once, as last
-    /// seen; one that succeeded, still runs or is too old isn't one, nor a line that doesn't read.
+    /// seen; one that succeeded, still runs, was a dry run or is too old isn't one, nor a line
+    /// that doesn't read.
     #[test]
     fn the_failures_are_the_operations_that_failed() {
         let line = |name: &str, started: &str, finished: &str, phase: &str| {
@@ -901,6 +940,14 @@ mod tests {
             line("web", "2026-01-10T09:00:00Z", "2026-01-10T09:04:00Z", "Succeeded"),
             line("web", "2026-01-10T10:00:00Z", "2026-01-10T10:01:00Z", "Error"),
             line("api", "2026-01-10T10:00:00Z", "2026-01-10T10:02:00Z", "Failed"),
+            // A dry run that failed: nothing was deployed.
+            {
+                let mut dry: serde_json::Value =
+                    serde_json::from_str(&line("web", "2026-01-10T11:00:00Z", "2026-01-10T11:01:00Z", "Failed"))
+                        .unwrap();
+                dry["dryRun"] = json!(true);
+                dry.to_string()
+            },
             // Older than KEEP_DAYS.
             line("web", "2025-10-01T10:00:00Z", "2025-10-01T10:01:00Z", "Failed"),
             "not json".to_string(),
@@ -1077,6 +1124,29 @@ mod tests {
         let log = app_log_in(&[&many.join("\n")], &key, now);
         assert_eq!(log.len(), OPS_KEPT);
         assert_eq!(log[0].started, "2026-01-01T02:30:00Z");
+    }
+
+    /// A state `observe` sees while the journal's files are read for `op_times` is kept: it
+    /// is noted over what was read.
+    #[test]
+    fn a_state_seen_while_the_journal_is_read_is_not_lost() {
+        let started = "2026-01-01T08:00:00Z";
+        let mut r = record_of("race-test", &app("Running", started, json!([res("web", "Synced")])), 500).unwrap();
+        r.name = "race-web".into();
+        let key = (r.instance.clone(), r.namespace.clone(), r.name.clone());
+        let seen = r.clone();
+        // The files hold nothing of it yet; `observe` notes its first state during the read.
+        let t = op_times_with(&key, started, || {
+            note_times(&seen);
+            AppLog::new()
+        });
+        let t = t.expect("the state seen during the read");
+        assert_eq!(t.first_seen, 500);
+        // Then, kept up to date as before.
+        let mut later = r.clone();
+        later.seen = 560;
+        note_times(&later);
+        assert!(op_times_with(&key, started, || panic!("read once only")).is_some());
     }
 
     #[test]

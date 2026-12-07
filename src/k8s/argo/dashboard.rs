@@ -422,6 +422,12 @@ pub struct Pod {
     pub restarts: Option<String>,
     pub node: Option<String>,
     pub created: Option<String>,
+    /// In trouble, as the Problems page says: failing, on its way for too long, or another
+    /// state (`Terminating`) Argo CD doesn't call healthy.
+    pub trouble: bool,
+    /// On its way (pending, creating its containers, not ready yet) within
+    /// `problems::START_GRACE`: starting, not in trouble yet.
+    pub starting: bool,
 }
 
 /// The Problems card.
@@ -432,6 +438,15 @@ pub struct Problems {
     pub troubled: usize,
     /// Read from the resource tree (pods known); else from the Application's status.
     pub from_tree: bool,
+}
+
+impl Problems {
+    /// The pods in trouble and those starting, by the Problems page's rule: a pod on its way
+    /// is starting for `problems::START_GRACE`, in trouble past it; one terminating is never
+    /// starting.
+    pub fn pod_counts(&self) -> (usize, usize) {
+        (self.pods.iter().filter(|p| p.trouble).count(), self.pods.iter().filter(|p| p.starting).count())
+    }
 }
 
 fn info<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
@@ -514,6 +529,8 @@ pub fn problems_from_tree(app: &Value, tree: &Value, now: Timestamp) -> Problems
             restarts: said("Restart Count"),
             node: said("Node"),
             created: s(n, "/createdAt").map(String::from),
+            trouble,
+            starting: young,
         });
         let g = groups.entry(top(n)).or_default();
         g.0 += 1;
@@ -949,8 +966,10 @@ pub fn history(app: &Value, n: usize) -> History {
             took: took(h, "/deployStartedAt", "/deployedAt"),
         })
         .collect();
+    // A dry run that failed deployed nothing: not a failed sync.
     if let Some(op) = app.pointer("/status/operationState")
         && matches!(s(op, "/phase"), Some("Failed" | "Error"))
+        && op.pointer("/operation/sync/dryRun").and_then(Value::as_bool) != Some(true)
     {
         let at = time(op, "/finishedAt");
         let newer = match (at, dots.last().and_then(|d| d.at)) {
@@ -997,9 +1016,7 @@ pub fn sync_rows(
 ) -> Vec<SyncRow> {
     let healths = views::healths(app, tree);
     let waves = all_waves(app, managed);
-    views::sync_rows(steps, &waves, |st| {
-        healths.get(&(st.kind.clone(), st.namespace.clone(), st.name.clone())).cloned()
-    })
+    views::sync_rows(steps, &waves, |st| healths.get(&views::step_key(st)).cloned())
 }
 
 // MARK: Ask the assistant
@@ -1246,7 +1263,10 @@ pub mod crons;
 mod read;
 pub(in crate::k8s::argo) use read::extras;
 mod views;
-pub use views::{Category, Details, Node, Operation, SyncRow, all_waves, failed_first, health_tone, sections};
+pub use views::{
+    Category, Details, Node, Operation, ResKey, SyncRow, all_waves, failed_first, health_tone, res_key, sections,
+    step_key,
+};
 
 /// A made-up example, for the developer tools' snapshots and the tests.
 #[cfg(any(test, feature = "dev"))]

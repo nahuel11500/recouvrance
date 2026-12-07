@@ -379,6 +379,8 @@ impl ArgoView {
         }
         d.tab = tab;
         d.failed = None;
+        // History's ends are another Application's deployments.
+        d.range = None;
         d.open.clear();
         d.sync_open.clear();
         d.diff_details.clear();
@@ -573,7 +575,7 @@ impl ArgoView {
         let Some(d) = &mut self.dashboard else { return };
         let Some(Ok(c)) = d.shown() else { return };
         let ids: Vec<i64> = c.history.entries.iter().map(|e| e.id).collect();
-        let Some((a, b)) = d.range.or_else(|| default_range(&ids)) else { return };
+        let Some((a, b)) = range_of(d.range, &ids) else { return };
         let at = |x: i64| ids.iter().position(|i| *i == x);
         let (Some(i), Some(ia), Some(ib)) = (at(id), at(a), at(b)) else { return };
         d.range = Some(if from {
@@ -1300,13 +1302,8 @@ impl ArgoView {
         ));
         let newest = h.dots.iter().rev().find(|dot| dot.ok).and_then(|dot| dot.id);
         let ids: Vec<i64> = h.entries.iter().map(|e| e.id).collect();
-        let range = d.range.or_else(|| default_range(&ids));
-        let offset = jiff::tz::TimeZone::system().to_offset(Timestamp::now()).seconds();
-        let zone = match (offset.div_euclid(3600), offset.rem_euclid(3600) / 60) {
-            (0, 0) => "UTC".to_string(),
-            (h, 0) => format!("UTC{h:+}"),
-            (h, m) => format!("UTC{h:+}:{m:02}"),
-        };
+        let range = range_of(d.range, &ids);
+        let zone = utc_label(jiff::tz::TimeZone::system().to_offset(Timestamp::now()).seconds());
         let col = |w: f32, text: String| div().w(px(w)).flex_none().child(text);
         out.push(
             h_flex()
@@ -1434,6 +1431,23 @@ fn default_range(ids: &[i64]) -> Option<(i64, i64)> {
     match ids {
         [.., a, b] => Some((*a, *b)),
         _ => None,
+    }
+}
+
+/// History's pair: the one picked while both its deployments are still listed (`ids`, oldest
+/// first), else the default one. Argo CD drops its oldest deployments, so a pick can go.
+fn range_of(picked: Option<(i64, i64)>, ids: &[i64]) -> Option<(i64, i64)> {
+    picked.filter(|(a, b)| ids.contains(a) && ids.contains(b)).or_else(|| default_range(ids))
+}
+
+/// The UTC offset of `secs` as History's column says it: `UTC`, `UTC+2`, `UTC-3:30`.
+fn utc_label(secs: i32) -> String {
+    let sign = if secs < 0 { '-' } else { '+' };
+    let abs = secs.unsigned_abs();
+    match (abs / 3600, abs % 3600 / 60) {
+        (0, 0) => "UTC".to_string(),
+        (h, 0) => format!("UTC{sign}{h}"),
+        (h, m) => format!("UTC{sign}{h}:{m:02}"),
     }
 }
 
@@ -1928,5 +1942,31 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(page.read_with(cx, |p, _| p.reads), 1);
         cx.update(|cx| crate::app::show_for_test(cx, id, false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{range_of, utc_label};
+
+    #[test]
+    fn history_falls_back_to_the_two_newest_when_a_pick_is_gone() {
+        let ids = [3, 4, 5, 6];
+        assert_eq!(range_of(None, &ids), Some((5, 6)));
+        assert_eq!(range_of(Some((3, 5)), &ids), Some((3, 5)));
+        // Another Application's deployments, or ones Argo CD dropped.
+        assert_eq!(range_of(Some((1, 5)), &ids), Some((5, 6)));
+        assert_eq!(range_of(Some((3, 9)), &ids), Some((5, 6)));
+        assert_eq!(range_of(Some((3, 5)), &[7]), None);
+    }
+
+    #[test]
+    fn the_utc_offset_reads_with_its_sign_then_its_size() {
+        assert_eq!(utc_label(0), "UTC");
+        assert_eq!(utc_label(7200), "UTC+2");
+        assert_eq!(utc_label(-18000), "UTC-5");
+        assert_eq!(utc_label(19800), "UTC+5:30");
+        assert_eq!(utc_label(-12600), "UTC-3:30");
+        assert_eq!(utc_label(-1800), "UTC-0:30");
     }
 }

@@ -398,9 +398,25 @@ pub fn operation(app: &Value) -> Option<Operation> {
     })
 }
 
+/// A resource as the maps of waves and healths key it: its API group, kind, namespace and
+/// name (two kinds of the same name in different groups are two resources).
+pub type ResKey = (String, String, String, String);
+
+/// The key of a resource of Argo CD's answers (`status.resources`, the tree, the managed
+/// resources, a sync's result): their `group`, `kind`, `namespace` and `name` fields.
+pub fn res_key(v: &Value) -> ResKey {
+    let key = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    (key("group"), key("kind"), key("namespace"), key("name"))
+}
+
+/// The key of a step of a sync.
+pub fn step_key(st: &Step) -> ResKey {
+    (st.group.clone(), st.kind.clone(), st.namespace.clone(), st.name.clone())
+}
+
 /// The sync wave each resource says in its manifest, from the managed resources (their
-/// target state, else their live one): by kind, namespace and name.
-pub fn waves(managed: Option<&Value>) -> HashMap<(String, String, String), i64> {
+/// target state, else their live one): by group, kind, namespace and name.
+pub fn waves(managed: Option<&Value>) -> HashMap<ResKey, i64> {
     let mut out = HashMap::new();
     for item in managed.map_or(&[][..], |m| arr(m, "/items")) {
         let state = ["targetState", "liveState"]
@@ -412,8 +428,7 @@ pub fn waves(managed: Option<&Value>) -> HashMap<(String, String, String), i64> 
         let Ok(v) = serde_json::from_str::<Value>(state) else { continue };
         let wave = v.pointer("/metadata/annotations").and_then(|a| a.get(SYNC_WAVE)).and_then(Value::as_str);
         if let Some(wave) = wave.and_then(|w| w.trim().parse::<i64>().ok()) {
-            let key = |k: &str| item.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-            out.insert((key("kind"), key("namespace"), key("name")), wave);
+            out.insert(res_key(item), wave);
         }
     }
     out
@@ -421,13 +436,10 @@ pub fn waves(managed: Option<&Value>) -> HashMap<(String, String, String), i64> 
 
 /// The sync wave each resource of `app` has, as its status says it (`status.resources[].syncWave`,
 /// kept by Argo CD for the resources it manages), with those its manifests say (`managed`, see
-/// [`waves`]) over them: by kind, namespace and name.
-pub fn all_waves(app: &Value, managed: Option<&Value>) -> HashMap<(String, String, String), i64> {
-    let key = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut out: HashMap<(String, String, String), i64> = arr(app, "/status/resources")
-        .iter()
-        .filter_map(|r| Some(((key(r, "kind"), key(r, "namespace"), key(r, "name")), r.get("syncWave")?.as_i64()?)))
-        .collect();
+/// [`waves`]) over them: by group, kind, namespace and name.
+pub fn all_waves(app: &Value, managed: Option<&Value>) -> HashMap<ResKey, i64> {
+    let mut out: HashMap<ResKey, i64> =
+        arr(app, "/status/resources").iter().filter_map(|r| Some((res_key(r), r.get("syncWave")?.as_i64()?))).collect();
     out.extend(waves(managed));
     out
 }
@@ -459,16 +471,15 @@ fn phase_rank(phase: &str) -> u8 {
 /// in the order Argo CD runs them: by phase, then wave, hooks first.
 pub fn sync_rows(
     steps: &[Step],
-    waves: &HashMap<(String, String, String), i64>,
+    waves: &HashMap<ResKey, i64>,
     health: impl Fn(&Step) -> Option<String>,
 ) -> Vec<SyncRow> {
     let mut rows: Vec<(usize, SyncRow)> = steps
         .iter()
         .enumerate()
         .map(|(i, st)| {
-            let key = (st.kind.clone(), st.namespace.clone(), st.name.clone());
             let row = SyncRow {
-                wave: waves.get(&key).copied().unwrap_or(0),
+                wave: waves.get(&step_key(st)).copied().unwrap_or(0),
                 health: health(st),
                 hook: !st.hook_type.is_empty(),
                 step: st.clone(),
@@ -483,19 +494,18 @@ pub fn sync_rows(
     rows.into_iter().map(|(_, r)| r).collect()
 }
 
-/// The health of each resource now, by kind, namespace and name: the tree's, else the
+/// The health of each resource now, by group, kind, namespace and name: the tree's, else the
 /// Application's status'.
-pub fn healths(app: &Value, tree: Option<&Value>) -> HashMap<(String, String, String), String> {
+pub fn healths(app: &Value, tree: Option<&Value>) -> HashMap<ResKey, String> {
     let mut out = HashMap::new();
-    let key = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     for r in arr(app, "/status/resources") {
         if let Some(h) = s(r, "/health/status") {
-            out.insert((key(r, "kind"), key(r, "namespace"), key(r, "name")), h.to_string());
+            out.insert(res_key(r), h.to_string());
         }
     }
     for n in tree.map_or(&[][..], |t| arr(t, "/nodes")) {
         if let Some(h) = s(n, "/health/status") {
-            out.insert((key(n, "kind"), key(n, "namespace"), key(n, "name")), h.to_string());
+            out.insert(res_key(n), h.to_string());
         }
     }
     out
@@ -818,6 +828,35 @@ mod tests {
         assert!(rows[0].hook && !rows[1].hook);
         assert!(rows[3].keeps(Some("Synced"), Some("Healthy"), Some(false)));
         assert!(!rows[3].keeps(None, None, Some(true)) && rows[1].keeps(None, Some("None"), None));
+    }
+
+    /// Two kinds of the same name in different API groups are two resources: each keeps its
+    /// own wave.
+    #[test]
+    fn a_wave_is_kept_by_api_group_too() {
+        let step = |group: &str| Step {
+            group: group.into(),
+            kind: "Certificate".into(),
+            namespace: "shop".into(),
+            name: "web".into(),
+            status: "Synced".into(),
+            sync_phase: "Sync".into(),
+            ..Default::default()
+        };
+        let steps = [step("cert-manager.io"), step("certs.example.com")];
+        let state = |wave: &str| json!({"metadata": {"annotations": {SYNC_WAVE: wave}}}).to_string();
+        let managed = json!({"items": [
+            {"group": "cert-manager.io", "kind": "Certificate", "namespace": "shop", "name": "web",
+                "targetState": state("-2")},
+            {"group": "certs.example.com", "kind": "Certificate", "namespace": "shop", "name": "web",
+                "targetState": state("3")},
+        ]});
+        let app = json!({"status": {"resources": [
+            {"group": "certs.example.com", "kind": "Certificate", "namespace": "shop", "name": "web", "syncWave": 3},
+        ]}});
+        let rows = sync_rows(&steps, &all_waves(&app, Some(&managed)), |_| None);
+        let waves: Vec<(&str, i64)> = rows.iter().map(|r| (r.step.group.as_str(), r.wave)).collect();
+        assert_eq!(waves, [("cert-manager.io", -2), ("certs.example.com", 3)]);
     }
 
     #[test]

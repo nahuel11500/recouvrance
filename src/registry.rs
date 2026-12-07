@@ -511,8 +511,10 @@ pub fn from_git_tags(tags: &[crate::git_host::Tag], deployed: &str) -> Status {
     }
 }
 
-/// A tag named as a calendar version (`v26.11.15`: 2026, November) whose commit was made in
-/// an earlier month: a typo in its name.
+/// A tag named as a calendar version (`v26.11.15`: 2026, November) whose commit was made more
+/// than a month before: a typo in its name. A release is often tagged late in the month
+/// before its name's, so that month counts. Only a name whose year is within one of its
+/// commit's reads as a date: `v27.1.0` made in 2024 is a plain version.
 fn before_its_name(t: &crate::git_host::Tag) -> bool {
     let Some(created) = t.created else { return false };
     let body = t.name.strip_prefix(['v', 'V']).unwrap_or(&t.name);
@@ -525,7 +527,13 @@ fn before_its_name(t: &crate::git_host::Tag) -> bool {
         return false;
     }
     let made = jiff::tz::Offset::UTC.to_datetime(created);
-    (2000 + year, month) > (i64::from(made.year()), i64::from(made.month()))
+    let made_year = i64::from(made.year());
+    if (2000 + year - made_year).abs() > 1 {
+        return false;
+    }
+    let named = (2000 + year) * 12 + month - 1;
+    let made = made_year * 12 + i64::from(made.month()) - 1;
+    named > made + 1
 }
 
 type Cache = HashMap<(String, String), (Check, Instant)>;
@@ -580,7 +588,8 @@ pub async fn check(images: Vec<(String, String)>) {
             let (host, _) = registry_of(&repo);
             let wait = |what: &str| format!("{what} did not answer within {} s", (TIMEOUT * 3).as_secs());
             let (from, read) = match creds(&host).await {
-                // No login for the registry: its project's git tags on GitLab, with glab's.
+                // No login for the registry: its project's git tags on the GitLab that claims
+                // the registry, with glab's (none claims it: nothing is asked).
                 None => match tokio::time::timeout(TIMEOUT * 3, crate::git_host::tags(&repo)).await {
                     Ok(None) => (host.clone(), Ok(Status::NoCredentials(host))),
                     Ok(Some(read)) => ("GitLab".to_string(), read.map(|(_, tags)| from_git_tags(&tags, &tag))),
@@ -823,7 +832,7 @@ mod tests {
             tag("v26.11.36", "2026-11-29T10:00:00Z"),
             tag("v26.11.37", "2026-11-30T16:40:00Z"),
             tag("v26.11.38-rc.1", "2026-11-30T18:00:00Z"),
-            tag("v26.12.1", "2026-11-30T19:00:00Z"),
+            tag("v26.12.1", "2026-10-30T19:00:00Z"),
             tag("before-refactor", "2026-11-30T20:00:00Z"),
         ];
         let deployed = "v26-11-36-f75a7804517b4e6eaf78ac670d829920a1b31a8b";
@@ -834,11 +843,33 @@ mod tests {
                 version: "v26.11.37".into(),
                 published: "2026-11-30T16:40:00Z".parse().ok(),
             },
-            "v26.12.1 was made in November: a typo, left out; the rc isn't a release"
+            "v26.12.1 was made in October: a typo, left out; the rc isn't a release"
         );
         assert_eq!(from_git_tags(&tags, "v26-11-37-f75a7804517b4e6eaf78ac670d829920a1b31a8b"), Status::Latest);
         assert_eq!(from_git_tags(&tags, "main-f75a7804"), Status::NotAVersion);
         assert_eq!(from_git_tags(&[], deployed), Status::Latest, "no tag: nothing newer");
+        // A release tagged late in the month before its name's counts.
+        let late = tag("v26.12.1", "2026-11-30T19:00:00Z");
+        assert_eq!(
+            from_git_tags(&[late], deployed),
+            Status::Newer {
+                tag: "v26.12.1".into(),
+                version: "v26.12.1".into(),
+                published: "2026-11-30T19:00:00Z".parse().ok()
+            }
+        );
+        let newest = |s: Status| match s {
+            Status::Newer { tag, .. } => Some(tag),
+            _ => None,
+        };
+        let new_year = tag("v27.1.1", "2026-12-31T19:00:00Z");
+        assert_eq!(newest(from_git_tags(&[new_year], "v26.12.1")).as_deref(), Some("v27.1.1"));
+        // A plain version whose major reads as a year far from its commit's: not a date.
+        let semver = tag("v27.1.0", "2024-03-01T00:00:00Z");
+        assert_eq!(newest(from_git_tags(&[semver], "v26.4.0")).as_deref(), Some("v27.1.0"));
+        // A calendar version two months ahead of its commit, even across a year: a typo.
+        let typo = tag("v27.1.1", "2026-11-15T00:00:00Z");
+        assert_eq!(from_git_tags(&[typo], "v26.11.1"), Status::Latest);
         // Not a calendar version: no month to compare, never a typo.
         assert_eq!(
             from_git_tags(&[tag("1.5.1", "2020-01-01T00:00:00Z")], "1.4.1"),

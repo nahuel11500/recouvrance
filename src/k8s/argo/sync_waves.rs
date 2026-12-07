@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
+use super::dashboard::{ResKey, res_key, step_key};
 use super::diagnosis::Res;
 use super::journal::{OpTimes, Seen, Step};
 use super::steps::State;
@@ -264,24 +265,18 @@ impl SyncWaves {
 }
 
 /// The waves of the last operation of `app`, from its steps (`syncResult.resources`, as the
-/// dashboard keeps them), the wave of each resource (`views::all_waves`: by kind, namespace and
-/// name), and what the journal saw of it. None when it has never synced.
-pub fn of(
-    app: &Value,
-    steps: &[Step],
-    waves: &HashMap<(String, String, String), i64>,
-    journal: Option<&OpTimes>,
-) -> Option<SyncWaves> {
+/// dashboard keeps them), the wave of each resource (`views::all_waves`: by group, kind,
+/// namespace and name), and what the journal saw of it. None when it has never synced.
+pub fn of(app: &Value, steps: &[Step], waves: &HashMap<ResKey, i64>, journal: Option<&OpTimes>) -> Option<SyncWaves> {
     let op = app.pointer("/status/operationState")?;
     let outcome = Outcome::of(s(op, "/phase")?);
     let started = time(op, "/startedAt").map(jiff::Timestamp::as_second);
     let finished = time(op, "/finishedAt").map(jiff::Timestamp::as_second);
-    let key = |kind: &str, ns: &str, name: &str| (kind.to_string(), ns.to_string(), name.to_string());
     let mut known: BTreeMap<(Stage, i64), Vec<Member>> = BTreeMap::new();
     let mut unknown: Vec<(Stage, Member)> = Vec::new();
-    let mut listed: HashSet<(String, String, String)> = HashSet::new();
+    let mut listed: HashSet<ResKey> = HashSet::new();
     for st in steps {
-        let k = key(&st.kind, &st.namespace, &st.name);
+        let k = step_key(st);
         let m = Member { res: res_of_step(st), hook: st.is_hook(), step: Some(st.clone()), past: false };
         let stage = Stage::of(st);
         match waves.get(&k) {
@@ -298,7 +293,7 @@ pub fn of(
             continue;
         }
         let Some(res) = Res::of(r) else { continue };
-        if !listed.insert(key(&res.kind, &res.namespace, &res.name)) {
+        if !listed.insert(res_key(r)) {
             continue;
         }
         let n = r.get("syncWave").and_then(Value::as_i64).unwrap_or(0);
@@ -307,11 +302,11 @@ pub fn of(
     // The hooks of the last sync that went through which this one hasn't started.
     for h in journal.map_or(&[][..], |j| j.past_hooks.as_slice()) {
         let stage = Stage::of(h);
-        if stage == Stage::SyncFail || !listed.insert(key(&h.kind, &h.namespace, &h.name)) {
+        if stage == Stage::SyncFail || !listed.insert(step_key(h)) {
             continue;
         }
         let m = Member { res: res_of_step(h), hook: true, step: None, past: true };
-        match waves.get(&key(&h.kind, &h.namespace, &h.name)) {
+        match waves.get(&step_key(h)) {
             Some(n) => known.entry((stage, *n)).or_default().push(m),
             None => unknown.push((stage, m)),
         }

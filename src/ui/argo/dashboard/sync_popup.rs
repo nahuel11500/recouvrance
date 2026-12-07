@@ -57,6 +57,16 @@ fn word_guard(word: &str, prompt: String, window: &mut Window, cx: &mut App) -> 
     Guard::Type { input, context: word.to_string(), prompt }
 }
 
+/// What the popup asks before a sync: on a production environment, its word typed; on
+/// another, what Settings asks of a write to the Application's Argo CD (`source`) when it
+/// is protected.
+fn popup_guard(word: Option<&str>, source: Option<&str>, window: &mut Window, cx: &mut App) -> Option<Guard> {
+    match word {
+        Some(w) => Some(word_guard(w, format!("Type {w} to sync"), window, cx)),
+        None => source.and_then(|s| Guard::protected(s, window, cx)),
+    }
+}
+
 /// A sentence with some parts in bold (`true`, in `strong`): it wraps as one text.
 fn rich(parts: &[(&str, bool)], strong: Hsla) -> StyledText {
     let mut text = String::new();
@@ -84,8 +94,10 @@ fn dry_text(p: &Progress) -> (bool, String) {
         let why = p.message.clone().unwrap_or_else(|| p.phase.clone());
         return (false, format!("Dry run failed: {why}. Nothing was changed."));
     }
-    let pruned = p.rows.iter().filter(|r| r.step.result().starts_with("Prun")).count();
-    let applied = p.rows.iter().filter(|r| !r.hook).count().saturating_sub(pruned);
+    // By the step's status: its result is its hook phase, which Argo CD gives every
+    // resource. `PruneSkipped` neither deletes nor applies.
+    let pruned = p.rows.iter().filter(|r| !r.hook && r.step.status == "Pruned").count();
+    let applied = p.rows.iter().filter(|r| !r.hook && !r.step.status.starts_with("Prune")).count();
     let delete = if pruned == 0 {
         "delete nothing".to_string()
     } else {
@@ -149,7 +161,8 @@ impl ArgoView {
         let versions = self.sync_versions();
         self.open_popup_sync(app, versions, cx);
         let word = self.sync.as_ref().and_then(|g| g.production_type().map(String::from));
-        let guard = word.as_ref().map(|w| word_guard(w, format!("Type {w} to sync"), window, cx));
+        let source = self.sync.as_ref().and_then(|g| g.first_source().map(String::from));
+        let guard = popup_guard(word.as_deref(), source.as_deref(), window, cx);
         if let Some(d) = &mut self.dashboard {
             d.sync_popup = Some(SyncPopup { word, guard, advanced: false, dry: None });
         }
@@ -188,7 +201,8 @@ impl ArgoView {
         cx.notify();
     }
 
-    /// Tick or untick Prune: the word typed is asked again, for what it now deletes.
+    /// Tick or untick Prune: the word typed is asked again, for what it now deletes. Without
+    /// a word, the guard of a protected Argo CD stays as it is.
     fn set_popup_prune(&mut self, on: bool, deleted: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.update_sync(cx, |g| g.set_opts(|o| o.prune = on));
         let Some(p) = self.dashboard.as_mut().and_then(|d| d.sync_popup.as_mut()) else { return };
@@ -762,7 +776,7 @@ impl ArgoView {
             Some(Dry::Done(ok, text)) => Some((*ok, text.clone())),
         };
         let guard = p.guard.as_ref().map(|guard| match guard {
-            Guard::Type { input, .. } => {
+            Guard::Type { input, .. } if p.word.is_some() => {
                 let word = p.word.clone().unwrap_or_default();
                 let what =
                     if deleting { format!("to sync and delete {}", these(n_deleted)) } else { "to sync".to_string() };
@@ -778,7 +792,8 @@ impl ArgoView {
                     .child(div().w(px(160.)).child(Input::new(input).small()))
                     .into_any_element()
             }
-            Guard::Wait(_) => guard.render(cx),
+            // A protected Argo CD's name, or a wait.
+            _ => guard.render(cx),
         });
         let go = if deleting {
             Button::new("argo-popup-go")
@@ -866,7 +881,8 @@ impl ArgoView {
             self.update_sync(cx, |g| g.set_opts(|o| o.hooks = false));
         }
         let word = self.sync.as_ref().and_then(|g| g.production_type().map(String::from));
-        let guard = word.as_ref().map(|w| word_guard(w, format!("Type {w} to sync"), window, cx));
+        let source = self.sync.as_ref().and_then(|g| g.first_source().map(String::from));
+        let guard = popup_guard(word.as_deref(), source.as_deref(), window, cx);
         let dry = how.contains("dry").then(|| {
             Dry::Done(
                 true,
@@ -882,7 +898,36 @@ impl ArgoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{hook_parts, hooks_by_phase};
+    use super::{dry_text, hook_parts, hooks_by_phase};
+    use crate::k8s::argo::dashboard::SyncRow;
+    use crate::k8s::argo::grouped_sync::Progress;
+    use crate::k8s::argo::journal::Step;
+
+    fn row(status: &str, hook: bool) -> SyncRow {
+        // Argo CD gives every step a phase, resources included.
+        let step = Step {
+            kind: "ConfigMap".into(),
+            namespace: "shop".into(),
+            name: status.to_lowercase(),
+            status: status.into(),
+            hook_phase: "Succeeded".into(),
+            ..Default::default()
+        };
+        SyncRow { step, wave: 0, health: None, hook }
+    }
+
+    #[test]
+    fn a_dry_run_counts_the_pruned_by_their_status_not_their_phase() {
+        let p = Progress {
+            ended: true,
+            succeeded: true,
+            rows: vec![row("Synced", false), row("Synced", false), row("Pruned", false), row("PruneSkipped", false)],
+            ..Default::default()
+        };
+        let (ok, text) = dry_text(&p);
+        assert!(ok);
+        assert_eq!(text, "Dry run done: Argo CD would apply 2 resources and delete 1 resource. Nothing was changed.");
+    }
 
     #[test]
     fn hooks_are_grouped_by_phase_in_the_order_they_run() {
