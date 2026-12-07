@@ -603,6 +603,9 @@ fn build_client(insecure: bool) -> anyhow::Result<HttpClient> {
     http.set_keepalive(Some(Duration::from_secs(60)));
     let builder = hyper_rustls::HttpsConnectorBuilder::new();
     let builder = if insecure {
+        // The app's TLS is ring's everywhere (kube, hyper-rustls). rustls deprecates its
+        // provider for having no post-quantum key exchange; moving it all to aws-lc-rs is #1207.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()?
