@@ -224,17 +224,22 @@ impl TableDelegate for ResourceTable {
                 _ => (used.1, cap.1, cx.theme().success),
             };
             let pct = if max > 0.0 { (value / max).clamp(0.0, 1.0) } else { 0.0 };
+            // A short figure keeps the bars lined up (`433Gi`, not `433.09Gi`, which ran under
+            // the bar); a wider one pushes the bar rather than going under it. Exact on hover.
+            let (short, exact) = match col {
+                Col::Cpu => (k8s::short_cpu(value), k8s::format_cores(value)),
+                _ => (k8s::short_bytes(value), k8s::format_bytes(value)),
+            };
+            let total = if col == Col::Cpu { k8s::format_cores(max) } else { k8s::format_bytes(max) };
+            let tip = format!("using {exact} of {total} allocatable");
+            let id = format!("{}-{ctx}-{}", if col == Col::Cpu { "node-cpu" } else { "node-mem" }, row.uid);
             return div()
+                .id(SharedString::from(id))
+                .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            div()
-                                .w(px(56.))
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .child(self.cell(ctx, row, col).into_owned()),
-                        )
+                        .child(div().min_w(px(56.)).flex_shrink_0().whitespace_nowrap().text_right().child(short))
                         .child(
                             div()
                                 .flex_1()
