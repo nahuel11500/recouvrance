@@ -1,6 +1,8 @@
 #!/bin/bash
-# Run before each push (git config core.hooksPath scripts/hooks): the quick checks CI fails on
-# most, in seconds. Skip once with `git push --no-verify`.
+# Run before each push (git config core.hooksPath scripts/hooks): what CI checks on a pull
+# request, so a push doesn't wait four minutes for CI to say it doesn't build. Skip once
+# with `git push --no-verify`; `PRE_PUSH_QUICK=1 git push` runs only the checks that don't
+# compile.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -9,5 +11,23 @@ cargo fmt --all --check
 typos
 cargo deny --log-level error check
 
-# Clippy and the tests run in CI on the pull request (about four minutes), not here: on a
-# machine shared by several agents a local clippy queues behind the others' builds.
+[ "${PRE_PUSH_QUICK:-}" = 1 ] && exit 0
+
+# The rest compiles: half the cores, and one build at a time on a machine shared by several
+# agents or worktrees (AGENTS.md, Building).
+export CARGO_BUILD_JOBS=$(( $(nproc) / 2 ))
+while pgrep -x cargo >/dev/null; do
+    echo "pre-push: waiting for another cargo build to finish..." >&2
+    sleep 10
+done
+# Worktrees share one target dir: make sure this checkout's sources are the ones built.
+touch src/main.rs
+
+# CI's "Clippy" and "Clippy without developer tools" (they also compile the tests).
+cargo clippy --locked --profile ci --workspace --all-targets --features dev -- -D warnings
+cargo clippy --locked --profile ci --workspace --all-targets -- -D warnings
+
+# CI's "Tests", away from the developer's own config and clusters.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+XDG_CONFIG_HOME="$scratch" KUBECONFIG=/dev/null cargo test --locked --profile ci --workspace --features dev
