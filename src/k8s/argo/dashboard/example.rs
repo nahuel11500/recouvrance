@@ -350,5 +350,6 @@ pub fn read(env: &str, now: Timestamp) -> Read {
         commits: vec![Some(Ok(commit))],
         note: None,
         journal: None,
+        hook_jobs: Default::default(),
     }
 }

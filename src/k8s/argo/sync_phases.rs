@@ -415,6 +415,22 @@ pub fn of(app: &Value, steps: &[Step], tree: Option<&Value>) -> Option<SyncPhase
         Outcome::Syncing => Some(running_phase(app, &phases, wait.as_ref(), steps)),
         Outcome::Failed => Some(failed_phase(app, &phases, wait.as_ref(), steps)),
     };
+    // A hook Argo CD waits for before its result lists it (its Job of the last run being
+    // deleted before it runs again): in the phase the sync is in.
+    if let (Some(w), Some(r)) = (&wait, reached)
+        && matches!(w.what.as_str(), "deletion of hook" | "completion of hook")
+        && !steps
+            .iter()
+            .any(|st| st.is_hook() && st.group == w.res.group && st.kind == w.res.kind && st.name == w.res.name)
+    {
+        let deleting = w.what == "deletion of hook";
+        phases[at(r)].hooks.push(Hook {
+            res: w.res.clone(),
+            status: if deleting { "deleting its last run".into() } else { "Running".into() },
+            tone: Tone::Busy,
+            message: deleting.then(|| "Argo CD deletes its Job of the last run, then runs it again.".to_string()),
+        });
+    }
     for p in &mut phases {
         p.state = match reached {
             // Ended well: the live workloads may still be rolling, or broken since.

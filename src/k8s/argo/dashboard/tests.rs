@@ -413,6 +413,7 @@ fn a_status_without_health_says_nothing_either_way() {
         commits: Vec::new(),
         note: Some("no server".into()),
         journal: None,
+        hook_jobs: Default::default(),
     };
     let cards = Cards::of(read(prod), None, now());
     assert!(cards.problems.rows.is_empty() && !cards.clean_is_known(), "Degraded, nothing found: unknown");
@@ -719,6 +720,7 @@ fn a_degraded_object_below_makes_a_healthy_state_bad() {
         commits: Vec::new(),
         note: None,
         journal: None,
+        hook_jobs: Default::default(),
     };
     let cards = Cards::of(read(tree), None, now());
     assert_eq!(cards.state.health, "Healthy");
@@ -991,4 +993,72 @@ fn the_dashboard_reads_only_argo_cds_api() {
             assert!(!text.contains(word), "{} names {word}", f.display());
         }
     }
+}
+
+/// A hook Job of the sync running is read live for its own times: once while it runs, once
+/// more when the tree says it ended, never the last run's Job (created before the sync), nor a
+/// Job that isn't a hook of it.
+#[test]
+fn a_running_hooks_job_is_read_for_its_times() {
+    let at = |secs: i64| Timestamp::from_second(now().as_second() + secs).unwrap().to_string();
+    let mut a = app("example-staging");
+    a["status"]["operationState"] = json!({
+        "phase": "Running", "startedAt": at(0), "message": "waiting for completion of hook batch/Job/migrate-1224",
+        "syncResult": {"resources": [
+            {"group": "batch", "kind": "Job", "namespace": "shop", "name": "migrate-1224", "hookType": "PreSync",
+                "hookPhase": "Running"},
+            {"group": "batch", "kind": "Job", "namespace": "shop", "name": "old-1224", "hookType": "PreSync",
+                "hookPhase": "Running"},
+        ]},
+    });
+    let job = |name: &str, uid: &str, created: i64, health: &str| {
+        json!({"group": "batch", "version": "v1", "kind": "Job", "namespace": "shop", "name": name, "uid": uid,
+            "createdAt": at(created), "health": {"status": health}})
+    };
+    let tree = |health: &str| {
+        json!({"nodes": [
+            job("migrate-1224", "uid-migrate-1224", 5, health),
+            job("old-1224", "uid-old-1224", -3600, "Healthy"),
+            job("other-1224", "uid-other-1224", 5, "Progressing"),
+        ]})
+    };
+    let manifest = std::sync::Mutex::new(json!({"status": {"startTime": at(6)}}));
+    let asked = std::sync::Mutex::new(Vec::new());
+    let health = std::sync::Mutex::new("Progressing");
+    let get = |path: String| {
+        asked.lock().unwrap().push(path.clone());
+        let answer = if path.contains("/resource-tree?") {
+            tree(*health.lock().unwrap())
+        } else if path.contains("/resource?") {
+            json!({"manifest": manifest.lock().unwrap().to_string()})
+        } else {
+            json!({})
+        };
+        async move { Ok::<_, String>(answer) }
+    };
+    let diff_of = |v: &Value| crate::k8s::argo::server::diffs(v, "argocd.example.com".into(), Login::Cli);
+    let read_once = || {
+        futures::executor::block_on(super::extras("argocd.example.com", "argocd", "web-1224", a.clone(), &get, diff_of))
+    };
+    let key = ("batch".to_string(), "Job".to_string(), "shop".to_string(), "migrate-1224".to_string());
+    let reads = || asked.lock().unwrap().iter().filter(|p| p.contains("/resource?")).cloned().collect::<Vec<_>>();
+    let read = read_once();
+    let start = Some(now().as_second() + 6);
+    assert_eq!(read.hook_jobs.get(&key).map(|t| (t.start, t.end)), Some((start, None)));
+    assert_eq!(read.hook_jobs.len(), 1, "{:?}", read.hook_jobs);
+    assert_eq!(
+        reads(),
+        ["/api/v1/applications/web-1224/resource?appNamespace=argocd&namespace=shop&resourceName=migrate-1224\
+            &version=v1&group=batch&kind=Job"]
+    );
+    // Still running: not read again.
+    let read = read_once();
+    assert_eq!(read.hook_jobs.get(&key).map(|t| t.start), Some(start));
+    assert_eq!(reads().len(), 1);
+    // Ended: read once more for its end, then kept.
+    *health.lock().unwrap() = "Healthy";
+    *manifest.lock().unwrap() = json!({"status": {"startTime": at(6), "completionTime": at(38)}});
+    assert_eq!(read_once().hook_jobs.get(&key).and_then(|t| t.end), Some(now().as_second() + 38));
+    let _ = read_once();
+    assert_eq!(reads().len(), 2);
 }

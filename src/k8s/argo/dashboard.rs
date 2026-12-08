@@ -1206,6 +1206,8 @@ pub struct Read {
     pub note: Option<String>,
     /// What the journal saw of its last operation (`journal::op_times`): the time of each wave.
     pub journal: Option<super::journal::OpTimes>,
+    /// The live times of its last operation's hook Jobs still in the tree (`read::hook_jobs`).
+    pub hook_jobs: HashMap<ResKey, super::sync_waves::JobTimes>,
 }
 
 /// The first line of an error with text, to say it in one line.
@@ -1225,6 +1227,7 @@ impl Read {
             commits: Vec::new(),
             note: Some(first_line(why)),
             journal: None,
+            hook_jobs: HashMap::new(),
         }
     }
 }
@@ -1322,7 +1325,8 @@ impl Cards {
         let sync_phases = last_sync.as_ref().and_then(|l| super::sync_phases::of(app, &l.steps, tree));
         let sync_waves = last_sync.as_ref().and_then(|l| {
             let waves = all_waves(app, read.managed.as_ref());
-            super::sync_waves::of(app, &l.steps, &waves, read.journal.as_ref())
+            let live = super::sync_waves::Live { tree, jobs: Some(&read.hook_jobs) };
+            super::sync_waves::of(app, &l.steps, &waves, read.journal.as_ref(), live)
         });
         let mut nodes = tree.map_or_else(|| views::nodes_from_status(app), views::nodes_from_tree);
         views::with_problems(&mut nodes, &problems.rows);
