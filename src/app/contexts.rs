@@ -246,6 +246,9 @@ impl AppView {
                         }
                         this.settings_view.update(cx, |s, _| s.set_kinds(kinds.clone()));
                         this.kinds = kinds;
+                        // The agents' rule editor matches Resources against them.
+                        let cluster_kinds = this.cluster_kinds();
+                        this.agents.update(cx, |a, cx| a.set_cluster_kinds(cluster_kinds, cx));
                         // The timeline: the connected contexts' records, their own watches.
                         for (c, _) in &this.clusters {
                             crate::timeline::open(c);

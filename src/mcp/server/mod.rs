@@ -838,6 +838,12 @@ fn stopped_by(policy: &Policy, access: &Access, approved: bool) -> Option<Option
     }
 }
 
+/// The names besides its kubectl name a rule's Resources may give a kind: its plural and its
+/// Kind, in lowercase.
+pub(crate) fn rule_aliases(kind: &Kind) -> Vec<String> {
+    vec![kind.ar.plural.clone(), kind.ar.kind.to_lowercase()]
+}
+
 pub(crate) fn access_for(
     kind: &Kind,
     context: &str,
@@ -849,7 +855,7 @@ pub(crate) fn access_for(
         context: context.to_string(),
         verb,
         resource: kind.kubectl_name(),
-        resource_aliases: vec![kind.ar.plural.clone(), kind.ar.kind.to_lowercase()],
+        resource_aliases: rule_aliases(kind),
         namespace: if kind.namespaced { namespace } else { None },
         name,
         cluster_scoped: !kind.namespaced,

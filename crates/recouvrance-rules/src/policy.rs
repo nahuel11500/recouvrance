@@ -295,6 +295,52 @@ impl Rule {
             .any(|p| !is_protected_selector(p) && glob(&p.trim().to_lowercase(), &context.to_lowercase()))
     }
 
+    /// A rule made by approving a request covers that request only: its resource as named
+    /// (not another group's kind with the same plural), names and contexts case included.
+    fn exact(&self) -> bool {
+        self.approved && self.effect == Mode::Allow
+    }
+
+    /// Whether one of `patterns` matches `text`, as this rule's decisions read them.
+    fn pattern_matches(&self, patterns: &[String], text: &str) -> bool {
+        if self.exact() { patterns.iter().any(|p| glob(p.trim(), text)) } else { any_glob(patterns, text) }
+    }
+
+    /// Whether the resource patterns cover a kind (its kubectl name, or for a rule you wrote one
+    /// of its aliases: plural, lowercase Kind), as decisions read them.
+    pub fn covers_resource(&self, resource: &str, aliases: &[String]) -> bool {
+        if self.exact() {
+            self.pattern_matches(&self.resources, resource)
+        } else {
+            std::iter::once(resource).chain(aliases.iter().map(String::as_str)).any(|r| any_glob(&self.resources, r))
+        }
+    }
+
+    /// Whether the namespace patterns cover this namespace, as decisions read them.
+    pub fn covers_namespace(&self, namespace: &str) -> bool {
+        self.pattern_matches(&self.namespaces, namespace)
+    }
+
+    /// Whether the name patterns cover this object name, as decisions read them.
+    pub fn covers_name(&self, name: &str) -> bool {
+        self.pattern_matches(&self.names, name)
+    }
+
+    /// Whether the context patterns name this context, as decisions read them ([`PROTECTED`]
+    /// aside: see [`Rule::covers_protected`]).
+    pub fn covers_context(&self, context: &str) -> bool {
+        if self.exact() {
+            self.contexts.iter().any(|p| !is_protected_selector(p) && glob(p.trim(), context))
+        } else {
+            self.names_context(context)
+        }
+    }
+
+    /// Whether the rule covers protected contexts through [`PROTECTED`]: only an Ask or a Deny.
+    pub fn covers_protected(&self) -> bool {
+        self.effect != Mode::Allow && self.names_protected()
+    }
+
     /// Whether the contexts hold the [`PROTECTED`] selector.
     fn names_protected(&self) -> bool {
         self.contexts.iter().any(|p| is_protected_selector(p))
@@ -307,26 +353,16 @@ impl Rule {
         if self.expired() {
             return Cover::No;
         }
-        // A rule made by approving a request covers that request only: its resource as named
-        // (not another group's kind with the same plural), names and contexts case included.
-        let exact = self.approved && self.effect == Mode::Allow;
-        let matches_any = |patterns: &[String], text: &str| {
-            if exact { patterns.iter().any(|p| glob(p.trim(), text)) } else { any_glob(patterns, text) }
-        };
         let verb = self.verbs.iter().any(|v| v == "*") || self.lists_verb(a.verb);
-        let resource = if exact {
-            matches_any(&self.resources, &a.resource)
-        } else {
-            std::iter::once(&a.resource).chain(&a.resource_aliases).any(|r| matches_any(&self.resources, r))
-        };
+        let resource = self.covers_resource(&a.resource, &a.resource_aliases);
         let namespace = match &a.namespace {
-            Some(ns) => matches_any(&self.namespaces, ns),
+            Some(ns) => self.covers_namespace(ns),
             // Cluster-scoped objects and "somewhere" checks.
             None if any_namespace => !self.namespaces.is_empty(),
             None => self.namespaces.iter().any(|n| n.trim() == "*"),
         };
         let name = match &a.name {
-            Some(n) => matches_any(&self.names, n),
+            Some(n) => self.covers_name(n),
             // Name-less checks (lists): a Deny of some names only leaves the rest, whose rows
             // are then filtered by name. An Allow of some names passes too, so whatever a
             // name-less check lets through must be filtered by name before it is shown.
@@ -336,14 +372,9 @@ impl Rule {
         if !(verb && resource && namespace && name) {
             return Cover::No;
         }
-        let named = if exact {
-            self.contexts.iter().any(|p| !is_protected_selector(p) && glob(p.trim(), &a.context))
-        } else {
-            self.names_context(&a.context)
-        };
-        if named {
+        if self.covers_context(&a.context) {
             Cover::Named
-        } else if self.effect != Mode::Allow && self.names_protected() && !unprotected.contains(&a.context) {
+        } else if self.covers_protected() && !unprotected.contains(&a.context) {
             Cover::Protected
         } else {
             Cover::No

@@ -17,16 +17,18 @@ use gpui_kit::*;
 use crate::assistant::ClaudeCodeEntry;
 use crate::k8s;
 use crate::latest::Latest;
-use crate::mcp::{Agent, Hub, Mode, Policy, Rule, Verb, any_glob, grants_write, is_protected_selector};
+use crate::mcp::{Agent, Hub, Mode, Policy, Rule, Verb, grants_write};
 
 mod activity;
 mod clients;
 mod code;
 mod detail;
+mod matches;
 mod rules;
 
 use activity::Activity;
 use clients::Client;
+use matches::{Lookups, RulePreview};
 
 pub struct AgentsView {
     /// Show every agent's activity instead of one agent's settings.
@@ -41,6 +43,11 @@ pub struct AgentsView {
     /// Where Argo CD itself is: its servers' names and the contexts it was read on (hubs).
     /// A rule on Argo CD's Applications naming one decides nothing now: it is flagged.
     argo_homes: Vec<String>,
+    /// What the rule editor's previews match against, besides the contexts: each context's
+    /// namespaces and kinds as the app has them, and the ones read here once.
+    lookups: Lookups,
+    /// The rule previews shown whole: (rule, which).
+    expanded_previews: std::collections::HashSet<(usize, rules::Which)>,
     selected: Option<String>,
     /// The last token made (a new agent, or "New token") and its agent's id. Tokens are kept
     /// hashed, so besides the main agent's (saved for the assistant) it is the only one a
@@ -87,6 +94,8 @@ struct Editor {
     shown: Vec<Rule>,
     /// An edit was refused: the inputs show text that isn't in force, so they are rebuilt.
     stale: bool,
+    /// Each rule's preview, worked out when it or what it is matched against changed.
+    previews: Vec<RulePreview>,
     max_lines: Entity<InputState>,
     max_rows: Entity<InputState>,
     exec_timeout: Entity<InputState>,
@@ -194,6 +203,8 @@ impl AgentsView {
             protected: Vec::new(),
             contexts_error: None,
             argo_homes: Vec::new(),
+            lookups: Lookups::default(),
+            expanded_previews: Default::default(),
             selected: None,
             fresh_token: None,
             connect_client: None,
@@ -205,6 +216,7 @@ impl AgentsView {
             _subs: subs,
         };
         this.refresh_contexts();
+        this.follow_namespace_feeds(cx);
         if let Some(id) = selected {
             this.select(id, window, cx);
         }
@@ -334,17 +346,20 @@ impl AgentsView {
         limit(&max_rows, |p, n| p.max_rows = n, &mut subs, window, cx);
         limit(&exec_timeout, |p, n| p.exec_timeout = n, &mut subs, window, cx);
         limit(&rate, |p, n| p.max_calls_per_minute = n, &mut subs, window, cx);
-        self.editor = Some(Editor {
+        let editor = Some(Editor {
             agent_id: agent.id.clone(),
             rules,
             shown: p.rules.clone(),
             stale: false,
+            previews: Vec::new(),
             max_lines,
             max_rows,
             exec_timeout,
             rate,
             _subs: subs,
         });
+        self.editor = editor;
+        self.refresh_previews();
     }
 
     fn update(&mut self, f: impl FnOnce(&mut Agent), cx: &mut Context<Self>) {
@@ -357,6 +372,7 @@ impl AgentsView {
                 e.stale |= !saved;
             }
         }
+        self.refresh_previews();
         cx.notify();
     }
 
@@ -396,18 +412,15 @@ impl AgentsView {
             Err(e) => self.contexts_error = Some(format!("{e:#}")),
         }
         self.argo_homes = argo_homes();
+        // Accessible namespaces may have been set in Settings since.
+        self.lookups.version += 1;
+        self.refresh_previews();
     }
 
     /// Contexts in kubeconfig a rule covers: those its patterns match, and the protected ones
     /// for `@protected` in an Ask or Deny rule.
     fn matched_contexts(&self, rule: &Rule) -> Vec<String> {
-        let protected = rule.effect != Mode::Allow && rule.contexts.iter().any(|p| is_protected_selector(p));
-        let globs: Vec<String> = rule.contexts.iter().filter(|p| !is_protected_selector(p)).cloned().collect();
-        self.contexts
-            .iter()
-            .filter(|c| any_glob(&globs, c) || (protected && self.protected.contains(*c)))
-            .cloned()
-            .collect()
+        recouvrance_rules::preview::contexts(rule, &self.contexts, &self.protected).into_iter().cloned().collect()
     }
 
     /// The rules as they decide an agent's calls now: `@protected` resolved with the
