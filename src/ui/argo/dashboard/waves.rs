@@ -3,7 +3,9 @@
 //! where the sync stopped) larger with a halo; and the words that say where a sync is.
 
 use crate::ui::selectable::selectable;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -23,6 +25,13 @@ pub(super) fn wave_color(state: WaveState, cx: &App) -> Hsla {
         WaveState::Failed => cx.theme().danger,
         WaveState::ToCome | WaveState::NotRun => idle(cx),
     }
+}
+
+/// The icon of a sync running, `size` pixels wide: `LoaderCircle` turning as the app's other
+/// spinners do (gpui's animation; still when the system asks for less motion). Only drawn
+/// while the sync runs, so it stops with it.
+pub(super) fn turning(size: f32, color: Hsla) -> Spinner {
+    Spinner::new().icon(Icon::new(Lucide::LoaderCircle)).with_size(Size::Size(px(size))).color(color)
 }
 
 /// The grey of a wave not reached.

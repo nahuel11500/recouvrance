@@ -21,7 +21,7 @@ use jiff::Timestamp;
 use super::super::ArgoView;
 use super::View;
 use super::dialogs::words_match;
-use super::waves::{capital, idle, idle_text, stuck, wave_color};
+use super::waves::{capital, idle, idle_text, stuck, turning, wave_color};
 use crate::k8s::argo::dashboard::Category;
 use crate::k8s::argo::diagnosis::{Res, span_text};
 use crate::k8s::argo::release::Change;
@@ -349,7 +349,11 @@ fn status_line(p: &SyncPhases, waves: Option<&SyncWaves>, cx: &App) -> Div {
     h_flex()
         .gap_2()
         .items_center()
-        .child(Icon::new(icon).size_5().text_color(color))
+        .child(if p.outcome == Outcome::Syncing {
+            turning(20., color).into_any_element()
+        } else {
+            Icon::new(icon).size_5().text_color(color).into_any_element()
+        })
         .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).text_color(color).child(selectable(text)))
 }
 
@@ -699,7 +703,7 @@ impl SyncDialog {
             .cursor_pointer()
             .when(current || unfolded, |d| d.bg(color.opacity(0.1)))
             .when(!(current || unfolded), |d| d.hover(|s| s.bg(theme.muted.opacity(0.5))))
-            .child(div().w(px(DOT_W)).flex_none().flex().justify_center().child(dot(x.state, x.past_only(), cx)))
+            .child(div().w(px(DOT_W)).flex_none().flex().justify_center().child(dot(x.state, x.past_only(), true, cx)))
             .child(
                 div()
                     .w(px(NUM_W))
@@ -1074,14 +1078,17 @@ fn first_of(x: &Wave) -> String {
 }
 
 /// A wave's mark in its row: `✓` done, `⟳` running, `✕` failed, a ring to come (dashed for the
-/// last sync's hooks), `–` not run.
-fn dot(state: WaveState, past: bool, cx: &App) -> Div {
+/// last sync's hooks), `–` not run. `live`: in a wave's row, where the one running turns (not
+/// in the legend).
+fn dot(state: WaveState, past: bool, live: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let color = wave_color(state, cx);
     let ring = div().size(px(20.)).flex_none().rounded_full().flex().items_center().justify_center();
     let icon = |i: Lucide| Icon::new(i).size_3().text_color(theme.background);
     match state {
         WaveState::Done => ring.bg(color).child(icon(Lucide::Check)),
+        // The wave running turns in its row; the legend's mark stays still.
+        WaveState::Running if live => ring.bg(color).child(turning(12., theme.background)),
         WaveState::Running => ring.bg(color).child(icon(Lucide::LoaderCircle)),
         WaveState::Failed => ring.bg(color).child(icon(Lucide::X)),
         WaveState::ToCome => ring.border_1().border_color(idle(cx)).when(past, Styled::border_dashed),
@@ -1217,7 +1224,7 @@ fn axis(total: i64, time_w: f32, cx: &App) -> Div {
 fn legend(w: &SyncWaves, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     let mark = |state: WaveState, text: &str| {
-        h_flex().gap_1p5().items_center().child(dot(state, false, cx)).child(selectable(text.to_string()))
+        h_flex().gap_1p5().items_center().child(dot(state, false, false, cx)).child(selectable(text.to_string()))
     };
     let has = |state: WaveState| w.waves.iter().any(|x| x.state == state);
     let marks = [

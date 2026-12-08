@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -295,8 +296,14 @@ impl ArgoView {
                 Button::new("argo-sync-show")
                     .small()
                     .ghost()
-                    .icon(Lucide::LoaderCircle)
-                    .label(g.status())
+                    // The sync runs: its spinner turns.
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(Spinner::new().icon(Icon::new(Lucide::LoaderCircle)).small())
+                            .child(g.status()),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.show_sync(cx)))
             }))
             .child(div().flex_1())
