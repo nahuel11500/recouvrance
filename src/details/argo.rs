@@ -250,7 +250,7 @@ fn confirm_api(
                     let _ = cx.update(|window, cx| match result {
                         Ok(msg) => window.push_notification(crate::ui::selectable::success(msg), cx),
                         Err(e) => {
-                            window.push_notification(crate::ui::selectable::error(format!("{label} failed: {e}")), cx)
+                            window.push_notification(crate::ui::selectable::error(format!("{label} failed: {e}")), cx);
                         }
                     });
                 })

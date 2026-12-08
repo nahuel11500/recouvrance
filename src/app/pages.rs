@@ -337,7 +337,7 @@ impl AppView {
                             cx,
                         ),
                         Err(e) => {
-                            window.push_notification(crate::ui::selectable::error(format!("{name} failed: {e:#}")), cx)
+                            window.push_notification(crate::ui::selectable::error(format!("{name} failed: {e:#}")), cx);
                         }
                     });
                 })

@@ -674,7 +674,7 @@ impl HelmRelease {
                     this.reload_history(window, cx);
                 }
                 Err(e) => {
-                    window.push_notification(crate::ui::selectable::error(format!("helm upgrade failed: {e:#}")), cx)
+                    window.push_notification(crate::ui::selectable::error(format!("helm upgrade failed: {e:#}")), cx);
                 }
             });
         })
