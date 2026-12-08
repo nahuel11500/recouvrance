@@ -289,7 +289,11 @@ impl ArgoView {
                     .bg(badge_color.opacity(0.16))
                     .border_1()
                     .border_color(badge_color.opacity(0.35))
-                    .child(Icon::new(badge_icon).size_7().text_color(badge_color)),
+                    .child(if s.sync == "Syncing" {
+                        super::waves::turning(28., badge_color).into_any_element()
+                    } else {
+                        Icon::new(badge_icon).size_7().text_color(badge_color).into_any_element()
+                    }),
             )
             .child(
                 div()
