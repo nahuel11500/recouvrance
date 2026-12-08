@@ -8,6 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_fle
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::matches::Found;
 use super::{AgentsView, RuleInputs, rule_with};
 use crate::k8s;
 use crate::mcp::{Access, Agent, Mode, PROTECTED, Rule, Verb, argo_home_patterns, is_protected_selector};
@@ -31,6 +32,7 @@ impl AgentsView {
         // A rule that names `@protected` is meant for them: no warning.
         let any_protected = !names_protected && matched.iter().any(|c| self.protected.contains(c));
         let argo_homes = argo_home_patterns(rule, &self.argo_homes);
+        let preview = self.preview(ix, rule);
         let label = |text: &'static str| {
             div().w(px(96.)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(selectable(text))
         };
@@ -219,21 +221,115 @@ impl AgentsView {
                     ),
                 ),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(label("Resources"))
-                    .child(div().flex_1().child(Input::new(&inputs.resources).small())),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(label("Namespaces"))
-                    .child(div().flex_1().child(Input::new(&inputs.namespaces).small())),
-            )
+            .child(h_flex().gap_2().items_start().child(label("Resources")).child(
+                v_flex().flex_1().gap_0p5().child(Input::new(&inputs.resources).small()).child(self.render_found(
+                    ix,
+                    Which::Kinds,
+                    &preview.kinds,
+                    cx,
+                )),
+            ))
+            .child(h_flex().gap_2().items_start().child(label("Namespaces")).child(
+                v_flex().flex_1().gap_0p5().child(Input::new(&inputs.namespaces).small()).child(self.render_found(
+                    ix,
+                    Which::Namespaces,
+                    &preview.namespaces,
+                    cx,
+                )),
+            ))
             .child(
                 h_flex().gap_2().child(label("Names")).child(div().flex_1().child(Input::new(&inputs.names).small())),
             )
+    }
+
+    /// What a rule's Resources or Namespaces match: how many, the first ones (all of them once
+    /// expanded), the contexts that couldn't be read or weren't, and a hint when none match.
+    fn render_found(&self, ix: usize, which: Which, found: &Found, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let (one, many) = match which {
+            Which::Namespaces => ("namespace", "namespaces"),
+            Which::Kinds => ("kind", "kinds"),
+        };
+        let expanded = self.expanded_previews.contains(&(ix, which));
+        let known = found.known > 0;
+        let summary = if !known {
+            None
+        } else if found.all.is_empty() {
+            Some(format!("matches no {one}"))
+        } else if which == Which::Namespaces && found.contexts > 1 {
+            Some(format!(
+                "matches {} on {}:",
+                crate::plural::count_as(found.all.len(), one, many),
+                crate::plural::count(found.contexts, "context")
+            ))
+        } else {
+            Some(format!("matches {}:", crate::plural::count_as(found.all.len(), one, many)))
+        };
+        let shown = if expanded { found.all.len() } else { found.all.len().min(PREVIEW_MAX) };
+        let more = found.all.len() - shown;
+        let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
+            if !this.expanded_previews.remove(&(ix, which)) {
+                this.expanded_previews.insert((ix, which));
+            }
+            cx.notify();
+        };
+        let id = ix * 2 + which as usize;
+        let unread = found.unread.clone();
+        h_flex()
+            .flex_wrap()
+            .gap_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .when_some(summary, |d, text| {
+                d.child(div().when(found.all.is_empty(), |d| d.text_color(theme.warning)).child(selectable(text)))
+            })
+            .children(
+                found
+                    .all
+                    .iter()
+                    .take(shown)
+                    .map(|m| div().px_1().rounded_sm().bg(theme.secondary).child(selectable(m.clone()))),
+            )
+            .when(more > 0, |d| {
+                d.child(
+                    div()
+                        .id(("preview-more", id))
+                        .cursor_pointer()
+                        .text_color(theme.blue)
+                        .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                        .child(format!("+{more} more")),
+                )
+            })
+            .when(expanded && found.all.len() > PREVIEW_MAX, |d| {
+                d.child(
+                    div()
+                        .id(("preview-less", id))
+                        .cursor_pointer()
+                        .text_color(theme.blue)
+                        .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                        .child("show fewer"),
+                )
+            })
+            .when_some(found.hint.clone(), |d, hint| {
+                d.child(div().text_color(theme.warning).child(selectable(format!("· {hint}"))))
+            })
+            .children(found.failed.iter().map(|(c, e)| {
+                div().text_color(theme.warning).child(selectable(format!("· couldn't read the {many} of {c}: {e}")))
+            }))
+            .when(found.reading > 0, |d| {
+                d.child(selectable(format!("· reading {}…", crate::plural::count(found.reading, "context"))))
+            })
+            .when(!unread.is_empty(), |d| {
+                let label = format!("Read the {many} of {}", crate::plural::count(unread.len(), "more context"));
+                d.child(selectable(if known { "·".to_string() } else { format!("{many} not read:") })).child(
+                    Button::new(("preview-read", id))
+                        .xsmall()
+                        .ghost()
+                        .label(label)
+                        .tooltip(unread.join(", "))
+                        .on_click(cx.listener(move |this, _, _, cx| this.read_contexts(unread.clone(), cx))),
+                )
+            })
     }
 
     pub(super) fn render_presets(&self, agent: &Agent, cx: &mut Context<Self>) -> impl IntoElement {
@@ -349,6 +445,16 @@ impl AgentsView {
                 }
             })
     }
+}
+
+/// How many matches a preview shows before "+N more".
+const PREVIEW_MAX: usize = 10;
+
+/// Which preview of a rule.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Which {
+    Kinds,
+    Namespaces,
 }
 
 /// Argo CD's Application, as rules name it (not another group's `applications`).

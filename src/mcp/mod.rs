@@ -16,8 +16,7 @@ pub use hub::{APPROVAL_TIMEOUT, Answer, Approval, Hub, HubEvent};
 pub use preview::Preview;
 pub(crate) use recouvrance_rules::policy;
 pub use recouvrance_rules::policy::{
-    Access, ArgoPlace, Mode, PROTECTED, Policy, Rule, Verb, any_glob, argo_home_patterns, grants_write,
-    is_protected_selector,
+    Access, ArgoPlace, Mode, PROTECTED, Policy, Rule, Verb, argo_home_patterns, grants_write, is_protected_selector,
 };
 pub use recouvrance_rules::rules_file;
 

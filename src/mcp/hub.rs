@@ -737,6 +737,12 @@ impl Hub {
         Ok((client, kinds))
     }
 
+    /// The kinds the agents' connection to `context` discovered, if it did. No request.
+    pub fn cached_kinds(&self, context: &str) -> Option<Arc<Vec<Kind>>> {
+        let cluster = lock(&self.clients).get(context).cloned()?;
+        lock(&cluster.kinds).as_ref().map(|(kinds, _)| kinds.clone())
+    }
+
     /// The add-on API groups `context`'s last discovery couldn't read (none before one ran).
     pub fn skipped_groups(&self, context: &str) -> Vec<k8s::SkippedGroup> {
         self.cluster(context).map_or_default(|c| lock(&c.skipped).clone())

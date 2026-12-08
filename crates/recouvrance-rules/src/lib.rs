@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod policy;
+pub mod preview;
 pub mod rules_file;
 
 pub use agent::Agent;
