@@ -1,5 +1,6 @@
 //! The sidebar: pages, resource types by section, favorites, port-forwards.
 
+use crate::ui::selectable::selectable;
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -102,8 +103,8 @@ impl AppView {
                 cx.notify();
             }))
             .child(Icon::new(Lucide::ArrowRightLeft).size_4())
-            .child(div().flex_1().child("Port forwards"))
-            .child(div().text_xs().text_color(if running > 0 { success } else { muted }).child(summary))
+            .child(div().flex_1().child(selectable("Port forwards")))
+            .child(div().text_xs().text_color(if running > 0 { success } else { muted }).child(selectable(summary)))
             .child(
                 Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronUp }).size_3().text_color(muted),
             );
@@ -141,7 +142,10 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                div().text_sm().font_weight(FontWeight::MEDIUM).child(format!("{addr} → {}", f.remote)),
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(selectable(format!("{addr} → {}", f.remote))),
                             )
                             .child(
                                 div()
@@ -150,7 +154,7 @@ impl AppView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .child(f.error.clone().unwrap_or_else(|| f.label.clone())),
+                                    .child(selectable(f.error.clone().unwrap_or_else(|| f.label.clone()))),
                             ),
                     )
                     .when_some(url, |d, url| {
@@ -192,7 +196,7 @@ impl AppView {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(format!("127.0.0.1:{} → {}", f.local, f.remote)),
+                                    .child(selectable(format!("127.0.0.1:{} → {}", f.local, f.remote))),
                             )
                             .child(
                                 div()
@@ -201,7 +205,7 @@ impl AppView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .child(detail),
+                                    .child(selectable(detail)),
                             ),
                     )
                     .child(
@@ -230,7 +234,9 @@ impl AppView {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().text_color(muted).child(format!("{local}{}", saved.remote)))
+                            .child(
+                                div().text_sm().text_color(muted).child(selectable(format!("{local}{}", saved.remote))),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -238,7 +244,7 @@ impl AppView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .child(format!("{}/{target}", saved.namespace)),
+                                    .child(selectable(format!("{}/{target}", saved.namespace))),
                             ),
                     )
                     .child(
@@ -286,7 +292,7 @@ impl AppView {
                     .pt_3()
                     .text_sm()
                     .text_color(colors.muted)
-                    .child(format!("No resource type matches “{query}”"))
+                    .child(selectable(format!("No resource type matches “{query}”")))
                     .into_any_element(),
             );
         }
@@ -351,8 +357,8 @@ impl AppView {
                     .control(Role::Button, "Manage contexts", cx.theme().sidebar_primary)
                     .aria_description(context.clone())
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Contexts, cx)))
-                    .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                    .child(context),
+                    .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx))
+                    .child(selectable(context)),
             )
             .child(
                 Button::new("back")
@@ -385,14 +391,16 @@ impl AppView {
         let (status, hull) = (super::bright_status(), cx.theme().sidebar);
         let (danger, warning) = (status.danger, status.warning);
         let badge = |n: usize, color: Hsla| {
-            div().px_1p5().rounded_full().text_xs().bg(color).text_color(hull).child(n.to_string())
+            div().px_1p5().rounded_full().text_xs().bg(color).text_color(hull).child(selectable(n.to_string()))
         };
         let pending = self.approvals.read(cx).waiting_count();
         let nav_row = |id, icon, label, on| nav_row(id, icon, label, on, query, colors);
         [
             nav_row("nav-agents", Lucide::Bot, "Agents", route.is_agents())
                 .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Agents, cx)))
-                .when(!self.hub.agents_enabled(), |d| d.child(div().text_xs().text_color(danger).child("off")))
+                .when(!self.hub.agents_enabled(), |d| {
+                    d.child(div().text_xs().text_color(danger).child(selectable("off")))
+                })
                 .when(pending > 0, |d| d.child(badge(pending, warning))),
             nav_row("nav-assistant", Lucide::Sparkles, "Assistant", matches!(route, Route::Assistant(_)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_assistant(window, cx))),
@@ -404,12 +412,12 @@ impl AppView {
                 .when_some(self.problems.tooltip(), |d, tip| {
                     // A context of the set that isn't connected is not in the counts: said.
                     let left_out = self.conn.left_out("Not counted", &k8s::short_names::short_name);
-                    d.tooltip(move |w, cx| {
+                    d.hoverable_tooltip(move |w, cx| {
                         let text = match &left_out {
                             Some(l) => SharedString::from(format!("{}\n{l}", tip.text())),
                             None => tip.text(),
                         };
-                        component::tooltip::Tooltip::new(text).build(w, cx)
+                        crate::ui::selectable::text_tip(text, w, cx)
                     })
                 }),
             nav_row("nav-timeline", Lucide::ClockArrowDown, "Timeline", matches!(route, Route::Timeline(_)))
@@ -581,7 +589,7 @@ impl AppView {
                         .pt_1()
                         .text_xs()
                         .text_color(colors.muted.opacity(0.8))
-                        .child("Custom")
+                        .child(selectable("Custom"))
                         .into_any_element(),
                 );
             }
@@ -611,7 +619,13 @@ impl AppView {
                                 .size_3()
                                 .text_color(colors.muted),
                         )
-                        .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(group.clone()))
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(selectable(group.clone())),
+                        )
                         .into_any_element(),
                 );
             }
@@ -641,7 +655,7 @@ impl AppView {
             .id(("section", i))
             .rounded_md()
             .child(div().flex_1())
-            .child(div().font_weight(FontWeight::NORMAL).text_color(colors.muted).child(count.to_string()))
+            .child(div().font_weight(FontWeight::NORMAL).text_color(colors.muted).child(selectable(count.to_string())))
             .when(foldable, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(colors.active_bg.opacity(0.6)))
@@ -701,7 +715,7 @@ fn tip_if_cut(row: Stateful<Div>, text: &str, fits: usize) -> Stateful<Div> {
         return row;
     }
     let text = SharedString::from(text.to_string());
-    row.tooltip(move |w, cx| component::tooltip::Tooltip::new(text.clone()).build(w, cx))
+    row.hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(text.clone(), w, cx))
 }
 
 /// A section's name in small capitals, brighter than the details under it.
@@ -715,7 +729,7 @@ fn section_header(label: SharedString, icon: Lucide, colors: Colors) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(colors.fg.opacity(0.8))
         .child(Icon::new(icon).size_3p5())
-        .child(label.to_uppercase())
+        .child(selectable(label.to_uppercase()))
 }
 
 /// A page link at the top of the sidebar, hidden when its name doesn't have `query`.
@@ -743,7 +757,7 @@ fn nav_row(
         .when(on, |d| d.bg(colors.active_bg))
         .hover(|s| s.bg(colors.active_bg.opacity(0.6)))
         .child(Icon::new(icon).size_4())
-        .child(div().flex_1().child(label))
+        .child(div().flex_1().child(selectable(label)))
 }
 
 /// A resource type's row, with its star (shown on hover unless starred).
@@ -776,7 +790,7 @@ fn kind_row(
         .hover(|s| s.bg(colors.active_bg.opacity(0.6)))
         .control(Role::Link, label.clone(), colors.brass)
         .aria_selected(is_selected)
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(selectable(label)))
         .child(
             // Named for screen readers; the keyboard stars the type on screen with `*`.
             div()
@@ -822,8 +836,8 @@ fn two_line_row(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(line().font_weight(FontWeight::MEDIUM).child(title))
-                .child(line().text_xs().text_color(colors.muted).child(detail)),
+                .child(line().font_weight(FontWeight::MEDIUM).child(selectable(title)))
+                .child(line().text_xs().text_color(colors.muted).child(selectable(detail))),
         )
         .child(
             div()

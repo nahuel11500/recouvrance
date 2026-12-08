@@ -1,5 +1,6 @@
 //! The window layout and its actions.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -82,6 +83,8 @@ impl Render for AppView {
             .child(self.approvals.clone())
             .child(div().flex_1().min_h_0().child(body))
             .children(self.palette.clone())
+            // Last of all, so a drag that selects text clicks nothing (see `ClickGuard`).
+            .child(deferred(crate::ui::selectable::ClickGuard).with_priority(usize::MAX))
     }
 }
 
@@ -286,7 +289,7 @@ impl AppView {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(label),
+                        .child(selectable(label)),
                 )
                 .when(protected, |d| d.child(Icon::new(Lucide::Lock).size_3p5().text_color(theme.warning)))
                 .child(Icon::new(Lucide::ChevronDown).size_3p5().text_color(theme.muted_foreground)),
@@ -315,7 +318,7 @@ impl AppView {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(label),
+                        .child(selectable(label)),
                 )
                 .child(Icon::new(Lucide::ChevronDown).size_3p5().text_color(theme.muted_foreground)),
         )
@@ -334,7 +337,7 @@ impl AppView {
             .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(kind_label))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable(kind_label)))
             .child(
                 h_flex()
                     .gap_1p5()
@@ -350,9 +353,9 @@ impl AppView {
                             cx.theme().muted_foreground
                         },
                     ))
-                    .child(if shown == total { format!("{total}") } else { format!("{shown} of {total}") })
+                    .child(selectable(if shown == total { format!("{total}") } else { format!("{shown} of {total}") }))
                     .when(self.list.is_loading() && total > 0, |d| {
-                        d.child(div().text_color(cx.theme().muted_foreground).child("loading…"))
+                        d.child(div().text_color(cx.theme().muted_foreground).child(selectable("loading…")))
                     }),
             )
             .child(
@@ -405,9 +408,9 @@ impl AppView {
                 // A context named by its short name: the full names on hover.
                 let line = div().id("status-line").px_3().py_1().text_sm().text_color(cx.theme().muted_foreground);
                 let line = line.when_some(status_hover, |l, full| {
-                    l.tooltip(move |w, cx| component::tooltip::Tooltip::new(full.clone()).build(w, cx))
+                    l.hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(full.clone(), w, cx))
                 });
-                d.child(line.child(s))
+                d.child(line.child(selectable(s)))
             })
             .children(self.render_selection_bar(cx))
             // Row presses are recorded by the table itself (see `ResourceTable::render_tr`).
@@ -589,7 +592,13 @@ fn search_field(theme: &Theme, hint: String) -> Stateful<Div> {
         .text_color(theme.muted_foreground)
         .child(Icon::new(Lucide::Search).size_4().flex_shrink_0())
         .child(
-            div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Jump to anything…"),
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(selectable("Jump to anything…")),
         )
         .child(
             div()
@@ -601,7 +610,7 @@ fn search_field(theme: &Theme, hint: String) -> Stateful<Div> {
                 .rounded_sm()
                 .border_1()
                 .border_color(theme.border)
-                .child(hint),
+                .child(selectable(hint)),
         )
 }
 
@@ -629,12 +638,12 @@ fn toggle_write_mode(window: &mut Window, cx: &mut App) {
     }
     window.open_alert_dialog(cx, |alert, _, _| {
         alert
-            .title("Enable write actions?")
-            .description(
+            .title(selectable("Enable write actions?"))
+            .description(selectable(
                 "Scale, restart, delete, YAML edits, shells and plugins become available, using your own \
                  kubeconfig credentials. Every action asks for confirmation. Agents are not affected: their \
                  access stays defined by their rules.",
-            )
+            ))
             .show_cancel(true)
             .ok_text("Enable writes")
             .on_ok(|_, _, cx| {

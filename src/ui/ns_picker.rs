@@ -1,6 +1,7 @@
 //! Multi-namespace picker: a searchable checkbox list, the favorite namespaces of the
 //! connected contexts first, then the ones you visit most on this context.
 
+use crate::ui::selectable::selectable;
 use std::collections::BTreeSet;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -282,9 +283,9 @@ impl NamespacePicker {
                 .flex_none()
                 .cursor_pointer()
                 .when(!starred, |d| d.opacity(0.).group_hover(id.clone(), |s| s.opacity(0.5)))
-                .tooltip(move |w, cx| {
+                .hoverable_tooltip(move |w, cx| {
                     let text = if starred { "Remove from favorites" } else { "Add to favorites" };
-                    component::tooltip::Tooltip::new(text).build(w, cx)
+                    crate::ui::selectable::text_tip(text, w, cx)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_favorite(&ns, cx);
@@ -322,7 +323,7 @@ impl NamespacePicker {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .child(ns.to_string()),
+                    .child(selectable(ns.to_string())),
             )
             .when(
                 crate::settings::with(|s| {
@@ -330,7 +331,7 @@ impl NamespacePicker {
                 }),
                 |d| {
                     let n3 = ns.to_string();
-                    d.child(div().text_xs().text_color(theme.muted_foreground).child("added")).child(
+                    d.child(div().text_xs().text_color(theme.muted_foreground).child(selectable("added"))).child(
                         Button::new(SharedString::from(format!("{id}-forget")))
                             .xsmall()
                             .ghost()
@@ -369,7 +370,7 @@ impl Render for NamespacePicker {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(muted)
                 .when_some(icon, |d, i| d.child(Icon::new(i).size_3p5()))
-                .child(label)
+                .child(selectable(label))
                 .into_any_element()
         };
         let mut items: Vec<AnyElement> = Vec::new();
@@ -407,14 +408,20 @@ impl Render for NamespacePicker {
                     .cursor_pointer()
                     .hover(|s| s.bg(cx.theme().list_hover))
                     .when(highlighted, |d| d.bg(cx.theme().list_hover))
-                    .child(format!("+ Add namespace “{typed}”"))
+                    .child(selectable(format!("+ Add namespace “{typed}”")))
                     .on_click(cx.listener(move |this, _, _, cx| this.add_namespace(typed.clone(), cx)))
                     .into_any_element(),
             );
         }
         if rows.len() == 0 {
             items.push(
-                div().px_2().py_3().text_sm().text_color(muted).child("No matching namespace").into_any_element(),
+                div()
+                    .px_2()
+                    .py_3()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(selectable("No matching namespace"))
+                    .into_any_element(),
             );
         }
         v_flex()
@@ -430,11 +437,11 @@ impl Render for NamespacePicker {
                     .px_1()
                     .text_xs()
                     .text_color(muted)
-                    .child(if self.selected.is_empty() {
+                    .child(selectable(if self.selected.is_empty() {
                         format!("All {} namespaces shown", self.all.len())
                     } else {
                         format!("{} of {} selected", self.selected.len(), self.all.len())
-                    })
+                    }))
                     .child(div().flex_1())
                     .when(!self.selected.is_empty(), |d| {
                         d.child(Button::new("ns-clear").xsmall().ghost().label("Show all").on_click(cx.listener(
@@ -448,9 +455,9 @@ impl Render for NamespacePicker {
             .child(
                 v_flex().id("ns-list").max_h(px(480.)).overflow_y_scroll().track_scroll(&self.scroll).children(items),
             )
-            .child(div().px_1().text_xs().text_color(muted).child(crate::app::with_keys(
+            .child(div().px_1().text_xs().text_color(muted).child(selectable(crate::app::with_keys(
                 "Click or {enter} shows only one · tick or {secondary-enter} to combine · the star pins one",
-            )))
+            ))))
     }
 }
 

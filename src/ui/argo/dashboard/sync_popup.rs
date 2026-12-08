@@ -256,7 +256,7 @@ impl ArgoView {
         let title = h_flex()
             .gap_2()
             .items_center()
-            .child(format!("Sync {}", d.title))
+            .child(selectable(format!("Sync {}", d.title)))
             .when_some(p.word.clone(), |h, w| {
                 h.child(
                     div()
@@ -266,7 +266,7 @@ impl ArgoView {
                         .border_1()
                         .border_color(theme.danger)
                         .text_color(theme.danger)
-                        .child(w),
+                        .child(selectable(w)),
                 )
             })
             .into_any_element();
@@ -275,7 +275,7 @@ impl ArgoView {
             _ => Vec::new(),
         };
         let opts = g.options();
-        let note = |text: String| div().text_sm().text_color(muted).child(text);
+        let note = |text: String| div().text_sm().text_color(muted).child(selectable(text));
         let checked = match g.first_check() {
             None => {
                 return (
@@ -339,7 +339,12 @@ impl ArgoView {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let section = |text: String, color: Hsla| {
-            div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(color).child(text.to_uppercase())
+            div()
+                .pt_2()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(selectable(text.to_uppercase()))
         };
         let mono = theme.mono_font_family.clone();
         let mut body = v_flex().gap_1().text_sm();
@@ -353,7 +358,7 @@ impl ArgoView {
                     .bg(theme.warning.opacity(0.1))
                     .text_color(theme.warning)
                     .child(Icon::new(Lucide::TriangleAlert).size_4())
-                    .child(div().flex_1().min_w_0().child(format!("It can't sync now: {why}."))),
+                    .child(div().flex_1().min_w_0().child(selectable(format!("It can't sync now: {why}.")))),
             );
         }
 
@@ -403,24 +408,31 @@ impl ArgoView {
                     .children(changed.iter().map(|v| {
                         h_flex()
                             .gap_1()
-                            .child(div().text_color(muted).child(v.name.clone()))
+                            .child(div().text_color(muted).child(selectable(v.name.clone())))
                             .child(
                                 div()
                                     .font_family(mono.clone())
                                     .text_color(muted)
-                                    .child(v.before.clone().unwrap_or_else(|| "none".into())),
+                                    .child(selectable(v.before.clone().unwrap_or_else(|| "none".into()))),
                             )
-                            .child("→")
+                            .child(selectable("→"))
                             .child(
                                 div()
                                     .font_family(mono.clone())
                                     .font_weight(FontWeight::BOLD)
-                                    .child(v.after.clone().unwrap_or_else(|| "none".into())),
+                                    .child(selectable(v.after.clone().unwrap_or_else(|| "none".into()))),
                             )
                     }))
-                    .when(changed.is_empty(), |h| h.child(div().text_color(muted).child("No version changes.")))
+                    .when(changed.is_empty(), |h| {
+                        h.child(div().text_color(muted).child(selectable("No version changes.")))
+                    })
                     .when(!same.is_empty(), |h| {
-                        h.child(div().text_xs().text_color(muted).child(format!("{}: unchanged", same.join(", "))))
+                        h.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(selectable(format!("{}: unchanged", same.join(", ")))),
+                        )
                     }),
             );
         }
@@ -463,7 +475,7 @@ impl ArgoView {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(muted)
-                                .child(phase),
+                                .child(selectable(phase)),
                         )
                         .child(
                             div()
@@ -471,14 +483,14 @@ impl ArgoView {
                                 .text_xs()
                                 .font_family(mono.clone())
                                 .when(!opts.hooks, |d| d.line_through().text_color(muted))
-                                .child(names.join(", ")),
+                                .child(selectable(names.join(", "))),
                         )
                 })))
-                .child(div().text_xs().text_color(if opts.hooks { muted } else { theme.warning }).child(if opts.hooks {
+                .child(div().text_xs().text_color(if opts.hooks { muted } else { theme.warning }).child(selectable(if opts.hooks {
                     "Read from the last sync: a hook that has never run may be missing."
                 } else {
                     "Without hooks, none of these runs: a migration or a secret refresh is skipped (Advanced options)."
-                }));
+                })));
         }
 
         // Prune, in its own box, off by default.
@@ -492,7 +504,14 @@ impl ArgoView {
             let n = c.pruned.len();
             let violet = theme.magenta;
             let tag = |text: String| {
-                div().text_xs().px_1p5().rounded_sm().border_1().border_color(violet).text_color(violet).child(text)
+                div()
+                    .text_xs()
+                    .px_1p5()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(violet)
+                    .text_color(violet)
+                    .child(selectable(text))
             };
             let names: Vec<String> = if delete.is_empty() {
                 c.pruned.iter().map(crate::k8s::argo::diagnosis::Res::label).collect()
@@ -517,7 +536,7 @@ impl ArgoView {
                             h_flex()
                                 .gap_2()
                                 .text_xs()
-                                .child(div().text_color(theme.danger).child("−"))
+                                .child(div().text_color(theme.danger).child(selectable("−")))
                                 .child(selectable(r.label()))
                                 .into_any_element()
                         })
@@ -531,9 +550,9 @@ impl ArgoView {
                                 .gap_2()
                                 .items_center()
                                 .flex_wrap()
-                                .child(div().text_color(theme.danger).child("−"))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(l.name.clone()))
-                                .child(div().text_xs().text_color(muted).child(l.detail.clone()))
+                                .child(div().text_color(theme.danger).child(selectable("−")))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable(l.name.clone())))
+                                .child(div().text_xs().text_color(muted).child(selectable(l.detail.clone())))
                                 .children(lost.map(tag))
                                 .into_any_element()
                         })
@@ -549,10 +568,10 @@ impl ArgoView {
                         .bg(theme.danger.opacity(0.08))
                         .text_xs()
                         .child(Icon::new(Lucide::TriangleAlert).size_4().text_color(theme.danger))
-                        .child(div().flex_1().min_w_0().child(
+                        .child(div().flex_1().min_w_0().child(selectable(
                             "Can't be undone. A rollback doesn't bring back a deleted volume or database. If git \
                              changes before the sync starts and Prune would delete more, the sync is refused.",
-                        )),
+                        ))),
                 );
             body = body.child(
                 v_flex()
@@ -574,16 +593,20 @@ impl ArgoView {
                                     this.set_popup_prune(*v, n, window, cx);
                                 }),
                             ))
-                            .child(div().text_sm().child("also delete what is no longer in git"))
-                            .child(div().text_xs().text_color(muted).child("·"))
+                            .child(div().text_sm().child(selectable("also delete what is no longer in git")))
+                            .child(div().text_xs().text_color(muted).child(selectable("·")))
                             .child(
                                 h_flex()
                                     .text_xs()
-                                    .child(div().text_color(theme.danger).child(format!("− To delete {components}")))
+                                    .child(
+                                        div()
+                                            .text_color(theme.danger)
+                                            .child(selectable(format!("− To delete {components}"))),
+                                    )
                                     .child(
                                         div()
                                             .text_color(muted)
-                                            .child(format!(": {}", crate::plural::count(n, "resource"))),
+                                            .child(selectable(format!(": {}", crate::plural::count(n, "resource")))),
                                     ),
                             )
                             .when(!losses.is_empty(), |h| {
@@ -592,7 +615,7 @@ impl ArgoView {
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(violet)
-                                        .child("with data"),
+                                        .child(selectable("with data")),
                                 )
                             }),
                     )
@@ -626,7 +649,7 @@ impl ArgoView {
                             .border_1()
                             .border_color(theme.warning)
                             .text_color(theme.warning)
-                            .child("changed"),
+                            .child(selectable("changed")),
                     )
                 }),
         );
@@ -652,8 +675,8 @@ impl ArgoView {
                     .child(
                         div()
                             .flex_1()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                            .child(div().text_xs().text_color(muted).child(more)),
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable(label)))
+                            .child(div().text_xs().text_color(muted).child(selectable(more))),
                     )
             };
             let suffix = |name: &str, on: bool| if on { format!("{name} (on in its spec)") } else { name.to_string() };
@@ -681,7 +704,7 @@ impl ArgoView {
                                 .text_xs()
                                 .text_color(theme.warning)
                                 .child(Icon::new(Lucide::TriangleAlert).size_3p5())
-                                .child("No hook runs: a migration or a secret refresh is skipped."),
+                                .child(selectable("No hook runs: a migration or a secret refresh is skipped.")),
                         )
                     })
                     .child(
@@ -709,10 +732,10 @@ impl ArgoView {
                                     .on_click(set(|o, v| o.replace = v)),
                             ),
                     )
-                    .child(div().text_xs().text_color(muted).child(
+                    .child(div().text_xs().text_color(muted).child(selectable(
                         "Force deletes and creates again what can't be patched; Replace uses kubectl replace instead \
                          of apply; server-side apply lets the API server merge.",
-                    )),
+                    ))),
             );
         }
 
@@ -739,9 +762,9 @@ impl ArgoView {
                         .flex_1()
                         .flex_wrap()
                         .gap_1()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Undo:"))
-                        .child(undo)
-                        .when(opts.prune && !c.pruned.is_empty(), |h| h.child("Not what Prune deleted.")),
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable("Undo:")))
+                        .child(selectable(undo))
+                        .when(opts.prune && !c.pruned.is_empty(), |h| h.child(selectable("Not what Prune deleted."))),
                 ),
         );
         body.into_any_element()
@@ -786,9 +809,9 @@ impl ArgoView {
                     .flex_wrap()
                     .text_sm()
                     .when(deleting, |h| h.text_color(theme.danger))
-                    .child("Type")
-                    .child(div().font_weight(FontWeight::BOLD).child(word))
-                    .child(what)
+                    .child(selectable("Type"))
+                    .child(div().font_weight(FontWeight::BOLD).child(selectable(word)))
+                    .child(selectable(what))
                     .child(div().w(px(160.)).child(Input::new(input).small()))
                     .into_any_element()
             }
@@ -823,13 +846,19 @@ impl ArgoView {
                             theme.danger
                         }),
                     )
-                    .child(div().flex_1().child(text))
+                    .child(div().flex_1().child(selectable(text)))
             }))
             .children(guard)
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().text_xs().text_color(muted).when(c.is_none(), |d| d.child("Reading…")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .when(c.is_none(), |d| d.child(selectable("Reading…"))),
+                    )
                     .child(
                         Button::new("argo-popup-cancel")
                             .outline()

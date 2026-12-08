@@ -402,7 +402,7 @@ fn clipped_list(items: Vec<String>, max: usize, cx: &App) -> Div {
                 .map(|i| div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(mono(i, cx))),
         )
         .when(more > 0, |d| {
-            d.child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("+{more} more")))
+            d.child(div().text_xs().text_color(cx.theme().muted_foreground).child(selectable(format!("+{more} more"))))
         })
 }
 
@@ -594,7 +594,7 @@ fn references_card(ctx: &Ctx, cx: &App) -> AnyElement {
                     .child(div().text_xs().child(selectable(kind.clone())))
                     .children(names.iter().take(3).map(|n| div().pl_2().child(ctx.link(n.clone(), kind, n, cx))))
                     .when(more > 0, |d| {
-                        d.child(div().pl_2().text_xs().text_color(muted).child(format!("+{more} more")))
+                        d.child(div().pl_2().text_xs().text_color(muted).child(selectable(format!("+{more} more"))))
                     }),
             );
         }
@@ -682,7 +682,7 @@ fn diagnosis(ctx: &Ctx, cx: &App) -> Option<Div> {
                 h_flex()
                     .gap_2()
                     .child(Icon::new(Lucide::Stethoscope).text_color(theme.danger))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Diagnosis"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable("Diagnosis")))
                     .child(div().flex_1())
                     .child(investigate),
             )
@@ -825,11 +825,10 @@ fn generic_section(title: &str, v: Option<&Value>, cx: &App) -> AnyElement {
         }))
         .when(more > 0, |d| {
             d.child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("… {more} more {} in YAML", crate::plural::pick(more, "field", "fields"))),
+                div().pt_1().text_xs().text_color(muted).child(selectable(format!(
+                    "… {more} more {} in YAML",
+                    crate::plural::pick(more, "field", "fields")
+                ))),
             )
         })
         .into_any_element()

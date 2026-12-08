@@ -1,5 +1,6 @@
 //! Chat with the in-app assistant. Tool calls are shown as they happen.
 
+use crate::ui::selectable::selectable;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
@@ -187,8 +188,8 @@ impl AssistantView {
             .text_color(theme.muted_foreground)
             .cursor_pointer()
             .child(Icon::new(if unfolded { Lucide::ChevronDown } else { Lucide::ChevronRight }).size_3())
-            .child(div().flex_none().child(used))
-            .when(!unfolded, |d| d.child(div().flex_1().min_w_0().truncate().child(names.join(", "))))
+            .child(div().flex_none().child(selectable(used)))
+            .when(!unfolded, |d| d.child(div().flex_1().min_w_0().truncate().child(selectable(names.join(", ")))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.open_groups.remove(&group) {
                     this.open_groups.insert(group);
@@ -229,8 +230,15 @@ impl AssistantView {
                     .text_color(theme.muted_foreground)
                     .child(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).size_3()),
             })
-            .child(div().flex_none().child(tool_title(name)))
-            .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(tool_detail(args)))
+            .child(div().flex_none().child(selectable(tool_title(name))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(selectable(tool_detail(args))),
+            )
             .when(result.is_some(), |d| {
                 d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     if !this.open.remove(&key) {
@@ -251,7 +259,9 @@ impl AssistantView {
                         .bg(theme.secondary)
                         .font_family(theme.mono_font_family.clone())
                         .text_xs()
-                        .children(result.lines().take(60).map(|l| div().whitespace_nowrap().child(l.to_string()))),
+                        .children(
+                            result.lines().take(60).map(|l| div().whitespace_nowrap().child(selectable(l.to_string()))),
+                        ),
                 )
             })
             .into_any_element()
@@ -326,19 +336,19 @@ impl AssistantView {
             .max_w(px(680.))
             .p_8()
             .gap_4()
-            .child(h_flex().gap_3().child(Icon::new(Lucide::Sparkles).size_8().text_color(theme.blue)).child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Ask your clusters")))
-            .child(div().text_color(muted).child(
+            .child(h_flex().gap_3().child(Icon::new(Lucide::Sparkles).size_8().text_color(theme.blue)).child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(selectable("Ask your clusters"))))
+            .child(div().text_color(muted).child(selectable(
                 "The assistant is Claude, working through Recouvrance's own tools as the agent \"Claude\": read-only and never Secrets \
                  to start with, and every call is checked against its rules and shown in Agents → Activity. Change its rules there to allow more.",
-            ))
-            .child(div().text_sm().child(
+            )))
+            .child(div().text_sm().child(selectable(
                 "No API key needed: install Claude Code (claude.com/claude-code) and log in once with `claude`; \
                  Recouvrance then uses your subscription. It is detected automatically.",
-            ))
-            .child(div().text_sm().text_color(theme.warning).child(
+            )))
+            .child(div().text_sm().text_color(theme.warning).child(selectable(
                 "Like any Claude chat, what the assistant reads from your clusters (resource lists, events, logs) goes to Anthropic.",
-            ))
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Or use an Anthropic API key (optional)"))
+            )))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable("Or use an Anthropic API key (optional)")))
             .child(
                 h_flex()
                     .gap_2()
@@ -350,11 +360,11 @@ impl AssistantView {
                         cx.notify();
                     }))),
             )
-            .children(self.setup_error.clone().map(|e| div().text_sm().text_color(theme.danger).child(e)))
-            .child(div().text_xs().text_color(muted).child(format!(
+            .children(self.setup_error.clone().map(|e| div().text_sm().text_color(theme.danger).child(selectable(e))))
+            .child(div().text_xs().text_color(muted).child(selectable(format!(
                 "Stored in {} (readable only by you). ANTHROPIC_API_KEY works too.",
                 crate::paths::shown_config("anthropic-key")
-            )))
+            ))))
             .into_any_element()
     }
 }
@@ -388,12 +398,12 @@ impl Render for AssistantView {
                                 .rounded_lg()
                                 .bg(theme.blue.opacity(0.12))
                                 .text_sm()
-                                .child(q.clone()),
+                                .child(selectable(q.clone())),
                         )
                         .into_any_element(),
                 ),
                 Entry::Error(m) => {
-                    rows.push(div().text_sm().text_color(theme.danger).child(m.clone()).into_any_element());
+                    rows.push(div().text_sm().text_color(theme.danger).child(selectable(m.clone())).into_any_element());
                 }
                 Entry::Assistant(steps) => {
                     let mut col = v_flex().gap_3();
@@ -428,7 +438,8 @@ impl Render for AssistantView {
                     }
                     if self.busy && ei + 1 == self.entries.len() {
                         let secs = self.started.map_or(0, |t| t.elapsed().as_secs());
-                        col = col.child(div().text_sm().text_color(muted).child(format!("Thinking… {secs}s")));
+                        col = col
+                            .child(div().text_sm().text_color(muted).child(selectable(format!("Thinking… {secs}s"))));
                     }
                     rows.push(col.into_any_element());
                 }
@@ -447,7 +458,7 @@ impl Render for AssistantView {
                         h_flex()
                             .gap_3()
                             .child(Icon::new(Lucide::Sparkles).size_5().text_color(theme.blue))
-                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Assistant"))
+                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable("Assistant")))
                             .child(div().flex_1())
                             .child(
                                 Button::new("new-chat")
@@ -484,11 +495,11 @@ impl Render for AssistantView {
                             }),
                     )
                     // What the model is told: the clusters, namespaces and the page on screen.
-                    .child(div().text_xs().text_color(muted).child(format!(
+                    .child(div().text_xs().text_color(muted).child(selectable(format!(
                         "{} · as agent \"{}\" · {via}",
                         self.scope,
                         assistant::AGENT_NAME
-                    ))),
+                    )))),
             )
             .child(
                 div().flex_1().min_h_0().child(
@@ -507,7 +518,7 @@ impl Render for AssistantView {
                                 .gap_4()
                                 .when(self.entries.is_empty(), |d| {
                                     let docked = self.docked.then_some(ON_SCREEN);
-                                    d.child(div().text_sm().text_color(muted).child("Try:")).children(
+                                    d.child(div().text_sm().text_color(muted).child(selectable("Try:"))).children(
                                         docked.iter().chain(SUGGESTIONS.iter()).enumerate().map(|(i, s)| {
                                             let q = s.to_string();
                                             Button::new(("suggest", i))

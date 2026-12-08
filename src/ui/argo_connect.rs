@@ -4,6 +4,7 @@
 //! `k8s::argo::connect`). Closing the dialog stops whatever it was waiting for, the browser's
 //! answer included.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -45,7 +46,7 @@ pub fn open(reconnect: Option<(String, bool)>, window: &mut Window, cx: &mut App
     window.open_dialog(cx, move |dialog, _, _| {
         // Enter belongs to the field it is pressed in (Next, Sign in, Use the token): the
         // dialog's own Enter would close it first. Escape still closes it.
-        dialog.title("Connect to Argo CD").w(px(600.)).on_ok(|_, _, _| false).child(view.clone())
+        dialog.title(selectable("Connect to Argo CD")).w(px(600.)).on_ok(|_, _, _| false).child(view.clone())
     });
     // After the dialog took the focus for itself on opening (from the palette too).
     focus.focus(window, cx);
@@ -268,10 +269,10 @@ impl ConnectArgo {
     fn methods(&self, server: &Server, sign_in: &SignIn, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let busy = self.busy.is_some();
-        let heading = |t: &str| div().pt_2().text_sm().font_weight(FontWeight::MEDIUM).child(t.to_string());
+        let heading = |t: &str| div().pt_2().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(t.to_string()));
         v_flex()
             .gap_1()
-            .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+            .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(format!(
                 "{} signs in with {}.",
                 server.base,
                 match (&sign_in.sso, sign_in.password) {
@@ -280,7 +281,7 @@ impl ConnectArgo {
                     (None, true) => "a local account, or a token".to_string(),
                     (None, false) => "a token".to_string(),
                 }
-            )))
+            ))))
             .when_some(sign_in.sso.as_ref(), |d, sso| {
                 d.child(
                     div().debug_selector(|| "argo-connect-sso".into()).child(
@@ -353,10 +354,10 @@ impl Render for ConnectArgo {
             .when_some(server.filter(|_| self.done.is_none()), |d, (server, sign_in)| {
                 d.child(self.methods(&server, &sign_in, cx))
             })
-            .children(self.busy.clone().map(|b| div().text_sm().text_color(theme.muted_foreground).child(b)))
-            .children(self.error.clone().map(|e| div().id("argo-connect-error").text_sm().text_color(theme.danger).child(e)))
+            .children(self.busy.clone().map(|b| div().text_sm().text_color(theme.muted_foreground).child(selectable(b))))
+            .children(self.error.clone().map(|e| div().id("argo-connect-error").text_sm().text_color(theme.danger).child(selectable(e))))
             .when_some(self.done.clone(), |d, done| {
-                d.child(div().id("argo-connect-done").text_sm().text_color(theme.success).child(done)).child(
+                d.child(div().id("argo-connect-done").text_sm().text_color(theme.success).child(selectable(done))).child(
                     h_flex().justify_end().child(
                         Button::new("argo-connect-close")
                             .small()
@@ -366,10 +367,10 @@ impl Render for ConnectArgo {
                     ),
                 )
             })
-            .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+            .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(format!(
                 "The token is kept in {}, readable only by you, and sent to that server only. A password is never kept.",
                 crate::paths::shown_config("argocd-api-tokens.json")
-            )))
+            ))))
     }
 }
 

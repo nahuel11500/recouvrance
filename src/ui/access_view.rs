@@ -1,6 +1,7 @@
 //! "My access": what the current user may do in a namespace, per the API server
 //! (like `kubectl auth can-i --list`).
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -234,8 +235,13 @@ impl AccessView {
                 h_flex()
                     .gap_2()
                     .child(Icon::new(Lucide::Users).text_color(theme.blue))
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Who can…"))
-                    .child(div().text_xs().text_color(muted).child("from Roles, ClusterRoles and their bindings")),
+                    .child(div().font_weight(FontWeight::MEDIUM).child(selectable("Who can…")))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(selectable("from Roles, ClusterRoles and their bindings")),
+                    ),
             )
             .child(
                 h_flex()
@@ -257,15 +263,17 @@ impl AccessView {
                     .as_ref()
                     .and_then(|r| r.as_ref().ok())
                     .and_then(|(_, note)| note.clone())
-                    .map(|note| div().text_xs().text_color(theme.warning).child(note)),
+                    .map(|note| div().text_xs().text_color(theme.warning).child(selectable(note))),
             )
             .children(self.who.as_ref().map(|r| {
                 match r {
-                    Err(e) => div().text_sm().text_color(theme.danger).child(e.clone()).into_any_element(),
+                    Err(e) => div().text_sm().text_color(theme.danger).child(selectable(e.clone())).into_any_element(),
                     Ok((g, _)) if g.is_empty() => div()
                         .text_sm()
                         .text_color(muted)
-                        .child("Nobody, through RBAC bindings (cluster admins via system:masters are not listed).")
+                        .child(selectable(
+                            "Nobody, through RBAC bindings (cluster admins via system:masters are not listed).",
+                        ))
                         .into_any_element(),
                     Ok((grants, _)) => v_flex()
                         .id("who-results")
@@ -279,10 +287,10 @@ impl AccessView {
                                 .text_color(muted)
                                 .border_b_1()
                                 .border_color(theme.border)
-                                .child(div().w(px(130.)).child("Kind"))
-                                .child(div().w(px(300.)).child("Subject"))
-                                .child(div().w(px(330.)).child("Through"))
-                                .child(div().flex_1().child("Where")),
+                                .child(div().w(px(130.)).child(selectable("Kind")))
+                                .child(div().w(px(300.)).child(selectable("Subject")))
+                                .child(div().w(px(330.)).child(selectable("Through")))
+                                .child(div().flex_1().child(selectable("Where"))),
                         )
                         .children(grants.iter().map(|g| {
                             h_flex()
@@ -291,14 +299,19 @@ impl AccessView {
                                 .text_sm()
                                 .border_b_1()
                                 .border_color(theme.border)
-                                .child(div().w(px(130.)).child(g.subject_kind.clone()))
-                                .child(div().w(px(300.)).child(format!(
+                                .child(div().w(px(130.)).child(selectable(g.subject_kind.clone())))
+                                .child(div().w(px(300.)).child(selectable(format!(
                                     "{}{}",
                                     g.subject_ns.as_ref().map_or_default(|n| format!("{n}/")),
                                     g.subject
-                                )))
-                                .child(div().w(px(330.)).text_xs().child(format!("{} → {}", g.binding, g.role)))
-                                .child(div().flex_1().text_xs().text_color(muted).child(format!(
+                                ))))
+                                .child(
+                                    div()
+                                        .w(px(330.))
+                                        .text_xs()
+                                        .child(selectable(format!("{} → {}", g.binding, g.role))),
+                                )
+                                .child(div().flex_1().text_xs().text_color(muted).child(selectable(format!(
                                     "{}{}",
                                     g.scope.clone().unwrap_or_else(|| "every namespace".into()),
                                     if g.names.is_empty() {
@@ -306,7 +319,7 @@ impl AccessView {
                                     } else {
                                         format!(" · only {}", g.names.join(", "))
                                     }
-                                )))
+                                ))))
                         }))
                         .into_any_element(),
                 }
@@ -327,8 +340,8 @@ impl Render for AccessView {
             format!("{} · namespace {} · as the API server sees your kubeconfig user", self.context, self.namespace);
         let header = page_header(Lucide::KeyRound, Some(theme.blue), "My access", subtitle, cx);
         let body: AnyElement = match &self.rules {
-            None => div().text_color(muted).child("Asking the API server…").into_any_element(),
-            Some(Err(e)) => div().text_color(theme.danger).child(e.clone()).into_any_element(),
+            None => div().text_color(muted).child(selectable("Asking the API server…")).into_any_element(),
+            Some(Err(e)) => div().text_color(theme.danger).child(selectable(e.clone())).into_any_element(),
             Some(Ok(rules)) => v_flex()
                 .id("access-rules")
                 .flex_1()
@@ -342,8 +355,8 @@ impl Render for AccessView {
                         .text_color(muted)
                         .border_b_1()
                         .border_color(theme.border)
-                        .child(div().w(px(300.)).child("Can I…"))
-                        .children(VERBS.iter().map(|v| div().w(px(70.)).child(v.to_string()))),
+                        .child(div().w(px(300.)).child(selectable("Can I…")))
+                        .children(VERBS.iter().map(|v| div().w(px(70.)).child(selectable(v.to_string())))),
                 )
                 .children(RESOURCES.iter().map(|res| {
                     h_flex()
@@ -356,7 +369,7 @@ impl Render for AccessView {
                                 .w(px(300.))
                                 .font_family(theme.mono_font_family.clone())
                                 .text_xs()
-                                .child(res.to_string()),
+                                .child(selectable(res.to_string())),
                         )
                         .children(VERBS.iter().map(|v| {
                             let ok = allows(rules, v, res);
@@ -375,7 +388,7 @@ impl Render for AccessView {
                         .pb_2()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Rules as the API server returns them"),
+                        .child(selectable("Rules as the API server returns them")),
                 )
                 .child(
                     h_flex()
@@ -385,9 +398,9 @@ impl Render for AccessView {
                         .text_color(muted)
                         .border_b_1()
                         .border_color(theme.border)
-                        .child(div().w(px(320.)).child("Verbs"))
-                        .child(div().flex_1().child("Resources"))
-                        .child(div().w(px(240.)).child("Only these names")),
+                        .child(div().w(px(320.)).child(selectable("Verbs")))
+                        .child(div().flex_1().child(selectable("Resources")))
+                        .child(div().w(px(240.)).child(selectable("Only these names"))),
                 )
                 .children(rules.iter().map(|(verbs, resources, names)| {
                     h_flex()
@@ -404,16 +417,20 @@ impl Render for AccessView {
                                 .text_xs()
                                 .bg(verb_color(v).opacity(0.12))
                                 .text_color(verb_color(v))
-                                .child(v.clone())
+                                .child(selectable(v.clone()))
                         })))
                         .child(div().flex_1().min_w_0().font_family(theme.mono_font_family.clone()).text_xs().child(
-                            if resources.is_empty() { "(non-resource URLs)".to_string() } else { resources.join(", ") },
+                            selectable(if resources.is_empty() {
+                                "(non-resource URLs)".to_string()
+                            } else {
+                                resources.join(", ")
+                            }),
                         ))
-                        .child(div().w(px(240.)).text_xs().text_color(muted).child(if names.is_empty() {
+                        .child(div().w(px(240.)).text_xs().text_color(muted).child(selectable(if names.is_empty() {
                             "any".to_string()
                         } else {
                             names.join(", ")
-                        }))
+                        })))
                 }))
                 .into_any_element(),
         };
@@ -424,9 +441,9 @@ impl Render for AccessView {
             .child(header)
             .child(self.render_who(cx))
             .when(matches!(&self.rules, Some(Ok(r)) if full_access(r)), |d| {
-                d.child(div().text_sm().text_color(theme.warning).child("You have full access (* on *) here: Recouvrance's write mode and protected contexts are your safety net."))
+                d.child(div().text_sm().text_color(theme.warning).child(selectable("You have full access (* on *) here: Recouvrance's write mode and protected contexts are your safety net.")))
             })
-            .children(self.incomplete.clone().map(|note| div().text_sm().text_color(theme.warning).child(note)))
+            .children(self.incomplete.clone().map(|note| div().text_sm().text_color(theme.warning).child(selectable(note))))
             .child(body)
     }
 }

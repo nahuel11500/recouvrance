@@ -201,7 +201,7 @@ impl ArgoView {
         let title = h_flex()
             .items_center()
             .gap_2()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("SYNC"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(selectable("SYNC")))
             .child(div().flex_1())
             .when(c.last_sync.is_some(), |h| h.child(self.sync_dialog_button(running, cx)));
         // The last sync, when none runs: while one does, the phases say more.
@@ -219,10 +219,10 @@ impl ArgoView {
                 .font_weight(FontWeight::BOLD)
                 .text_color(run_color(l.tone, cx))
                 .children(icon.map(|i| Icon::new(i).size_4()))
-                .child(l.phase.clone());
+                .child(selectable(l.phase.clone()));
             let mut rest: Vec<Div> = Vec::new();
             if let Some(t) = l.finished.or(l.started) {
-                rest.push(div().child(format!("{} ago", span_text(now.as_second() - t.as_second()))));
+                rest.push(div().child(selectable(format!("{} ago", span_text(now.as_second() - t.as_second())))));
             }
             if let Some(by) = &l.by {
                 rest.push(div().min_w_0().child(selectable(format!("by {by}"))));
@@ -234,18 +234,20 @@ impl ArgoView {
                         .child(
                             div()
                                 .when(l.tone == Tone::Bad, |d| d.text_color(theme.danger))
-                                .child(format!("took {}", clock(secs))),
+                                .child(selectable(format!("took {}", clock(secs)))),
                         )
-                        .child(usual),
+                        .child(selectable(usual)),
                 );
             }
             if let Some((n, total)) = l.selective {
-                rest.push(div().child(format!("selective: {n} of {}", crate::plural::count(total, "resource"))));
+                rest.push(
+                    div().child(selectable(format!("selective: {n} of {}", crate::plural::count(total, "resource")))),
+                );
             }
             let mut value =
                 h_flex().flex_wrap().items_center().gap_x_2().gap_y_1().min_w_0().text_color(muted).child(result);
             for item in rest {
-                value = value.child(div().opacity(0.5).child("·")).child(item);
+                value = value.child(div().opacity(0.5).child(selectable("·"))).child(item);
             }
             // Argo CD says the same of every sync that went well: only another message is shown.
             let message = l.message.clone().filter(|_| l.tone != Tone::Good);
@@ -287,7 +289,7 @@ impl ArgoView {
                     .text_size(px(WORD_PX))
                     .font_weight(FontWeight::BOLD)
                     .text_color(word_color)
-                    .child(s.sync.clone()),
+                    .child(selectable(s.sync.clone())),
             );
         // A sync running tints the card blue; else Argo CD's own word on it.
         let frame =
@@ -350,17 +352,17 @@ impl ArgoView {
             let wave = c.sync_waves.as_ref().and_then(|x| x.current()).map(|x| super::waves::capital(&x.name));
             out.push(
                 line(Lucide::Timer, theme.blue)
-                    .children(wave.map(|x| div().font_weight(FontWeight::SEMIBOLD).child(format!("{x} ·"))))
-                    .child(if c.sync_waves.as_ref().is_some_and(|x| x.current.is_some()) {
+                    .children(wave.map(|x| div().font_weight(FontWeight::SEMIBOLD).child(selectable(format!("{x} ·")))))
+                    .child(selectable(if c.sync_waves.as_ref().is_some_and(|x| x.current.is_some()) {
                         "waiting for"
                     } else {
                         "Waiting for"
-                    })
+                    }))
                     .child(bold(w.res.name.clone()))
                     .children(more)
-                    .child(to)
+                    .child(selectable(to))
                     .when(rolling > 0, |h| {
-                        h.child(format!("· {} rolling out", crate::plural::count(rolling, "workload")))
+                        h.child(selectable(format!("· {} rolling out", crate::plural::count(rolling, "workload"))))
                     }),
             );
         }
@@ -383,7 +385,7 @@ impl ArgoView {
             out.push(
                 line(Lucide::TriangleAlert, theme.danger)
                     .child(bold(below.clone()))
-                    .child(div().text_color(muted).child("see Problems")),
+                    .child(div().text_color(muted).child(selectable("see Problems"))),
             );
         }
         out
@@ -415,7 +417,12 @@ impl ArgoView {
                         .gap_1()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(div().font_weight(FontWeight::BOLD).text_color(theme.foreground).child(clock(took)))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.foreground)
+                                .child(selectable(clock(took))),
+                        )
                         .children(p.usual.map(|u| format!("· usually {}", about(u)))),
                 )
         });
@@ -431,7 +438,7 @@ impl ArgoView {
         let muted = theme.muted_foreground;
         let h = &c.history;
         if h.dots.is_empty() {
-            return card_row("History", div().text_color(muted).child("No deployment yet."), cx);
+            return card_row("History", div().text_color(muted).child(selectable("No deployment yet.")), cx);
         }
         let all = detail_button("argo-dash-history", "All syncs")
             .on_click(cx.listener(|this, _, window, cx| this.open_detail(Detail::History, window, cx)));
@@ -475,18 +482,20 @@ impl ArgoView {
                         .items_baseline()
                         .gap_1p5()
                         .flex_wrap()
-                        .child(div().text_2xl().font_weight(FontWeight::BOLD).child(h.succeeded.to_string()))
-                        .child(div().text_color(muted).child(if h.succeeded == 1 {
+                        .child(
+                            div().text_2xl().font_weight(FontWeight::BOLD).child(selectable(h.succeeded.to_string())),
+                        )
+                        .child(div().text_color(muted).child(selectable(if h.succeeded == 1 {
                             "deployment"
                         } else {
                             "deployments"
-                        }))
+                        })))
                         .when(h.failed > 0, |v| {
                             v.child(
                                 div()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.danger)
-                                    .child(format!("· {} failed", h.failed)),
+                                    .child(selectable(format!("· {} failed", h.failed))),
                             )
                             .when(h.seen_failed > 0, |v| {
                                 let seen = if h.seen_failed == h.failed {
@@ -494,7 +503,7 @@ impl ArgoView {
                                 } else {
                                     format!("({} seen by this app)", h.seen_failed)
                                 };
-                                v.child(div().text_sm().text_color(muted).child(seen))
+                                v.child(div().text_sm().text_color(muted).child(selectable(seen)))
                             })
                         }),
                 )
@@ -523,14 +532,17 @@ impl ArgoView {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(cx.theme().muted_foreground)
-                        .child("SYNC DIFF"),
+                        .child(selectable("SYNC DIFF")),
                 )
                 .child(div().flex_1())
         };
         // A list's copy holds no resources: what differs isn't known, only that something does.
         if total == 0 && c.note.is_some() && c.summary.sync != "Synced" {
             return frame_toned(None, cx).child(title(cx)).child(
-                div().text_sm().text_color(muted).child(format!("{}: what differs wasn't read.", c.summary.sync)),
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(selectable(format!("{}: what differs wasn't read.", c.summary.sync))),
             );
         }
         if total == 0 && c.components.is_empty() {
@@ -538,8 +550,19 @@ impl ArgoView {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().text_lg().font_weight(FontWeight::BOLD).text_color(theme.success).child("In sync"))
-                    .child(div().text_sm().text_color(muted).child("Nothing to sync: the cluster matches git.")),
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.success)
+                            .child(selectable("In sync")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(selectable("Nothing to sync: the cluster matches git.")),
+                    ),
             );
         }
         let lines = &c.components;
@@ -579,15 +602,19 @@ impl ArgoView {
                                 .text_lg()
                                 .font_weight(FontWeight::EXTRA_BOLD)
                                 .font_family(theme.mono_font_family.clone())
-                                .child(sign.to_string()),
+                                .child(selectable(sign.to_string())),
                         )
-                        .child(div().text_sm().child(name.to_uppercase()))
-                        .child(div().text_base().child(rows.len().to_string()))
+                        .child(div().text_sm().child(selectable(name.to_uppercase())))
+                        .child(div().text_base().child(selectable(rows.len().to_string())))
                         .when_some(extra, |h, e| {
-                            h.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("· {e}")))
+                            h.child(
+                                div().text_sm().font_weight(FontWeight::SEMIBOLD).child(selectable(format!("· {e}"))),
+                            )
                         }),
                 )
-                .when(rows.is_empty(), |v| v.child(div().text_sm().text_color(theme.muted_foreground).child("Nothing")))
+                .when(rows.is_empty(), |v| {
+                    v.child(div().text_sm().text_color(theme.muted_foreground).child(selectable("Nothing")))
+                })
                 .when(!rows.is_empty(), |v| {
                     v.child(scroll_list(
                         v_flex().id(SharedString::from(format!("argo-dash-diff-col-{name}"))).children(
@@ -614,9 +641,11 @@ impl ArgoView {
         let mut summary = Vec::new();
         for (k, sign, word, color) in counts.iter().filter(|(k, ..)| *k > 0) {
             if !summary.is_empty() {
-                summary.push(div().text_color(muted).child("·"));
+                summary.push(div().text_color(muted).child(selectable("·")));
             }
-            summary.push(div().text_color(*color).font_weight(FontWeight::BOLD).child(format!("{sign} {k} {word}")));
+            summary.push(
+                div().text_color(*color).font_weight(FontWeight::BOLD).child(selectable(format!("{sign} {k} {word}"))),
+            );
         }
         frame_toned(None, cx)
             .gap(px(10.))
@@ -636,13 +665,13 @@ impl ArgoView {
                                     .font_weight(FontWeight::BOLD)
                                     .line_height(relative(1.))
                                     .text_color(theme.warning)
-                                    .child(n.to_string()),
+                                    .child(selectable(n.to_string())),
                             )
-                            .child(div().text_base().text_color(muted).child(if n == 1 {
+                            .child(div().text_base().text_color(muted).child(selectable(if n == 1 {
                                 "change"
                             } else {
                                 "changes"
-                            })),
+                            }))),
                     )
                     .child(
                         states_bar(
@@ -679,7 +708,7 @@ impl ArgoView {
                         )),
                 )
             })
-            .when(lines.is_empty(), |v| v.child(div().text_sm().text_color(muted).child(c.diff.text())))
+            .when(lines.is_empty(), |v| v.child(div().text_sm().text_color(muted).child(selectable(c.diff.text()))))
     }
 
     /// The pods: their count in big beside a check, then only the exceptions, each a button
@@ -698,7 +727,10 @@ impl ArgoView {
         let frame = frame_toned(None, cx).px_4().py_3().gap(px(10.)).child(head("Pods", open, cx));
         if !c.problems.from_tree {
             return frame.child(
-                div().text_sm().text_color(muted).child("The pods weren't read: the resource tree couldn't be."),
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(selectable("The pods weren't read: the resource tree couldn't be.")),
             );
         }
         let exception =
@@ -749,7 +781,7 @@ impl ArgoView {
         let frame = frame_toned(None, cx).px_4().py_3().gap(px(10.)).child(head("Jobs", open, cx));
         let sorted = crons(c);
         if sorted.is_empty() {
-            return frame.child(div().text_sm().text_color(muted).child("No CronJob."));
+            return frame.child(div().text_sm().text_color(muted).child(selectable("No CronJob.")));
         }
         let count = |s: CronState| sorted.iter().filter(|(_, x)| *x == s).count();
         // Each count opens the Jobs dialog: on Failed for the failed ones, else on those that
@@ -771,7 +803,7 @@ impl ArgoView {
                         .cursor_pointer()
                         .hover(Styled::underline)
                         .child(Icon::new(icon).size_4())
-                        .child(format!("{n} {}", state_word(s)))
+                        .child(selectable(format!("{n} {}", state_word(s))))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.open_detail_tab(Detail::Jobs, tab, window, cx)),
                         )
@@ -840,7 +872,9 @@ impl ArgoView {
                     .min_w_0()
                     .gap(px(7.))
                     .child(Icon::new(icon).size_4().flex_none().text_color(color))
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(n.res.name.clone())),
+                    .child(
+                        div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(selectable(n.res.name.clone())),
+                    ),
             )
             .child(
                 div()
@@ -849,7 +883,7 @@ impl ArgoView {
                     .min_w_0()
                     .truncate()
                     .text_color(muted)
-                    .child(spec.map_or_else(String::new, |s| s.schedule.clone())),
+                    .child(selectable(spec.map_or_else(String::new, |s| s.schedule.clone()))),
             )
             .child(
                 h_flex()
@@ -983,7 +1017,7 @@ fn head(title: &str, button: impl IntoElement, cx: &App) -> Div {
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
-                .child(title.to_uppercase()),
+                .child(selectable(title.to_uppercase())),
         )
         .child(div().flex_1())
         .child(button)
@@ -997,9 +1031,13 @@ fn big_count(n: usize, noun: &str, calm: Option<&str>, cx: &App) -> Div {
         .items_baseline()
         .gap_2()
         .child(
-            div().text_size(px(COUNT_PX)).font_weight(FontWeight::BOLD).line_height(relative(1.)).child(n.to_string()),
+            div()
+                .text_size(px(COUNT_PX))
+                .font_weight(FontWeight::BOLD)
+                .line_height(relative(1.))
+                .child(selectable(n.to_string())),
         )
-        .child(div().text_base().text_color(theme.muted_foreground).child(noun.to_string()))
+        .child(div().text_base().text_color(theme.muted_foreground).child(selectable(noun.to_string())))
         .child(
             h_flex()
                 .self_center()
@@ -1032,8 +1070,8 @@ fn exception_button(id: &'static str, icon: Lucide, color: Hsla, label: String, 
         .cursor_pointer()
         .hover(|s| s.bg(color.opacity(0.08)))
         .child(Icon::new(icon).size_3p5())
-        .child(label)
-        .child(div().text_xs().opacity(0.8).child("↗"))
+        .child(selectable(label))
+        .child(div().text_xs().opacity(0.8).child(selectable("↗")))
 }
 
 /// The runs the cluster still keeps of the CronJob `cron` (its Jobs, oldest first), the last
@@ -1078,7 +1116,7 @@ fn card_row(label: &str, value: impl IntoElement, cx: &App) -> Div {
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted_foreground)
-                .child(label.to_uppercase()),
+                .child(selectable(label.to_uppercase())),
         )
         .child(div().flex_1().min_w_0().child(value))
 }
@@ -1154,7 +1192,7 @@ pub(super) fn change_row(l: &Line, cx: &App) -> Div {
         .child(
             v_flex()
                 .min_w_0()
-                .child(div().font_weight(FontWeight::BOLD).truncate().child(l.name.clone()))
+                .child(div().font_weight(FontWeight::BOLD).truncate().child(selectable(l.name.clone())))
                 .when(!under.is_empty(), |v| {
                     v.child(div().text_sm().text_color(muted).truncate().child(selectable(under)))
                 }),

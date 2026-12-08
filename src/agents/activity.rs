@@ -1,6 +1,7 @@
 //! The activity log of agent calls: grouped into tasks, repeats folded, filtered,
 //! with older calls read back from the log on disk.
 
+use crate::ui::selectable::selectable;
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
@@ -409,15 +410,15 @@ fn render_item(item: &Item, ix: usize, view: &WeakEntity<AgentsView>, cx: &App) 
             .text_xs()
             .on_click(toggle(key))
             .child(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).size_3().text_color(muted))
-            .child(div().w(px(60.)).flex_shrink_0().text_color(muted).child(fmt_time(e.time)))
-            .child(div().w(px(70.)).flex_shrink_0().text_color(color).child(format!("{:?}", e.decision)))
+            .child(div().w(px(60.)).flex_shrink_0().text_color(muted).child(selectable(fmt_time(e.time))))
+            .child(div().w(px(70.)).flex_shrink_0().text_color(color).child(selectable(format!("{:?}", e.decision))))
             .child(
                 h_flex()
                     .w(px(130.))
                     .flex_shrink_0()
                     .gap_1()
                     .when(writes(e), |d| d.text_color(theme.warning))
-                    .child(e.tool.clone())
+                    .child(selectable(e.tool.clone()))
                     // It returned Secret values: the detail says which.
                     .when(!e.revealed.is_empty(), |d| {
                         d.child(Icon::new(Lucide::Eye).size_3().text_color(theme.warning))
@@ -428,7 +429,7 @@ fn render_item(item: &Item, ix: usize, view: &WeakEntity<AgentsView>, cx: &App) 
                     .w(px(36.))
                     .flex_shrink_0()
                     .text_color(theme.blue)
-                    .when(calls.len() > 1, |d| d.child(format!("×{}", calls.len()))),
+                    .when(calls.len() > 1, |d| d.child(selectable(format!("×{}", calls.len())))),
             )
             // As the page narrows (the assistant dock open), the result beside the call gives up
             // room twice as readily as the call, which keeps at least 120px (#749).
@@ -440,7 +441,7 @@ fn render_item(item: &Item, ix: usize, view: &WeakEntity<AgentsView>, cx: &App) 
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .child(call_text(e, with_context)),
+                    .child(selectable(call_text(e, with_context))),
             )
             .child(
                 div()
@@ -451,9 +452,9 @@ fn render_item(item: &Item, ix: usize, view: &WeakEntity<AgentsView>, cx: &App) 
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_color(muted)
-                    .child(side),
+                    .child(selectable(side)),
             )
-            .child(div().w(px(60.)).flex_shrink_0().text_color(muted).child(format!("{}ms", e.duration_ms)))
+            .child(div().w(px(60.)).flex_shrink_0().text_color(muted).child(selectable(format!("{}ms", e.duration_ms))))
     };
     match item {
         Item::Header { agent, client, session, first, last, calls, writes, problems, revealed, touched } => h_flex()
@@ -466,21 +467,25 @@ fn render_item(item: &Item, ix: usize, view: &WeakEntity<AgentsView>, cx: &App) 
             .text_xs()
             .bg(theme.secondary.opacity(0.6))
             .child(Icon::new(Lucide::MessagesSquare).size_3p5())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(agent.clone()))
-            .when_some(client.clone(), |d, c| d.child(div().text_color(muted).child(c)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable(agent.clone())))
+            .when_some(client.clone(), |d, c| d.child(div().text_color(muted).child(selectable(c))))
             .when_some(session.clone(), |d, s| {
-                d.child(div().text_color(muted).child(format!("session {}", s.chars().take(8).collect::<String>())))
+                d.child(
+                    div()
+                        .text_color(muted)
+                        .child(selectable(format!("session {}", s.chars().take(8).collect::<String>()))),
+                )
             })
-            .child(div().text_color(muted).child(format!("{} – {}", fmt_day_time(*first), fmt_time(*last))))
-            .child(crate::plural::count(*calls, "call"))
+            .child(div().text_color(muted).child(selectable(format!("{} – {}", fmt_day_time(*first), fmt_time(*last)))))
+            .child(selectable(crate::plural::count(*calls, "call")))
             .when(*writes > 0, |d| {
-                d.child(div().text_color(theme.warning).child(crate::plural::count(*writes, "write")))
+                d.child(div().text_color(theme.warning).child(selectable(crate::plural::count(*writes, "write"))))
             })
             .when(*problems > 0, |d| {
-                d.child(div().text_color(theme.danger).child(format!("{problems} denied or failed")))
+                d.child(div().text_color(theme.danger).child(selectable(format!("{problems} denied or failed"))))
             })
             .when(*revealed > 0, |d| {
-                d.child(div().text_color(theme.warning).child(format!("{revealed} showed Secret values")))
+                d.child(div().text_color(theme.warning).child(selectable(format!("{revealed} showed Secret values"))))
             })
             .child(
                 div()
@@ -490,7 +495,7 @@ fn render_item(item: &Item, ix: usize, view: &WeakEntity<AgentsView>, cx: &App) 
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_color(muted)
-                    .child(touched.clone()),
+                    .child(selectable(touched.clone())),
             )
             .into_any_element(),
         Item::Run { key, calls, open, with_context } => {
@@ -511,22 +516,24 @@ fn render_item(item: &Item, ix: usize, view: &WeakEntity<AgentsView>, cx: &App) 
             .bg(theme.secondary.opacity(0.3))
             .font_family(theme.mono_font_family.clone())
             .text_xs()
-            .child(serde_json::to_string_pretty(&call.args).unwrap_or_default())
-            .when(!call.detail.is_empty(), |d| d.child(div().text_color(muted).child(call.detail.clone())))
+            .child(selectable(serde_json::to_string_pretty(&call.args).unwrap_or_default()))
+            .when(!call.detail.is_empty(), |d| d.child(div().text_color(muted).child(selectable(call.detail.clone()))))
             .when_some(call.change.as_deref(), |d, change| d.child(change_block(change, cx)))
             .when(!call.revealed.is_empty(), |d| {
                 d.child(
-                    div().text_color(theme.warning).child(format!("Secret values shown: {}", call.revealed.join(", "))),
+                    div()
+                        .text_color(theme.warning)
+                        .child(selectable(format!("Secret values shown: {}", call.revealed.join(", ")))),
                 )
             })
-            .child(div().text_color(muted).child(format!(
+            .child(div().text_color(muted).child(selectable(format!(
                 "{} · {}ms · {} bytes returned{}{}",
                 call.time.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M:%S"),
                 call.duration_ms,
                 call.result_bytes,
                 call.client.as_ref().map_or_default(|c| format!(" · {c}")),
                 call.session.as_ref().map_or_default(|s| format!(" · session {s}"))
-            )))
+            ))))
             .into_any_element(),
         Item::More { shown, total, can_load, loading } => {
             let view = view.clone();
@@ -536,8 +543,8 @@ fn render_item(item: &Item, ix: usize, view: &WeakEntity<AgentsView>, cx: &App) 
                 .justify_center()
                 .text_xs()
                 .text_color(muted)
-                .child(format!("Showing {shown} of {}", crate::plural::count(*total, "call")))
-                .when(*loading, |d| d.child("Reading the log on disk…"))
+                .child(selectable(format!("Showing {shown} of {}", crate::plural::count(*total, "call"))))
+                .when(*loading, |d| d.child(selectable("Reading the log on disk…")))
                 .when(!*loading && (shown < total || *can_load), |d| {
                     d.child(
                         Button::new("act-older")
@@ -560,7 +567,7 @@ fn change_block(text: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     v_flex()
         .py_1()
-        .child(div().text_color(theme.muted_foreground).child("What the approval showed:"))
+        .child(div().text_color(theme.muted_foreground).child(selectable("What the approval showed:")))
         .children(text.lines().map(|line| {
             let color = if line.starts_with("  + ") {
                 theme.success
@@ -569,7 +576,7 @@ fn change_block(text: &str, cx: &App) -> AnyElement {
             } else {
                 theme.foreground
             };
-            div().text_color(color).child(line.to_string())
+            div().text_color(color).child(selectable(line.to_string()))
         }))
         .into_any_element()
 }
@@ -663,10 +670,9 @@ impl AgentsView {
         let theme = cx.theme().clone();
         let a = &self.activity;
         let view = cx.entity().downgrade();
-        let audit_error = self
-            .hub
-            .audit_error()
-            .map(|e| div().text_sm().text_color(theme.danger).child(format!("The audit log is not being saved: {e}")));
+        let audit_error = self.hub.audit_error().map(|e| {
+            div().text_sm().text_color(theme.danger).child(selectable(format!("The audit log is not being saved: {e}")))
+        });
         let chip = |id: SharedString, label: String, on: bool, set: Box<dyn Fn(&mut Activity)>| {
             Button::new(id)
                 .xsmall()
@@ -724,14 +730,14 @@ impl AgentsView {
                             }),
                         ))
                     })
-                    .child(div().text_lg().font_weight(FontWeight::BOLD).child("Agent activity")),
+                    .child(div().text_lg().font_weight(FontWeight::BOLD).child(selectable("Agent activity"))),
             )
-            .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+            .child(div().text_sm().text_color(theme.muted_foreground).child(selectable(format!(
                 "Every call, newest first, grouped by task (one client's session, or calls less than 10 minutes apart). \
                  Repeats on the same target fold into one line: click to expand. Search takes client:, tool:, ctx:, \
                  ns: and kind: terms, is:write and is:reveal. Also saved to {}.",
                 crate::paths::shown_data("audit.jsonl")
-            )))
+            ))))
             .children(audit_error)
             .child(
                 h_flex()
@@ -743,7 +749,7 @@ impl AgentsView {
             .child(h_flex().gap_1().flex_wrap().children(context_chips))
             .children(agent_chips.map(|c| h_flex().gap_1().flex_wrap().children(c)))
             .child(if empty {
-                div().pt_4().text_sm().text_color(theme.muted_foreground).child("No calls match.").into_any_element()
+                div().pt_4().text_sm().text_color(theme.muted_foreground).child(selectable("No calls match.")).into_any_element()
             } else {
                 list(a.list.clone(), move |ix, _, cx| match items.get(ix) {
                     Some(item) => render_item(item, ix, &view, cx),
@@ -760,10 +766,9 @@ impl AgentsView {
     pub(super) fn render_activity(&self, agent_id: Option<&str>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entries = self.hub.recent_audit(200, |e| agent_id.is_none_or(|id| e.agent_id == id));
-        let audit_error = self
-            .hub
-            .audit_error()
-            .map(|e| div().text_sm().text_color(theme.danger).child(format!("The audit log is not being saved: {e}")));
+        let audit_error = self.hub.audit_error().map(|e| {
+            div().text_sm().text_color(theme.danger).child(selectable(format!("The audit log is not being saved: {e}")))
+        });
         let agent = agent_id.map(String::from);
         let see_all =
             Button::new("act-see-all").small().outline().icon(Lucide::Activity).label("See all activity").on_click(
@@ -776,7 +781,7 @@ impl AgentsView {
         if entries.is_empty() {
             return v_flex()
                 .children(audit_error)
-                .child(div().text_sm().text_color(theme.muted_foreground).child("No calls yet."))
+                .child(div().text_sm().text_color(theme.muted_foreground).child(selectable("No calls yet.")))
                 .into_any_element();
         }
         let groups: Vec<Group> = group_calls(entries).into_iter().take(3).collect();

@@ -1,8 +1,8 @@
 //! Window chrome: context picker page, context strip, command palette, zoom.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -167,7 +167,7 @@ impl AppView {
                     Target::Favorite(f) => this.open_favorite(f, true, window, cx),
                     Target::Object { .. } if this.clusters.iter().map(|(c, _)| c).ne(opened_on.iter()) => {
                         window.push_notification(
-                            Notification::warning(
+                            crate::ui::selectable::warning(
                                 "The connected clusters changed since the palette opened: search again",
                             ),
                             cx,
@@ -257,13 +257,13 @@ impl AppView {
                     h_flex()
                         .gap_2()
                         .child(crate::ui::logo(px(40.)))
-                        .child(div().text_2xl().font_weight(FontWeight::BOLD).child("Recouvrance")),
+                        .child(div().text_2xl().font_weight(FontWeight::BOLD).child(selectable("Recouvrance"))),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Select one or more contexts to get started"),
+                        .child(selectable("Select one or more contexts to get started")),
                 )
                 .children(self.context_set_buttons(cx))
                 .child(h_flex().flex_wrap().gap_2().children(self.all_contexts.iter().enumerate().map(|(i, ctx)| {
@@ -327,7 +327,7 @@ impl AppView {
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .whitespace_nowrap()
-                                        .child(short),
+                                        .child(selectable(short)),
                                 )
                                 .child(
                                     h_flex()
@@ -336,13 +336,15 @@ impl AppView {
                                         .child(
                                             div()
                                                 .text_color(if risky { theme.warning } else { theme.muted_foreground })
-                                                .child(if risky { "protected" } else { "context" }),
+                                                .child(selectable(if risky { "protected" } else { "context" })),
                                         )
-                                        .when_some(state, |d, s| d.child(div().text_color(state_color).child(s))),
+                                        .when_some(state, |d, s| {
+                                            d.child(div().text_color(state_color).child(selectable(s)))
+                                        }),
                                 ),
                         )
                         .when_some(tip, |d, tip| {
-                            d.tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                            d.hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx))
                         })
                 })))
                 .child(

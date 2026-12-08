@@ -95,7 +95,7 @@ impl DetailPanel {
         }
         let muted = cx.theme().muted_foreground;
         let Some(fetched) = &self.history.fetched else {
-            return div().text_sm().text_color(muted).child("Loading…").into_any_element();
+            return div().text_sm().text_color(muted).child(selectable("Loading…")).into_any_element();
         };
         let mut errors = fetched.errors.clone();
         if let Some(Err(e)) = &self.events {
@@ -118,7 +118,7 @@ impl DetailPanel {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(muted)
-                        .child(day.map_or_else(|| "Time unknown".to_string(), |d| day_label(d, today))),
+                        .child(selectable(day.map_or_else(|| "Time unknown".to_string(), |d| day_label(d, today)))),
                 );
             }
             let key = c.key();
@@ -174,7 +174,7 @@ impl DetailPanel {
                 div()
                     .text_color(muted)
                     .mr_1()
-                    .child(format!("{total} {}", if total == 1 { "change" } else { "changes" })),
+                    .child(selectable(format!("{total} {}", if total == 1 { "change" } else { "changes" }))),
             )
             .children(counts.into_iter().map(|(source, n)| {
                 let (icon, color) = source_look(source, cx);
@@ -192,8 +192,8 @@ impl DetailPanel {
                     .border_color(if on { color } else { color.opacity(0.) })
                     .hover(|s| s.bg(color.opacity(0.2)))
                     .child(Icon::new(icon).size_3().text_color(color))
-                    .child(source.label())
-                    .child(div().text_color(muted).child(n.to_string()))
+                    .child(selectable(source.label()))
+                    .child(div().text_color(muted).child(selectable(n.to_string())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.history.only = if this.history.only == Some(source) { None } else { Some(source) };
                         cx.notify();
@@ -204,7 +204,7 @@ impl DetailPanel {
                 div()
                     .id("history-about")
                     .child(Icon::new(Lucide::Info).size_4().text_color(muted))
-                    .tooltip(|w, cx| component::tooltip::Tooltip::new(ABOUT).build(w, cx)),
+                    .hoverable_tooltip(|w, cx| crate::ui::selectable::text_tip(ABOUT, w, cx)),
             )
             .child(
                 Button::new("history-reload")
@@ -309,7 +309,7 @@ fn field_chips(body: &str, cx: &App) -> AnyElement {
                 .bg(theme.muted)
                 .child(selectable(f.to_string()))
         }))
-        .children(more.map(|m| div().text_xs().text_color(theme.muted_foreground).child(m.to_string())))
+        .children(more.map(|m| div().text_xs().text_color(theme.muted_foreground).child(selectable(m.to_string()))))
         .into_any_element()
 }
 
@@ -378,7 +378,7 @@ fn change_row(
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_none().text_xs().text_color(color).child(c.source.label()))
+                        .child(div().flex_none().text_xs().text_color(color).child(selectable(c.source.label())))
                         .child(
                             div()
                                 .flex_1()
@@ -395,9 +395,11 @@ fn change_row(
                                 .flex_none()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(when)
+                                .child(selectable(when))
                                 .when_some(exact, |d, exact| {
-                                    d.tooltip(move |w, cx| component::tooltip::Tooltip::new(exact.clone()).build(w, cx))
+                                    d.hoverable_tooltip(move |w, cx| {
+                                        crate::ui::selectable::text_tip(exact.clone(), w, cx)
+                                    })
                                 }),
                         ),
                 )

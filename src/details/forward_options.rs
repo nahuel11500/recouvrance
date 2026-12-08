@@ -1,5 +1,6 @@
 //! Port-forward with options.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
@@ -45,27 +46,25 @@ impl DetailPanel {
             );
             let (h1, o1) = (https.clone(), open.clone());
             alert
-                .title(title.clone())
+                .title(selectable(title.clone()))
                 .child(
                     v_flex()
                         .gap_2()
                         .child(
                             h_flex()
                                 .gap_2()
-                                .child(div().w(px(110.)).text_sm().child("Local port"))
+                                .child(div().w(px(110.)).text_sm().child(selectable("Local port")))
                                 .child(div().flex_1().child(Input::new(&local))),
                         )
                         .child(
                             h_flex()
                                 .gap_2()
-                                .child(div().w(px(110.)).text_sm().child("Listen on"))
+                                .child(div().w(px(110.)).text_sm().child(selectable("Listen on")))
                                 .child(div().flex_1().child(Input::new(&address))),
                         )
-                        .child(
-                            div().text_xs().child(
-                                "127.0.0.1 keeps it on this machine; 0.0.0.0 lets others on your network reach it.",
-                            ),
-                        )
+                        .child(div().text_xs().child(selectable(
+                            "127.0.0.1 keeps it on this machine; 0.0.0.0 lets others on your network reach it.",
+                        )))
                         .child(
                             Checkbox::new("pf-https").label("HTTPS (open as https://)").checked(https.get()).on_click(
                                 move |v: &bool, window, _| {

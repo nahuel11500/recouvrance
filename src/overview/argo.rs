@@ -545,8 +545,8 @@ pub(super) fn resources_table(ctx: &Ctx, cx: &App) -> Div {
                 .text_color(muted)
                 .border_b_1()
                 .border_color(theme.border)
-                .children(COLUMNS.map(|(title, width, shrinks)| column_cell(width, shrinks).child(title)))
-                .child(message_cell().child("Message"))
+                .children(COLUMNS.map(|(title, width, shrinks)| column_cell(width, shrinks).child(selectable(title))))
+                .child(message_cell().child(selectable("Message")))
         })
 }
 
@@ -568,18 +568,28 @@ pub(super) fn resource_row(ctx: &Ctx, i: usize, cx: &App) -> AnyElement {
         .text_sm()
         .border_b_1()
         .border_color(theme.border)
-        .child(kind.child(r.res.kind.clone()))
+        .child(kind.child(selectable(r.res.kind.clone())))
         .child(name.child(link.overflow_hidden().text_ellipsis().whitespace_nowrap()))
-        .child(sync.text_color(argo::sync_tone(&r.sync, table.automated).color(cx)).child(r.sync.clone()))
+        .child(sync.text_color(argo::sync_tone(&r.sync, table.automated).color(cx)).child(selectable(r.sync.clone())))
         .child(
-            health.text_color(argo::listed_health_tone(&r.health, table.automated).color(cx)).child(r.health.clone()),
+            health
+                .text_color(argo::listed_health_tone(&r.health, table.automated).color(cx))
+                .child(selectable(r.health.clone())),
         )
-        .child(hook.text_color(muted).child(if r.hook { "yes" } else { "" }))
+        .child(hook.text_color(muted).child(selectable(if r.hook { "yes" } else { "" })))
         .child(
             message_cell()
-                .when(r.prune, |d| d.child(div().flex_none().text_color(theme.warning).child(PRUNE)))
+                .when(r.prune, |d| d.child(div().flex_none().text_color(theme.warning).child(selectable(PRUNE))))
                 .when_some(r.message.clone(), |d, m| {
-                    d.child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(muted).child(m))
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(muted)
+                            .child(selectable(m)),
+                    )
                 }),
         )
         .into_any_element()

@@ -9,6 +9,7 @@
 //!
 //! It is worked out when the rows or the filter change (`refilter`), not per frame.
 
+use crate::ui::selectable::selectable;
 use std::collections::{BTreeMap, HashMap};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -284,7 +285,7 @@ impl ArgoView {
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
-                .child(title.to_uppercase())
+                .child(selectable(title.to_uppercase()))
         };
         let c = o.counts;
         type Flip = fn(&mut envs::Filter);
@@ -308,8 +309,14 @@ impl ArgoView {
                     .border_1()
                     .border_color(if n > 0 && tone != Tone::Good { color.opacity(0.5) } else { theme.border })
                     .bg(theme.secondary)
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).text_color(color).child(n.to_string()))
-                    .child(div().text_xs().text_color(muted).child(label))
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color)
+                            .child(selectable(n.to_string())),
+                    )
+                    .child(div().text_xs().text_color(muted).child(selectable(label)))
                     .when_some(flip, |d, flip| {
                         d.cursor_pointer()
                             .hover(|s| s.border_color(color))
@@ -340,9 +347,9 @@ impl ArgoView {
                         this.show_list_with(move |f| f.kind = Some(name), cx);
                     }
                 }))
-                .child(div().text_sm().child(name))
-                .child(div().text_xs().text_color(muted).child(t.envs.to_string()))
-                .child(div().text_xs().text_color(tone.color(cx)).child(text))
+                .child(div().text_sm().child(selectable(name)))
+                .child(div().text_xs().text_color(muted).child(selectable(t.envs.to_string())))
+                .child(div().text_xs().text_color(tone.color(cx)).child(selectable(text)))
         }));
         let env_link = |id: (&'static str, usize), e: usize, cx: &mut Context<Self>| {
             let k = key(&apps[rows.envs[e].main]);
@@ -360,9 +367,22 @@ impl ArgoView {
             let env = &rows.envs[l.env];
             env_link(("argo-ov-look", i), l.env, cx)
                 .child(div().size(px(7.)).flex_none().rounded_full().bg(env.tone().color(cx)))
-                .child(div().w(px(80.)).flex_none().text_xs().text_color(muted).child(types.name(env.kind).to_string()))
                 .child(
-                    div().w(px(260.)).flex_none().truncate().text_sm().text_color(theme.blue).child(env.name.clone()),
+                    div()
+                        .w(px(80.))
+                        .flex_none()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(selectable(types.name(env.kind).to_string())),
+                )
+                .child(
+                    div()
+                        .w(px(260.))
+                        .flex_none()
+                        .truncate()
+                        .text_sm()
+                        .text_color(theme.blue)
+                        .child(selectable(env.name.clone())),
                 )
                 .children(l.why.iter().map(|(text, tone)| super::dashboard::chip(text, *tone, cx)))
         }));
@@ -380,12 +400,15 @@ impl ArgoView {
                 .child(
                     h_flex()
                         .gap_3()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(p.project.clone()))
-                        .child(div().text_xs().font_family(mono.clone()).text_color(muted).child(drift)),
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(selectable(p.project.clone())))
+                        .child(div().text_xs().font_family(mono.clone()).text_color(muted).child(selectable(drift))),
                 )
                 .children(p.components.iter().map(|c| {
-                    v_flex().pl_3().gap_0p5().child(div().text_xs().text_color(muted).child(c.name.clone())).children(
-                        c.types.iter().map(|t| {
+                    v_flex()
+                        .pl_3()
+                        .gap_0p5()
+                        .child(div().text_xs().text_color(muted).child(selectable(c.name.clone())))
+                        .children(c.types.iter().map(|t| {
                             h_flex()
                                 .pl_3()
                                 .gap_1p5()
@@ -396,7 +419,7 @@ impl ArgoView {
                                         .flex_none()
                                         .text_xs()
                                         .text_color(muted)
-                                        .child(types.name(t.kind).to_string()),
+                                        .child(selectable(types.name(t.kind).to_string())),
                                 )
                                 .children(t.tags.iter().take(TAGS_SHOWN).enumerate().map(|(n, (tag, on))| {
                                     let text = if n == 0 {
@@ -420,18 +443,17 @@ impl ArgoView {
                                         .font_family(mono.clone())
                                         .text_color(color)
                                         .bg(if n == 0 { theme.secondary } else { theme.warning.opacity(0.12) })
-                                        .child(text)
+                                        .child(selectable(text))
                                 }))
                                 .when(t.tags.len() > TAGS_SHOWN, |d| {
                                     d.child(
                                         div()
                                             .text_xs()
                                             .text_color(muted)
-                                            .child(format!("+{}", t.tags.len() - TAGS_SHOWN)),
+                                            .child(selectable(format!("+{}", t.tags.len() - TAGS_SHOWN))),
                                     )
                                 })
-                        }),
-                    )
+                        }))
                 }))
         }));
         let recent = v_flex().children(o.recent.iter().enumerate().map(|(i, r)| {
@@ -447,7 +469,12 @@ impl ArgoView {
                 .hover(|s| s.bg(theme.list_hover))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_dashboard(&k, cx)))
                 .child(
-                    div().w(px(70.)).flex_none().text_xs().text_color(muted).child(format!("{} ago", k8s::age(r.at))),
+                    div()
+                        .w(px(70.))
+                        .flex_none()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(selectable(format!("{} ago", k8s::age(r.at)))),
                 )
                 .child(
                     div()
@@ -456,14 +483,16 @@ impl ArgoView {
                         .truncate()
                         .text_sm()
                         .text_color(theme.blue)
-                        .child(apps[r.app].app.name.clone()),
+                        .child(selectable(apps[r.app].app.name.clone())),
                 )
                 .child(super::dashboard::chip(&r.phase, tone, cx))
-                .children(r.by.clone().map(|by| div().text_xs().text_color(muted).child(format!("by {by}"))))
+                .children(
+                    r.by.clone().map(|by| div().text_xs().text_color(muted).child(selectable(format!("by {by}")))),
+                )
                 .children(
                     r.revision
                         .clone()
-                        .map(|rev| div().text_xs().font_family(mono.clone()).text_color(muted).child(rev)),
+                        .map(|rev| div().text_xs().font_family(mono.clone()).text_color(muted).child(selectable(rev))),
                 )
         }));
         let reviews = (o.reviews_hidden > 0 || self.show_reviews).then(|| {
@@ -492,7 +521,7 @@ impl ArgoView {
                     .gap_2()
                     .text_xs()
                     .text_color(muted)
-                    .child(crate::plural::count(o.envs, "environment"))
+                    .child(selectable(crate::plural::count(o.envs, "environment")))
                     .children(reviews),
             )
             .child(tiles)

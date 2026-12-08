@@ -136,7 +136,7 @@ pub fn render(cx: &App) -> AnyElement {
             .border_1()
             .border_color(theme.border)
             .bg(theme.secondary.opacity(0.4))
-            .child(div().text_xs().text_color(muted).child(label.to_string()))
+            .child(div().text_xs().text_color(muted).child(selectable(label.to_string())))
             .child(
                 div()
                     .text_xl()
@@ -151,7 +151,7 @@ pub fn render(cx: &App) -> AnyElement {
             h_flex()
                 .gap_4()
                 .items_start()
-                .child(div().flex_1().min_w_0().text_sm().text_color(muted).child(
+                .child(div().flex_1().min_w_0().text_sm().text_color(muted).child(selectable(
                     "How long the API servers take to answer and how much they send, since Recouvrance started. \
                      To headers: until the answer starts (watches, log streams, shells and port-forwards count \
                      until they open). To last byte: until the last byte was read, for answers that end \
@@ -160,7 +160,7 @@ pub fn render(cx: &App) -> AnyElement {
                      shells, attach and port-forwards, what came back through them, not what was sent. Failed: \
                      an error status, a timeout or no connection. p50 and p95: half and 95% of the requests took \
                      at most that.",
-                ))
+                )))
                 .child(Button::new("meter-reset").small().outline().label("Reset").on_click(|_, window, _| {
                     meter::reset();
                     window.refresh();
@@ -176,7 +176,9 @@ pub fn render(cx: &App) -> AnyElement {
                 .child(tile("Received", human_size(bytes), None))
                 .child(tile("Clusters", clusters.len().to_string(), None)),
         )
-        .when(clusters.is_empty(), |d| d.child(div().py_2().text_sm().text_color(muted).child("No requests yet.")))
+        .when(clusters.is_empty(), |d| {
+            d.child(div().py_2().text_sm().text_color(muted).child(selectable("No requests yet.")))
+        })
         .children(clusters.iter().map(|c| cluster_card(c, now, cx)))
         .when(!snapshot.heaviest.is_empty(), |d| d.child(heaviest(&snapshot.heaviest, cx)))
         .into_any_element()
@@ -232,7 +234,7 @@ fn chart_box(title: &str, chart: impl IntoElement, cx: &App) -> Div {
         .gap_1()
         .rounded_md()
         .bg(theme.secondary.opacity(0.4))
-        .child(div().text_xs().text_color(theme.muted_foreground).child(title.to_string()))
+        .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(title.to_string())))
         .child(div().h(px(110.)).child(chart))
 }
 
@@ -387,12 +389,12 @@ fn heaviest(list: &[Heavy], cx: &App) -> Div {
         .rounded_md()
         .border_1()
         .border_color(theme.border)
-        .child(div().font_weight(FontWeight::SEMIBOLD).child("Heaviest requests"))
-        .child(div().text_sm().text_color(muted).child(format!(
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable("Heaviest requests")))
+        .child(div().text_sm().text_color(muted).child(selectable(format!(
             "The {HEAVIEST} heaviest requests since Recouvrance started, one per kind (cluster, method and \
              path). A stream is listed once it ends: a port-forward, each connection on its own. Names in paths \
              read {{namespace}} and {{name}}. To last byte is — for a stream, or an answer not read to its end."
-        )))
+        ))))
         .child(v_flex().child(header).children(list.iter().map(|h| {
             let watch = if h.class == Class::Watch { " (watch)" } else { "" };
             h_flex()

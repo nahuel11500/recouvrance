@@ -1,5 +1,6 @@
 //! The title row of a page: an icon, the title, and a muted line saying what it shows.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::*;
@@ -21,8 +22,8 @@ pub fn page_header(
     h_flex()
         .gap_3()
         .child(icon)
-        .child(div().text_xl().font_weight(FontWeight::MEDIUM).child(title.into()))
-        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(subtitle.into()))
+        .child(div().text_xl().font_weight(FontWeight::MEDIUM).child(selectable(title.into())))
+        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(selectable(subtitle.into())))
 }
 
 /// The namespaces a page shows, as its header says it: "all namespaces" or "in a, b".

@@ -1,5 +1,6 @@
 //! A terminal for `exec` into a container: vt100 emulation rendered with gpui.
 
+use crate::ui::selectable::selectable;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -203,8 +204,8 @@ impl TerminalView {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (me, guard) = (me.clone(), guard.clone());
             alert
-                .title(title)
-                .description("Commands you type run in the container with its rights.")
+                .title(selectable(title))
+                .description(selectable("Commands you type run in the container with its rights."))
                 .child(crate::details::confirm_extras("", guard.as_ref(), cx))
                 .confirm_buttons(if attach { "Attach" } else { "Open shell" }, false, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -403,7 +404,10 @@ impl Render for TerminalView {
                 .items_center()
                 .justify_center()
                 .child(
-                    div().text_sm().text_color(theme.muted_foreground).child("Run the plugin again from its button."),
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(selectable("Run the plugin again from its button.")),
                 )
                 .into_any_element();
         }
@@ -422,7 +426,12 @@ impl Render for TerminalView {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(div().text_sm().text_color(muted).child(format!("Open an interactive shell in {target}")))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(selectable(format!("Open an interactive shell in {target}"))),
+                )
                 .when_some(self.container_select.clone().filter(|_| self.local.is_none()), |d, s| {
                     d.child(
                         h_flex()
@@ -430,16 +439,14 @@ impl Render for TerminalView {
                             .items_center()
                             .text_sm()
                             .text_color(muted)
-                            .child("Container")
+                            .child(selectable("Container"))
                             .child(div().w(px(220.)).child(Select::new(&s).small())),
                     )
                 })
                 .when(self.risky, |d| {
-                    d.child(
-                        div().text_sm().text_color(warning).child(
-                            "This context looks like production or admin: commands you type run with those rights.",
-                        ),
-                    )
+                    d.child(div().text_sm().text_color(warning).child(selectable(
+                        "This context looks like production or admin: commands you type run with those rights.",
+                    )))
                 })
                 .child(
                     Button::new("connect")
@@ -547,10 +554,10 @@ impl Render for TerminalView {
                     } else {
                         theme.muted_foreground
                     }))
-                    .child(div().text_color(theme.muted_foreground).child(label))
+                    .child(div().text_color(theme.muted_foreground).child(selectable(label)))
                     .when_some(select, |d, s| d.child(div().w(px(180.)).child(Select::new(&s).xsmall())))
                     .child(div().flex_1())
-                    .child(div().text_color(theme.muted_foreground).child("Ctrl+Shift+V to paste"))
+                    .child(div().text_color(theme.muted_foreground).child(selectable("Ctrl+Shift+V to paste")))
                     .child(
                         Button::new("close-shell")
                             .xsmall()
@@ -576,7 +583,7 @@ impl Render for TerminalView {
                                 },
                             )))
                         })
-                        .child(div().flex_1().min_w_0().child(s)),
+                        .child(div().flex_1().min_w_0().child(selectable(s))),
                 )
             })
             .child(

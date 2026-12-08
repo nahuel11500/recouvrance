@@ -6,7 +6,6 @@ use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -177,10 +176,22 @@ impl HelmList {
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenRelease(open.clone()))))
             .when(self.multi, |d| {
                 d.child(
-                    div().w(px(160.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(r.context.clone()),
+                    div()
+                        .w(px(160.))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(selectable(r.context.clone())),
                 )
             })
-            .child(div().w(px(200.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(r.namespace.clone()))
+            .child(
+                div()
+                    .w(px(200.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(selectable(r.namespace.clone())),
+            )
             .child(
                 div()
                     .w(px(280.))
@@ -188,20 +199,32 @@ impl HelmList {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_color(theme.blue)
-                    .child(r.name.clone()),
+                    .child(selectable(r.name.clone())),
             )
-            .child(div().w(px(70.)).child(r.revision.to_string()))
+            .child(div().w(px(70.)).child(selectable(r.revision.to_string())))
             .child(
                 div()
                     .w(px(220.))
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .when(!r.chart.is_empty(), |d| d.child(format!("{}-{}", r.chart, r.chart_version))),
+                    .when(!r.chart.is_empty(), |d| d.child(selectable(format!("{}-{}", r.chart, r.chart_version)))),
             )
-            .child(div().w(px(140.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(r.app_version.clone()))
-            .child(div().w(px(100.)).text_color(status_color(&r.status, cx)).child(r.status.clone()))
-            .child(div().w(px(80.)).text_color(cx.theme().muted_foreground).child(r.updated.map_or_default(k8s::age)))
+            .child(
+                div()
+                    .w(px(140.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(selectable(r.app_version.clone())),
+            )
+            .child(div().w(px(100.)).text_color(status_color(&r.status, cx)).child(selectable(r.status.clone())))
+            .child(
+                div()
+                    .w(px(80.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(selectable(r.updated.map_or_default(k8s::age))),
+            )
             .into_any_element()
     }
 }
@@ -211,8 +234,10 @@ impl Render for HelmList {
         let theme = cx.theme().clone();
         let query = self.filter.read(cx).value().to_lowercase();
         let body: AnyElement = match &self.releases {
-            None => div().p_4().text_color(theme.muted_foreground).child("Loading releases…").into_any_element(),
-            Some(Err(e)) => div().p_4().text_color(theme.danger).child(e.clone()).into_any_element(),
+            None => {
+                div().p_4().text_color(theme.muted_foreground).child(selectable("Loading releases…")).into_any_element()
+            }
+            Some(Err(e)) => div().p_4().text_color(theme.danger).child(selectable(e.clone())).into_any_element(),
             Some(Ok(releases)) => {
                 self.shown = (0..releases.len())
                     .filter(|&i| {
@@ -231,14 +256,14 @@ impl Render for HelmList {
                     .text_color(theme.muted_foreground)
                     .border_b_1()
                     .border_color(theme.border)
-                    .when(self.multi, |d| d.child(div().w(px(160.)).child("Context")))
-                    .child(div().w(px(200.)).child("Namespace"))
-                    .child(div().w(px(280.)).child("Name"))
-                    .child(div().w(px(70.)).child("Revision"))
-                    .child(div().w(px(220.)).child("Chart"))
-                    .child(div().w(px(140.)).child("App version"))
-                    .child(div().w(px(100.)).child("Status"))
-                    .child(div().w(px(80.)).child("Updated"));
+                    .when(self.multi, |d| d.child(div().w(px(160.)).child(selectable("Context"))))
+                    .child(div().w(px(200.)).child(selectable("Namespace")))
+                    .child(div().w(px(280.)).child(selectable("Name")))
+                    .child(div().w(px(70.)).child(selectable("Revision")))
+                    .child(div().w(px(220.)).child(selectable("Chart")))
+                    .child(div().w(px(140.)).child(selectable("App version")))
+                    .child(div().w(px(100.)).child(selectable("Status")))
+                    .child(div().w(px(80.)).child(selectable("Updated")));
                 let count = self.shown.len();
                 v_flex()
                     .size_full()
@@ -249,7 +274,7 @@ impl Render for HelmList {
                             .pb_2()
                             .text_sm()
                             .child(div().size_2().rounded_full().bg(theme.success))
-                            .child(crate::plural::count(count, "Helm release")),
+                            .child(selectable(crate::plural::count(count, "Helm release"))),
                     )
                     .when(!self.errors.is_empty(), |d| {
                         d.child(
@@ -258,7 +283,7 @@ impl Render for HelmList {
                                 .pb_2()
                                 .text_xs()
                                 .text_color(theme.danger)
-                                .children(self.errors.iter().map(|e| div().child(e.clone()))),
+                                .children(self.errors.iter().map(|e| div().child(selectable(e.clone())))),
                         )
                     })
                     .child(header)
@@ -485,14 +510,14 @@ impl HelmRelease {
             return;
         }
         if !self.release.loaded {
-            window.push_notification(Notification::error("The release is still being read"), cx);
+            window.push_notification(crate::ui::selectable::error("The release is still being read"), cx);
             return;
         }
         // The values are taken now: masking them again while the chart is looked up must
         // not send the `••••••` placeholders to the cluster.
         let edited = self.values.read(cx).value().to_string();
         let Some(text) = upgrade_text(self.reveal, &edited, &self.release.values) else {
-            window.push_notification(Notification::error("Reveal the secrets before upgrading"), cx);
+            window.push_notification(crate::ui::selectable::error("Reveal the secrets before upgrading"), cx);
             return;
         };
         self.upgrade_text = Some(text);
@@ -510,10 +535,10 @@ impl HelmRelease {
         };
         // A newer upgrade (a dry run then the real one, or back) replaces this lookup.
         self.chart_lookup.spawn_in(window, cx, lookup, move |this, refs, window, cx| match refs {
-            Err(e) => window.push_notification(Notification::error(format!("helm search failed: {e:#}")), cx),
+            Err(e) => window.push_notification(crate::ui::selectable::error(format!("helm search failed: {e:#}")), cx),
             Ok(refs) => match refs.as_slice() {
                 [] => window.push_notification(
-                    Notification::error(format!(
+                    crate::ui::selectable::error(format!(
                         "chart {chart} {version} is not in your helm repositories (add it with `helm repo add`)"
                     )),
                     cx,
@@ -553,11 +578,11 @@ impl HelmRelease {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (view, guard, chart_ref) = (view.clone(), guard.clone(), chart_ref.clone());
             alert
-                .title(format!("Upgrade {name} with the edited values?"))
-                .description(
+                .title(selectable(format!("Upgrade {name} with the edited values?")))
+                .description(selectable(
                     "Same chart and version; Helm applies the new values as a new revision (you can roll back). \
                      If CI or GitOps (helmfile, Flux, Argo CD) deploys this release, its next run will overwrite this change.",
-                )
+                ))
                 .child(crate::details::confirm_extras(&cmd, guard.as_ref(), cx))
                 .confirm_buttons("Upgrade", false, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -578,7 +603,7 @@ impl HelmRelease {
     fn upgrade(&mut self, chart_ref: String, dry_run: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Captured by `start_upgrade`, so what was revealed then is what is sent.
         let Some(values) = self.upgrade_text.clone() else {
-            window.push_notification(Notification::error("Reveal the secrets before upgrading"), cx);
+            window.push_notification(crate::ui::selectable::error("Reveal the secrets before upgrading"), cx);
             return;
         };
         let (context, name, ns, version) = (
@@ -594,11 +619,14 @@ impl HelmRelease {
         let (file, dir) = match written {
             Ok(w) => w,
             Err(e) => {
-                window.push_notification(Notification::error(format!("Could not write values: {e}")), cx);
+                window.push_notification(crate::ui::selectable::error(format!("Could not write values: {e}")), cx);
                 return;
             }
         };
-        window.push_notification(Notification::info(if dry_run { "Dry run upgrade…" } else { "Upgrading…" }), cx);
+        window.push_notification(
+            crate::ui::selectable::info(if dry_run { "Dry run upgrade…" } else { "Upgrading…" }),
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
             // The page may be out of date (CI upgraded meanwhile): its chart version and values
             // would undo the newer revision. Refused when that can't be checked either.
@@ -613,7 +641,7 @@ impl HelmRelease {
             if let Some(why) = stale {
                 drop(dir);
                 let _ = this.update_in(cx, |_, window, cx| {
-                    window.push_notification(Notification::error(format!("helm upgrade refused: {why}")), cx);
+                    window.push_notification(crate::ui::selectable::error(format!("helm upgrade refused: {why}")), cx);
                 });
                 return;
             }
@@ -639,13 +667,15 @@ impl HelmRelease {
                         .find(|l| l.starts_with("STATUS:") || l.starts_with("DESCRIPTION:"))
                         .unwrap_or("ok")
                         .to_string();
-                    window.push_notification(Notification::success(format!("Dry run upgrade: {status}")), cx);
+                    window.push_notification(crate::ui::selectable::success(format!("Dry run upgrade: {status}")), cx);
                 }
                 Ok(_) => {
-                    window.push_notification(Notification::success("Upgraded"), cx);
+                    window.push_notification(crate::ui::selectable::success("Upgraded"), cx);
                     this.reload_history(window, cx);
                 }
-                Err(e) => window.push_notification(Notification::error(format!("helm upgrade failed: {e:#}")), cx),
+                Err(e) => {
+                    window.push_notification(crate::ui::selectable::error(format!("helm upgrade failed: {e:#}")), cx);
+                }
             });
         })
         .detach();
@@ -671,8 +701,8 @@ impl HelmRelease {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (guard, view, args, context) = (guard.clone(), view.clone(), args.clone(), context.clone());
             alert
-                .title(title.clone())
-                .description(description)
+                .title(selectable(title.clone()))
+                .description(selectable(description))
                 .child(crate::details::confirm_extras(&cmd, guard.as_ref(), cx))
                 .confirm_buttons(ok, ok == "Uninstall", guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -689,12 +719,16 @@ impl HelmRelease {
                             let _ = this.update_in(cx, |this, window, cx| {
                                 match result {
                                     Ok(out) => window.push_notification(
-                                        Notification::success(out.lines().last().unwrap_or("done").to_string()),
+                                        crate::ui::selectable::success(
+                                            out.lines().last().unwrap_or("done").to_string(),
+                                        ),
                                         cx,
                                     ),
                                     Err(e) => {
-                                        window
-                                            .push_notification(Notification::error(format!("helm failed: {e:#}")), cx);
+                                        window.push_notification(
+                                            crate::ui::selectable::error(format!("helm failed: {e:#}")),
+                                            cx,
+                                        );
                                     }
                                 }
                                 this.reload_history(window, cx);
@@ -748,7 +782,7 @@ impl Render for HelmRelease {
                             .bg(theme.secondary)
                             .font_family(theme.mono_font_family.clone())
                             .text_xs()
-                            .children(r.notes.lines().map(|l| div().child(l.to_string()))),
+                            .children(r.notes.lines().map(|l| div().child(selectable(l.to_string())))),
                         cx,
                     ))
                 })
@@ -762,7 +796,7 @@ impl Render for HelmRelease {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(self.reveal_button("reveal-values", cx))
-                        .when(!self.reveal, |d| d.child("Values of keys that look secret (password, token, key…) are masked. Reveal them to edit and upgrade."))
+                        .when(!self.reveal, |d| d.child(selectable("Values of keys that look secret (password, token, key…) are masked. Reveal them to edit and upgrade.")))
                         .when(self.reveal, |d| {
                             d.child(div().flex_1())
                                 .child(Button::new("upgrade-dry").xsmall().ghost().label("Dry run upgrade").on_click(cx.listener(|this, _, window, cx| this.start_upgrade(true, window, cx))))
@@ -775,10 +809,10 @@ impl Render for HelmRelease {
                             .gap_2()
                             .flex_wrap()
                             .text_xs()
-                            .child(format!(
+                            .child(selectable(format!(
                                 "Chart {} {} is in several repositories; upgrade from:",
                                 self.release.chart, self.release.chart_version
-                            ))
+                            )))
                             .children(refs.into_iter().enumerate().map(|(i, r)| {
                                 Button::new(("chart-ref", i)).xsmall().outline().label(r.clone()).on_click(cx.listener(
                                     move |this, _, window, cx| this.chosen_chart(r.clone(), dry_run, window, cx),
@@ -804,14 +838,14 @@ impl Render for HelmRelease {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(self.reveal_button("reveal-manifest", cx))
-                            .when(!self.reveal, |d| d.child("The values of the rendered Secrets are masked.")),
+                            .when(!self.reveal, |d| d.child(selectable("The values of the rendered Secrets are masked."))),
                     )
                 })
                 .child(div().flex_1().min_h_0().child(Editor::new(&self.manifest).readonly(true).h_full()))
                 .into_any_element(),
             ReleaseTab::History => match &self.history {
-                None => div().p_2().text_color(theme.muted_foreground).child("Loading history…").into_any_element(),
-                Some(Err(e)) => div().p_2().text_color(theme.danger).child(e.clone()).into_any_element(),
+                None => div().p_2().text_color(theme.muted_foreground).child(selectable("Loading history…")).into_any_element(),
+                Some(Err(e)) => div().p_2().text_color(theme.danger).child(selectable(e.clone())).into_any_element(),
                 Some(Ok(revs)) => v_flex()
                     .id("helm-history")
                     .size_full()
@@ -825,12 +859,12 @@ impl Render for HelmRelease {
                             .text_color(theme.muted_foreground)
                             .border_b_1()
                             .border_color(theme.border)
-                            .child(div().w(px(70.)).child("Revision"))
-                            .child(div().w(px(110.)).child("Status"))
-                            .child(div().w(px(240.)).child("Chart"))
-                            .child(div().w(px(140.)).child("App version"))
-                            .child(div().w(px(80.)).child("Updated"))
-                            .child(div().flex_1().child("Description")),
+                            .child(div().w(px(70.)).child(selectable("Revision")))
+                            .child(div().w(px(110.)).child(selectable("Status")))
+                            .child(div().w(px(240.)).child(selectable("Chart")))
+                            .child(div().w(px(140.)).child(selectable("App version")))
+                            .child(div().w(px(80.)).child(selectable("Updated")))
+                            .child(div().flex_1().child(selectable("Description"))),
                     )
                     .children(revs.iter().map(|h| {
                         let has_before = revs.iter().any(|r| r.revision < h.revision);
@@ -842,12 +876,12 @@ impl Render for HelmRelease {
                             .text_sm()
                             .border_b_1()
                             .border_color(theme.border)
-                            .child(div().w(px(70.)).child(h.revision.to_string()))
-                            .child(div().w(px(110.)).text_color(status_color(&h.status, cx)).child(h.status.clone()))
-                            .child(div().w(px(240.)).child(format!("{}-{}", h.chart, h.chart_version)))
-                            .child(div().w(px(140.)).child(h.app_version.clone()))
-                            .child(div().w(px(80.)).text_color(theme.muted_foreground).child(h.updated.map_or_default(k8s::age)))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(h.description.clone()))
+                            .child(div().w(px(70.)).child(selectable(h.revision.to_string())))
+                            .child(div().w(px(110.)).text_color(status_color(&h.status, cx)).child(selectable(h.status.clone())))
+                            .child(div().w(px(240.)).child(selectable(format!("{}-{}", h.chart, h.chart_version))))
+                            .child(div().w(px(140.)).child(selectable(h.app_version.clone())))
+                            .child(div().w(px(80.)).text_color(theme.muted_foreground).child(selectable(h.updated.map_or_default(k8s::age))))
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(selectable(h.description.clone())))
                             .child(div().w(px(110.)).when(has_before, |d| {
                                 let rev = h.revision;
                                 d.child(Button::new(("values-diff", rev as usize)).xsmall().ghost().label(diff_label).on_click(cx.listener(move |this, _, _, cx| this.toggle_values_diff(rev, cx))))
@@ -868,7 +902,7 @@ impl Render for HelmRelease {
                             })))
                         .when_some(diff, |d, lines| {
                             d.child(div().py_1().child(if lines.is_empty() {
-                                div().text_xs().text_color(theme.muted_foreground).child("Same values as the revision before.").into_any_element()
+                                div().text_xs().text_color(theme.muted_foreground).child(selectable("Same values as the revision before.")).into_any_element()
                             } else {
                                 crate::details::diff_block(lines, cx)
                             }))

@@ -1,5 +1,6 @@
 //! The rule editor: one rule's fields, presets and the access tester.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
@@ -31,7 +32,7 @@ impl AgentsView {
         let any_protected = !names_protected && matched.iter().any(|c| self.protected.contains(c));
         let argo_homes = argo_home_patterns(rule, &self.argo_homes);
         let label = |text: &'static str| {
-            div().w(px(96.)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(text)
+            div().w(px(96.)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(selectable(text))
         };
 
         let effects = h_flex().gap_1().children(Mode::ALL.into_iter().map(|m| {
@@ -74,7 +75,7 @@ impl AgentsView {
                         cx,
                     );
                 }))
-                .child(label)
+                .child(selectable(label))
         }));
 
         v_flex()
@@ -87,7 +88,7 @@ impl AgentsView {
                 h_flex()
                     .gap_2()
                     .child(div().w(px(4.)).h(px(22.)).rounded_sm().bg(effect_color))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("#{}", ix + 1)))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(selectable(format!("#{}", ix + 1))))
                     .child(effects)
                     // Made by approving a request: unlike a plain Allow, it wins over Ask rules.
                     .when(rule.approved && rule.effect == Mode::Allow, |d| {
@@ -98,7 +99,7 @@ impl AgentsView {
                                 .text_xs()
                                 .bg(theme.success.opacity(0.14))
                                 .text_color(theme.success)
-                                .child("approved: wins over Ask"),
+                                .child(selectable("approved: wins over Ask")),
                         )
                     })
                     .child(div().flex_1().child(Input::new(&inputs.note).small()))
@@ -106,11 +107,11 @@ impl AgentsView {
                         Some(t) if rule.expired() => div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("expired {} ago", k8s::age(t))),
-                        Some(t) => div().text_xs().text_color(theme.warning).child(format!(
+                            .child(selectable(format!("expired {} ago", k8s::age(t)))),
+                        Some(t) => div().text_xs().text_color(theme.warning).child(selectable(format!(
                             "expires in {}",
                             k8s::age(jiff::Timestamp::now() - (t - jiff::Timestamp::now()))
-                        )),
+                        ))),
                         None => div(),
                     })
                     .child(
@@ -183,37 +184,37 @@ impl AgentsView {
                             .gap_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(if let Some(e) = &self.contexts_error {
+                            .child(selectable(if let Some(e) = &self.contexts_error {
                                 format!("can't read the kubeconfig: {e}")
                             } else if matched.is_empty() {
                                 "matches no context".to_string()
                             } else {
                                 format!("matches {}:", matched.len())
-                            })
+                            }))
                             .children(matched.iter().map(|c| {
                                 div()
                                     .px_1()
                                     .rounded_sm()
                                     .bg(theme.secondary)
                                     .when(self.protected.contains(c), |d| d.text_color(theme.warning))
-                                    .child(c.clone())
+                                    .child(selectable(c.clone()))
                             }))
                             .when(any_protected && rule.effect != Mode::Deny, |d| {
-                                d.child(div().text_color(theme.warning).child("· includes protected contexts"))
+                                d.child(
+                                    div().text_color(theme.warning).child(selectable("· includes protected contexts")),
+                                )
                             })
                             .when(!argo_homes.is_empty(), |d| {
-                                d.child(div().text_color(theme.warning).child(format!(
+                                d.child(div().text_color(theme.warning).child(selectable(format!(
                                     "· {} is where Argo CD runs: Argo CD actions are judged where each Application \
                                      deploys (its destination's context and namespace), so this rule decides none",
                                     argo_homes.join(", ")
-                                )))
+                                ))))
                             })
                             .when(names_protected && rule.effect == Mode::Allow, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(theme.warning)
-                                        .child("· @protected only works in Ask and Deny rules: it allows nothing"),
-                                )
+                                d.child(div().text_color(theme.warning).child(selectable(
+                                    "· @protected only works in Ask and Deny rules: it allows nothing",
+                                )))
                             }),
                     ),
                 ),
@@ -248,7 +249,7 @@ impl AgentsView {
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Presets:"))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(selectable("Presets:")))
             .children(presets.into_iter().enumerate().map(|(i, (name, rules))| {
                 Button::new(("preset", i)).xsmall().outline().label(name).on_click(cx.listener(
                     move |this, _, window, cx| {
@@ -306,17 +307,20 @@ impl AgentsView {
                 None => div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Fill in a context and a resource to test."),
+                    .child(selectable("Fill in a context and a resource to test.")),
                 Some(_) if read_only => div().child(
                     h_flex()
                         .gap_2()
                         .text_sm()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.danger).child("Denied"))
                         .child(
                             div()
-                                .text_color(theme.muted_foreground)
-                                .child("the context is read-only (Settings → Contexts), whatever the rules say"),
-                        ),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.danger)
+                                .child(selectable("Denied")),
+                        )
+                        .child(div().text_color(theme.muted_foreground).child(selectable(
+                            "the context is read-only (Settings → Contexts), whatever the rules say",
+                        ))),
                 ),
                 Some(v) => {
                     let (color, word) = match v.mode {
@@ -339,8 +343,8 @@ impl AgentsView {
                         h_flex()
                             .gap_2()
                             .text_sm()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(word))
-                            .child(div().text_color(theme.muted_foreground).child(why)),
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(selectable(word)))
+                            .child(div().text_color(theme.muted_foreground).child(selectable(why))),
                     )
                 }
             })

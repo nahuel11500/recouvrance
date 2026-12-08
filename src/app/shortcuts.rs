@@ -2,6 +2,7 @@
 //! Settings → Shortcuts, both made from `commands::COMMANDS`. docs/features.md has the same table
 //! (a test keeps them equal), so the panel and the docs can't disagree.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -122,7 +123,7 @@ pub(crate) fn key_cap(keys: &str, cx: &App) -> Div {
         .border_color(theme.border)
         .font_family(theme.mono_font_family.clone())
         .whitespace_nowrap()
-        .child(with_keys(keys))
+        .child(selectable(with_keys(keys)))
 }
 
 /// Every command with keys: the keys, what it does and where. The `?` panel and Settings →
@@ -137,14 +138,14 @@ pub(crate) fn shortcut_rows(cx: &App) -> AnyElement {
                 .border_b_1()
                 .border_color(theme.border)
                 .child(div().w(px(200.)).flex_shrink_0().child(key_cap(c.keys, cx)))
-                .child(div().flex_1().min_w_0().text_sm().child(c.described().replace('`', "")))
+                .child(div().flex_1().min_w_0().text_sm().child(selectable(c.described().replace('`', ""))))
                 .child(
                     div()
                         .w(px(130.))
                         .flex_shrink_0()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(c.scope.label()),
+                        .child(selectable(c.scope.label())),
                 )
         }))
         .into_any_element()
@@ -154,11 +155,11 @@ pub(crate) fn shortcut_rows(cx: &App) -> AnyElement {
 pub(super) fn open_panel(window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, |alert, _, cx| {
         alert
-            .title("Keyboard shortcuts")
-            .description(with_keys(
+            .title(selectable("Keyboard shortcuts"))
+            .description(selectable(with_keys(
                 "Single keys (?, g, j, k) work when no text field or terminal has focus. Every command, with a \
                  key or without, is in the command palette ({secondary-k}).",
-            ))
+            )))
             .width(px(820.))
             .child(shortcut_rows(cx))
             .ok_text("Close")

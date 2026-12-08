@@ -2,6 +2,7 @@
 //! one click to switch, checkboxes to view several clusters together, and "Save as set" to
 //! name the ones ticked.
 
+use crate::ui::selectable::selectable;
 use std::collections::BTreeSet;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -125,7 +126,7 @@ impl ContextPicker {
             .cursor_pointer()
             .opacity(0.)
             .group_hover(group.clone(), |s| s.opacity(0.6))
-            .tooltip(|w, cx| component::tooltip::Tooltip::new("Forget this set").build(w, cx))
+            .hoverable_tooltip(|w, cx| crate::ui::selectable::text_tip("Forget this set", w, cx))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
                 crate::settings::delete_context_set(&name);
@@ -152,11 +153,16 @@ impl ContextPicker {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .tooltip(move |w, cx| component::tooltip::Tooltip::new(names.clone()).build(w, cx))
-                    .child(set.name.clone()),
+                    .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(names.clone(), w, cx))
+                    .child(selectable(set.name.clone())),
             )
             .when(protected, |d| d.child(Icon::new(Lucide::Lock).size_3p5().text_color(theme.warning)))
-            .child(div().text_xs().text_color(if connected { theme.blue } else { theme.muted_foreground }).child(said))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if connected { theme.blue } else { theme.muted_foreground })
+                    .child(selectable(said)),
+            )
             .child(delete)
             .when(!available.is_empty(), |d| {
                 d.on_click(cx.listener(move |_, _, _, cx| cx.emit(ContextEvent::Connect(available.clone()))))
@@ -229,24 +235,26 @@ impl ContextPicker {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .when_some(full, |d, full| {
-                        d.tooltip(move |w, cx| component::tooltip::Tooltip::new(full.clone()).build(w, cx))
+                        d.hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(full.clone(), w, cx))
                     })
-                    .child(short),
+                    .child(selectable(short)),
             )
             .when(protected, |d| d.child(Icon::new(Lucide::Lock).size_3p5().text_color(theme.warning)))
-            .when(read_only, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child("read-only")))
+            .when(read_only, |d| {
+                d.child(div().text_xs().text_color(theme.muted_foreground).child(selectable("read-only")))
+            })
             .when(connected, |d| match state {
-                None => d.child(div().text_xs().text_color(theme.blue).child("connected")),
+                None => d.child(div().text_xs().text_color(theme.blue).child(selectable("connected"))),
                 Some(Conn::Connecting) => {
-                    d.child(div().text_xs().text_color(theme.muted_foreground).child("connecting…"))
+                    d.child(div().text_xs().text_color(theme.muted_foreground).child(selectable("connecting…")))
                 }
                 Some(Conn::Failed(why)) => d.child(
                     div()
                         .id(SharedString::from(format!("ctx-failed-{i}-{name}")))
                         .text_xs()
                         .text_color(theme.danger)
-                        .child("can't connect")
-                        .tooltip(move |w, cx| component::tooltip::Tooltip::new(why.clone()).build(w, cx)),
+                        .child(selectable("can't connect"))
+                        .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(why.clone(), w, cx)),
                 ),
             })
             .child(star)
@@ -323,12 +331,16 @@ impl Render for ContextPicker {
             .filter(|s| query.is_empty() || s.name.to_lowercase().contains(&query))
             .collect();
         if !sets.is_empty() {
-            rows.push(div().px_2().pt_1().text_xs().text_color(muted).child("Context sets").into_any_element());
+            rows.push(
+                div().px_2().pt_1().text_xs().text_color(muted).child(selectable("Context sets")).into_any_element(),
+            );
             for (i, set) in sets.iter().enumerate() {
                 rows.push(self.set_row(i, set, cx));
             }
             if !query.is_empty() && !matching.is_empty() {
-                rows.push(div().px_2().pt_2().text_xs().text_color(muted).child("Contexts").into_any_element());
+                rows.push(
+                    div().px_2().pt_2().text_xs().text_color(muted).child(selectable("Contexts")).into_any_element(),
+                );
             }
         }
         if query.is_empty() {
@@ -336,25 +348,47 @@ impl Render for ContextPicker {
             let (starred, first, other) = order(&self.all, &favorites, &crate::settings::get().recent_contexts);
             let sections = other.is_some() && !first.is_empty();
             if !starred.is_empty() {
-                rows.push(div().px_2().pt_1().text_xs().text_color(muted).child("Favorites").into_any_element());
+                rows.push(
+                    div().px_2().pt_1().text_xs().text_color(muted).child(selectable("Favorites")).into_any_element(),
+                );
             } else if !sets.is_empty() && !sections {
                 // Under the sets, the contexts need a header of their own ("Recent" when shown).
-                rows.push(div().px_2().pt_2().text_xs().text_color(muted).child("Contexts").into_any_element());
+                rows.push(
+                    div().px_2().pt_2().text_xs().text_color(muted).child(selectable("Contexts")).into_any_element(),
+                );
             }
             for (i, c) in starred.iter().enumerate() {
                 rows.push(self.row(i, c, cx));
             }
             let at = starred.len();
             if sections {
-                rows.push(div().px_2().pt_1().text_xs().text_color(muted).child("Recent").into_any_element());
+                rows.push(
+                    div().px_2().pt_1().text_xs().text_color(muted).child(selectable("Recent")).into_any_element(),
+                );
             } else if !starred.is_empty() {
-                rows.push(div().px_2().pt_2().text_xs().text_color(muted).child("Other contexts").into_any_element());
+                rows.push(
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(selectable("Other contexts"))
+                        .into_any_element(),
+                );
             }
             for (i, c) in first.iter().enumerate() {
                 rows.push(self.row(at + i, c, cx));
             }
             if sections {
-                rows.push(div().px_2().pt_2().text_xs().text_color(muted).child("Other contexts").into_any_element());
+                rows.push(
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(selectable("Other contexts"))
+                        .into_any_element(),
+                );
             }
             for (i, c) in other.unwrap_or_default().iter().enumerate() {
                 rows.push(self.row(at + first.len() + i, c, cx));
@@ -399,7 +433,10 @@ impl Render for ContextPicker {
                     .gap_2()
                     .pt_1()
                     .child(
-                        div().text_xs().text_color(muted).child("Click to switch · tick several to view them together"),
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(selectable("Click to switch · tick several to view them together")),
                     )
                     .child(div().flex_1())
                     .when(!self.naming && !picked.is_empty(), |d| {

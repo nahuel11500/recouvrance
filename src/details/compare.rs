@@ -80,7 +80,7 @@ impl DetailPanel {
                     h_flex()
                         .gap_1()
                         .flex_wrap()
-                        .child(div().text_xs().text_color(muted).child("Same object in"))
+                        .child(div().text_xs().text_color(muted).child(selectable("Same object in")))
                         .children(others.iter().enumerate().map(|(i, c)| {
                             let ctx = c.clone();
                             Button::new(("cmp-ctx", i))
@@ -96,7 +96,12 @@ impl DetailPanel {
                 h_flex()
                     .gap_1()
                     .flex_wrap()
-                    .child(div().text_xs().text_color(muted).child(format!("Another {} here", self.obj.kind.ar.kind)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(selectable(format!("Another {} here", self.obj.kind.ar.kind))),
+                    )
                     .children(self.compare.candidates.iter().take(40).enumerate().map(|(i, n)| {
                         let name = n.clone();
                         Button::new(("cmp-obj", i))
@@ -202,14 +207,16 @@ pub(crate) fn preview_block(p: &crate::mcp::Preview, cx: &App) -> AnyElement {
     let theme = cx.theme();
     v_flex()
         .gap_1()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child("What will change"))
-        .when_some(p.note.clone(), |d, note| d.child(div().text_color(theme.muted_foreground).child(note)))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable("What will change")))
+        .when_some(p.note.clone(), |d, note| d.child(div().text_color(theme.muted_foreground).child(selectable(note))))
         .children(p.sections.iter().map(|s| {
             v_flex()
                 .gap_0p5()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(s.title.clone()))
-                .children(s.lines.iter().map(|line| div().pl_2().child(line.clone())))
-                .when_some(s.note.clone(), |d, note| d.child(div().pl_2().text_color(theme.danger).child(note)))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable(s.title.clone())))
+                .children(s.lines.iter().map(|line| div().pl_2().child(selectable(line.clone()))))
+                .when_some(s.note.clone(), |d, note| {
+                    d.child(div().pl_2().text_color(theme.danger).child(selectable(note)))
+                })
                 .when(!s.diff.is_empty(), |d| d.child(diff_block(&s.diff, cx)))
         }))
         .into_any_element()
@@ -243,7 +250,7 @@ pub(crate) fn diff_block(lines: &[DiffLine], cx: &App) -> AnyElement {
         .text_xs()
         .children(lines.iter().map(|line| {
             let (sign, bg, fg, text) = match line {
-                DiffLine::Gap => return div().text_color(muted).child("⋯").into_any_element(),
+                DiffLine::Gap => return div().text_color(muted).child(selectable("⋯")).into_any_element(),
                 DiffLine::Removed(t) => ("-", Some(theme.danger.opacity(0.12)), theme.danger, t),
                 DiffLine::Added(t) => ("+", Some(theme.success.opacity(0.12)), theme.success, t),
                 DiffLine::Same(t) => (" ", None, muted, t),
@@ -252,7 +259,7 @@ pub(crate) fn diff_block(lines: &[DiffLine], cx: &App) -> AnyElement {
                 .px_2()
                 .when_some(bg, Styled::bg)
                 .text_color(fg)
-                .child(div().w(px(16.)).child(sign))
+                .child(div().w(px(16.)).child(selectable(sign)))
                 .child(div().whitespace_nowrap().child(selectable(text.clone())))
                 .into_any_element()
         }))

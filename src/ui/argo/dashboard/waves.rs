@@ -2,6 +2,7 @@
 //! square per wave (round for a wave of hooks only), grouped by phase, the one running (or
 //! where the sync stopped) larger with a halo; and the words that say where a sync is.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -47,11 +48,18 @@ pub(super) fn strip(w: &SyncWaves, cx: &App) -> Div {
         let label = h_flex().gap_1().text_sm().text_color(muted).whitespace_nowrap();
         let label = match (w.current(), w.place()) {
             (Some(c), Some((i, n))) if c.stage == stage && n > 1 => label
-                .child(format!("{} ·", stage.title()))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(c.name.clone()))
-                .child(format!("· {i} of {n}")),
-            _ if stage == Stage::Sync => label.child(format!("Sync · {}", crate::plural::count(waves.len(), "wave"))),
-            _ => label.child(stage.title()),
+                .child(selectable(format!("{} ·", stage.title())))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(selectable(c.name.clone())),
+                )
+                .child(selectable(format!("· {i} of {n}"))),
+            _ if stage == Stage::Sync => {
+                label.child(selectable(format!("Sync · {}", crate::plural::count(waves.len(), "wave"))))
+            }
+            _ => label.child(selectable(stage.title())),
         };
         let squares = waves.iter().map(|(i, wave)| square(wave, w.current == Some(*i), cx));
         Some(

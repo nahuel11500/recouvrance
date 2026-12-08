@@ -1,6 +1,7 @@
 //! What's new: release notes in a dialog, once after an update and from Settings → About.
 //! They come with the binary (see `crate::updates`): nothing is fetched to show them.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -43,8 +44,8 @@ fn open(notes: &[Notes], window: &mut Window, cx: &mut App) {
     let text: SharedString = updates::markdown(notes).into();
     window.open_alert_dialog(cx, move |alert, _, _| {
         alert
-            .title(title.clone())
-            .when(!description.is_empty(), |alert| alert.description(description.clone()))
+            .title(selectable(title.clone()))
+            .when(!description.is_empty(), |alert| alert.description(selectable(description.clone())))
             .width(px(680.))
             .child(
                 v_flex()

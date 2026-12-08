@@ -3,9 +3,9 @@
 //! confirmation. The copy is browsed like the live container, and deleted when the page goes
 //! away or on the button next to it.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -111,8 +111,8 @@ impl FileBrowser {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (me, guard, name, image) = (me.clone(), guard.clone(), name.clone(), image.clone());
             alert
-                .title(format!("Read container {container} from a copy of the pod?"))
-                .description(description.clone())
+                .title(selectable(format!("Read container {container} from a copy of the pod?")))
+                .description(selectable(description.clone()))
                 .child(confirm_extras(&cmd, guard.as_ref(), cx))
                 .confirm_buttons("Create the copy", false, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -185,7 +185,7 @@ impl FileBrowser {
             self._copy_task = Some(cx.spawn_in(window, async move |_, cx| {
                 if let Err(e) = pod_copy::delete_now(copy).await {
                     let text = format!("The copy of the pod could not be deleted: {}", k8s::short_error(&e));
-                    let _ = cx.update(|window, cx| window.push_notification(Notification::error(text), cx));
+                    let _ = cx.update(|window, cx| window.push_notification(crate::ui::selectable::error(text), cx));
                 }
             }));
         }
@@ -224,10 +224,10 @@ impl FileBrowser {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(div().text_sm().text_color(muted).child(format!(
+            .child(div().text_sm().text_color(muted).child(selectable(format!(
                 "Container {container} of {}/{} isn't running ({why}): nothing can run in it.",
                 self.ns, self.pod
-            )))
+            ))))
             .when_some(self.container_select.clone(), |d, s| {
                 d.child(
                     h_flex()
@@ -235,19 +235,19 @@ impl FileBrowser {
                         .items_center()
                         .text_sm()
                         .text_color(muted)
-                        .child("Container")
+                        .child(selectable("Container"))
                         .child(div().w(px(220.)).child(Select::new(&s).small())),
                 )
             })
             .child(self.copy_button(cx))
             .children(failed)
-            .child(div().max_w(px(520.)).text_xs().text_color(muted).child(format!(
+            .child(div().max_w(px(520.)).text_xs().text_color(muted).child(selectable(format!(
                 "Its files are read from a copy of the pod on the same node, with the same images and volumes and \
                  every container asleep, deleted when this page closes (after {} minutes at most). Files the \
                  container wrote while it ran are not in the copy. It needs write mode, and RBAC to create and \
                  delete pods and to exec in them.",
                 COPY_SECS / 60
-            )))
+            ))))
             .into_any_element()
     }
 
@@ -270,13 +270,13 @@ impl FileBrowser {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(Lucide::Info).size_3p5())
-                .child(div().flex_1().min_w_0().child(format!(
+                .child(div().flex_1().min_w_0().child(selectable(format!(
                     "Read from pod {}, a copy of this one started from the same images with the same volumes: files \
                      the container wrote while it ran are not here. {} holds the copy's busybox. It stops at {ends}, \
                      and is deleted when this page closes.",
                     copy.name,
                     pod_copy::TOOLS
-                )))
+                ))))
                 .child(
                     Button::new("files-end-copy")
                         .xsmall()

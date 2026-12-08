@@ -225,7 +225,7 @@ fn item_row(ctx: &Ctx, item: &Item, depth: usize, id: &str, cx: &App) -> AnyElem
         .py(px(3.))
         .gap_2()
         .text_sm()
-        .child(div().w(px(14.)).text_color(theme.border).child(if depth == 0 { "" } else { "└" }))
+        .child(div().w(px(14.)).text_color(theme.border).child(selectable(if depth == 0 { "" } else { "└" })))
         .child(Icon::new(icon_of(&item.kind)).size_4().text_color(theme.muted_foreground))
         .child(
             div()

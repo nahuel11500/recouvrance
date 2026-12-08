@@ -1,5 +1,6 @@
 //! Command palette (Ctrl+K): jump to a resource type, page, context or object, or run a command.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
@@ -283,7 +284,13 @@ impl Render for Palette {
                             .role(Role::ListBox)
                             .aria_label("Results")
                             .when(matches.is_empty(), |d| {
-                                d.child(div().p_3().text_sm().text_color(theme.muted_foreground).child("No matches"))
+                                d.child(
+                                    div()
+                                        .p_3()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child(selectable("No matches")),
+                                )
                             })
                             .children(matches.into_iter().enumerate().map(|(i, item)| {
                                 let target = item.target.clone();
@@ -306,7 +313,7 @@ impl Render for Palette {
                                         cx.listener(move |_, _, _, cx| cx.emit(PaletteEvent::Pick(target.clone()))),
                                     )
                                     .child(Icon::new(item.icon).size_4().text_color(theme.muted_foreground))
-                                    .child(div().text_sm().child(item.label))
+                                    .child(div().text_sm().child(selectable(item.label)))
                                     .child(
                                         div()
                                             .flex_1()
@@ -316,7 +323,7 @@ impl Render for Palette {
                                             .whitespace_nowrap()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(item.detail),
+                                            .child(selectable(item.detail)),
                                     )
                                     .when(!item.keys.is_empty(), |d| {
                                         d.child(crate::app::key_cap(item.keys, cx).text_color(theme.muted_foreground))
@@ -332,9 +339,9 @@ impl Render for Palette {
                             .border_color(theme.border)
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("↑↓ to move")
-                            .child("Enter to open")
-                            .child("Esc to close")
+                            .child(selectable("↑↓ to move"))
+                            .child(selectable("Enter to open"))
+                            .child(selectable("Esc to close"))
                             .child(div().flex_1())
                             .children(self.status.clone()),
                     ),
