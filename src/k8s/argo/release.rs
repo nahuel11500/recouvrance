@@ -140,29 +140,6 @@ pub fn version_of(tag: &str) -> Version {
     Version { text: tag.to_string(), ..Version::default() }
 }
 
-/// The newest of `tags` that is newer than `deployed`, compared as numbers among those written
-/// alike: a release, so no pre-release unless `deployed` is one. None when `deployed` isn't a
-/// version, or nothing is newer.
-pub fn newest<'a>(tags: impl IntoIterator<Item = &'a str>, deployed: &Version) -> Option<(String, Version)> {
-    if !deployed.numeric() {
-        return None;
-    }
-    let mut best: Option<(String, Version)> = None;
-    for tag in tags {
-        let v = version_of(tag);
-        if v.pre.is_some() && deployed.pre.is_none() {
-            continue;
-        }
-        if v.compare(deployed) != Some(Ordering::Greater) {
-            continue;
-        }
-        if best.as_ref().is_none_or(|(_, b)| v.compare(b) == Some(Ordering::Greater)) {
-            best = Some((tag.to_string(), v));
-        }
-    }
-    best
-}
-
 // MARK: Images
 
 /// Where a workload kind keeps its pod's spec.
@@ -272,13 +249,6 @@ impl Names {
     }
 }
 
-/// Whether environments of the type `kind` check the registry for a newer tag: the types
-/// `saved` in Settings (`, `-separated lines), else the production ones.
-pub fn checks_tags(saved: &[String], kind: &str) -> bool {
-    let types: Vec<&str> = saved.iter().flat_map(|l| l.split(',')).map(str::trim).filter(|t| !t.is_empty()).collect();
-    if types.is_empty() { super::environments::is_production(kind) } else { types.contains(&kind) }
-}
-
 // MARK: Chips
 
 /// One component of the product, as a chip: its short name, its repositories (a variant's
@@ -292,8 +262,6 @@ pub struct Chip {
     pub version: Version,
     /// It runs at several versions at once.
     pub several: bool,
-    /// The repository a newer tag is looked for in: its first (the shortest, not a variant).
-    pub repo: String,
 }
 
 /// The release version of the images `tags`: the newest by number, else the first.
@@ -380,7 +348,7 @@ pub fn chips(images: &[String], names: &Names, guess: impl Fn(&str) -> bool) -> 
             let (version, several) = best(&tags);
             let order = name.as_deref().map_or(usize::MAX, |n| names.order(n));
             let name = name.unwrap_or_else(|| short(&rs[0]));
-            (order, Chip { name, repo: rs[0].clone(), repos: rs, refs, version, several })
+            (order, Chip { name, repos: rs, refs, version, several })
         })
         .collect();
     out.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.name.cmp(&y.name)));
@@ -545,25 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_release_tag_is_found_among_those_written_alike() {
-        let deployed = version_of(&format!("v26-11-22-{SHA}"));
-        let tags = [
-            "v26-11-9-aaaaaaa",
-            "v26-11-23-bbbbbbb",
-            "v26-11-23-bbbbbbb-chrome",
-            "v26-11-3-ccccccc",
-            "26-12-1-ddddddd",
-            "latest",
-            "master-eeeeeee",
-            "v26-12-0-rc-1-fffffff",
-        ];
-        let (tag, v) = newest(tags, &deployed).unwrap();
-        assert_eq!((tag.as_str(), v.text.as_str()), ("v26-11-23-bbbbbbb", "v26.11.23"));
-        assert_eq!(newest(["v26-11-21-aaaaaaa", "v26-11-22-bbbbbbb"], &deployed), None, "nothing newer");
-        assert_eq!(newest(["v9-9-9-aaaaaaa"], &version_of("master-abcdef1")), None, "not a version");
-    }
-
-    #[test]
     fn only_running_workloads_count() {
         let pod = |image: &str| json!({"containers": [{"name": "a", "image": image}]});
         let objects = [
@@ -621,17 +570,6 @@ mod tests {
         // No line matches: the guess applies.
         let none = Names::parse(&refs(&["other = x"]));
         assert_eq!(super::chips(&images, &none, |r| r.ends_with("exporter")).len(), 1);
-    }
-
-    #[test]
-    fn production_types_check_tags_unless_settings_say_which() {
-        assert!(checks_tags(&[], "prod"));
-        assert!(checks_tags(&[], "preprod"));
-        assert!(!checks_tags(&[], "staging"));
-        let saved = refs(&["staging, review"]);
-        assert!(checks_tags(&saved, "staging") && checks_tags(&saved, "review"));
-        assert!(!checks_tags(&saved, "prod"));
-        assert!(!checks_tags(&refs(&["none"]), "prod"), "a type that doesn't exist turns it off");
     }
 
     #[test]

@@ -839,3 +839,73 @@ fn the_resources_in_trouble_are_those_the_problems_panel_lists() {
     assert!(fine.problems.rows.is_empty());
     assert!(fine.nodes.iter().all(|n| n.problem.is_none() && n.in_trouble() == (n.tone == Tone::Bad)));
 }
+
+/// The Argo CD pages rely on Argo CD alone (#1221): every request of the dashboard's read, and
+/// of the images of an earlier deployment the Versions card looks for, is a path of Argo CD's
+/// API sent to its server, and no code of the Argo CD pages asks an image registry, a Docker
+/// login or a git host.
+#[test]
+fn the_dashboard_reads_only_argo_cds_api() {
+    use crate::k8s::argo::sync_diff::{Revision, Target, manifests};
+    let asked = std::sync::Mutex::new(Vec::new());
+    let get = |path: String| {
+        asked.lock().unwrap().push(path);
+        async { Ok::<_, String>(json!({})) }
+    };
+    let diff_of = |v: &Value| crate::k8s::argo::server::diffs(v, "argocd.example.com".into(), Login::Cli);
+    for env in ENVIRONMENTS {
+        let mut a = app(env);
+        a["metadata"]["name"] = json!(format!("{env}-1221"));
+        futures::executor::block_on(super::extras(
+            "argocd.example.com",
+            "argocd",
+            &format!("{env}-1221"),
+            a,
+            &get,
+            diff_of,
+        ));
+    }
+    let target =
+        Target { server: "argocd.example.com".into(), namespace: "argocd".into(), name: "web-1221".into(), spec: 1 };
+    let _ = futures::executor::block_on(manifests(&target, &Revision::One("abc1221".into()), &get));
+    let asked = asked.into_inner().unwrap();
+    for part in ["/resource-tree", "/managed-resources", "/revisions/", "/manifests"] {
+        assert!(asked.iter().any(|p| p.contains(part)), "{part} is read: {asked:?}");
+    }
+    for p in &asked {
+        assert!(p.starts_with("/api/v1/applications/"), "not a path of Argo CD's API: {p}");
+    }
+
+    // The code of the Argo CD pages names no registry, Docker login or git host client.
+    let forbidden = [
+        concat!("crate::", "registry"),
+        concat!("crate::", "git_host"),
+        concat!("docker-", "credential"),
+        concat!(".docker/", "config"),
+        concat!("DOCKER_", "CONFIG"),
+        concat!("gl", "ab"),
+        concat!("GITLAB_", "TOKEN"),
+        concat!("/api/", "v4"),
+        concat!("tags/", "list"),
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![root.join("ui/argo.rs"), root.join("k8s/argo.rs")];
+    let mut dirs = vec![root.join("ui/argo"), root.join("k8s/argo")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() > 20, "the Argo CD pages' files are found: {files:?}");
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        for word in forbidden {
+            assert!(!text.contains(word), "{} names {word}", f.display());
+        }
+    }
+}
