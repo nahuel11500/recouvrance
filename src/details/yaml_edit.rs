@@ -2,8 +2,8 @@
 //! the live object is newer than the version the edit started from, with what changed, and
 //! the edit moved onto the latest version or dropped.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -53,13 +53,13 @@ impl DetailPanel {
             Ok(v) => v,
             Err(e) => {
                 let msg = format!("Invalid YAML: {}", crate::yaml::message(&e));
-                window.push_notification(Notification::error(msg), cx);
+                window.push_notification(crate::ui::selectable::error(msg), cx);
                 return;
             }
         };
         // Masks would be moved over as values.
         if has_masked_values(&edited) {
-            window.push_notification(Notification::error("Reveal secret values before editing a Secret."), cx);
+            window.push_notification(crate::ui::selectable::error("Reveal secret values before editing a Secret."), cx);
             return;
         }
         let merged = edit::rebase(&base, &edited, &live);
@@ -83,7 +83,7 @@ impl DetailPanel {
                 self.yaml.update(cx, |s, cx| s.set_value(text, window, cx));
             }
             (Err(e), _) | (_, Err(e)) => {
-                window.push_notification(Notification::error(format!("Could not merge the edit: {e:#}")), cx);
+                window.push_notification(crate::ui::selectable::error(format!("Could not merge the edit: {e:#}")), cx);
             }
         }
         cx.notify();
@@ -110,12 +110,10 @@ impl DetailPanel {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(format!("{} Saving now would be refused.", self.changed_meanwhile_text())),
-                        )
+                        .child(div().flex_1().min_w_0().child(selectable(format!(
+                            "{} Saving now would be refused.",
+                            self.changed_meanwhile_text()
+                        ))))
                         .child(
                             Button::new("meanwhile-compare")
                                 .xsmall()
@@ -153,8 +151,8 @@ impl DetailPanel {
                             .gap_0p5()
                             .font_family(mono.clone())
                             .text_xs()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(s.title.clone()))
-                            .children(s.lines.iter().map(|line| div().pl_2().child(line.clone())))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable(s.title.clone())))
+                            .children(s.lines.iter().map(|line| div().pl_2().child(selectable(line.clone()))))
                             .when(!s.diff.is_empty(), |d| d.child(diff_block(&s.diff, cx))),
                     )
                 })

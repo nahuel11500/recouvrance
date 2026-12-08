@@ -2,6 +2,7 @@
 //! YAML comes from templates (built-in or your folder), a file (picked or dropped),
 //! a URL, your $EDITOR, or forms for Secrets and ConfigMaps.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -428,12 +429,12 @@ impl ApplyView {
             let (me, guard, docs, run_as) = (me.clone(), guard.clone(), docs.clone(), run_as.clone());
             let (muted, mono) = (cx.theme().muted_foreground, cx.theme().mono_font_family.clone());
             alert
-                .title(title.clone())
-                .description(if refused {
+                .title(selectable(title.clone()))
+                .description(selectable(if refused {
                     "The server refused them to you in a dry run (see the results): turn on Run as to apply them as that identity. Server-side apply creates or updates each object:"
                 } else {
                     "The server dry run passed. Server-side apply creates or updates each object, against what is on the cluster now:"
-                })
+                }))
                 .child(if refused {
                     v_flex()
                         .gap_0p5()
@@ -445,7 +446,7 @@ impl ApplyView {
                                 .take(20)
                                 .cloned()
                                 .chain((n > 20).then(|| format!("…and {} more", n - 20)))
-                                .map(|o| div().text_sm().font_family(mono.clone()).text_color(muted).child(o)),
+                                .map(|o| div().text_sm().font_family(mono.clone()).text_color(muted).child(selectable(o))),
                         )
                         .into_any_element()
                 } else {
@@ -856,8 +857,8 @@ impl Render for ApplyView {
                 .child(
                     h_flex()
                         .gap_1()
-                        .child(label)
-                        .when(user, |d| d.child(div().text_xs().text_color(muted).child("yours"))),
+                        .child(selectable(label))
+                        .when(user, |d| d.child(div().text_xs().text_color(muted).child(selectable("yours")))),
                 )
         };
         let sidebar = v_flex()
@@ -869,7 +870,7 @@ impl Render for ApplyView {
             .pr_2()
             .border_r_1()
             .border_color(theme.border)
-            .child(div().px_2().pb_1().text_xs().text_color(muted).child("FORMS"))
+            .child(div().px_2().pb_1().text_xs().text_color(muted).child(selectable("FORMS")))
             .child(
                 side_item("form-secret".into(), "New Secret…".into(), false)
                     .on_click(cx.listener(|this, _, w, cx| this.show_form("Secret", w, cx))),
@@ -878,7 +879,7 @@ impl Render for ApplyView {
                 side_item("form-cm".into(), "New ConfigMap…".into(), false)
                     .on_click(cx.listener(|this, _, w, cx| this.show_form("ConfigMap", w, cx))),
             )
-            .child(div().px_2().pt_3().pb_1().text_xs().text_color(muted).child("TEMPLATES"))
+            .child(div().px_2().pt_3().pb_1().text_xs().text_color(muted).child(selectable("TEMPLATES")))
             .children(templates.into_iter().enumerate().map(|(i, t)| {
                 let name = t.name.clone();
                 side_item(SharedString::from(format!("tpl-{i}")), t.name, t.user)
@@ -982,11 +983,10 @@ impl Render for ApplyView {
             .when(!self.results.is_empty(), |d| {
                 d.child(v_flex().gap_0p5().p_2().rounded_md().bg(theme.secondary).children(self.results.iter().map(
                     |p| {
-                        div().text_sm().text_color(if p.ok { theme.success } else { theme.danger }).child(format!(
-                            "{} {}",
-                            if p.ok { "✓" } else { "✗" },
-                            p.text
-                        ))
+                        div()
+                            .text_sm()
+                            .text_color(if p.ok { theme.success } else { theme.danger })
+                            .child(selectable(format!("{} {}", if p.ok { "✓" } else { "✗" }, p.text)))
                     },
                 )))
             })
@@ -1030,12 +1030,12 @@ impl Render for ApplyView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Create / apply"))
-                    .child(div().text_sm().text_color(muted).child(format!(
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable("Create / apply")))
+                    .child(div().text_sm().text_color(muted).child(selectable(format!(
                         "into {}{} · kubectl apply --server-side · drop YAML files on the editor",
                         self.context,
                         self.namespace.as_ref().map_or_default(|n| format!(" / {n} (default namespace)"))
-                    ))),
+                    )))),
             )
             .child(h_flex().flex_1().min_h_0().gap_3().items_start().child(sidebar).child(main))
     }

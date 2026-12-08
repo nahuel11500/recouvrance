@@ -2,6 +2,7 @@
 //! connected clusters, their events interleaved, newest first. The events are listed once,
 //! then watched (`k8s::watch_events`). A change's diff is worked out when its row is picked.
 
+use crate::ui::selectable::selectable;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -543,11 +544,13 @@ impl TimelineView {
             .hover(|s| s.bg(theme.list_hover))
             .when(picked, |d| d.bg(theme.blue.opacity(0.12)))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(clicked.clone(), cx)))
-            .child(cell(56.).text_sm().text_color(muted).child(e.time().map_or_default(k8s::age)))
-            .when(multi, |d| d.child(cell(140.).text_sm().text_color(muted).child(e.context().to_string())))
-            .child(cell(64.).text_xs().text_color(if e.is_event() { muted } else { theme.blue }).child(source))
-            .child(cell(130.).text_xs().text_color(muted).child(e.kind().to_string()))
-            .child(cell(260.).text_sm().child(place))
+            .child(cell(56.).text_sm().text_color(muted).child(selectable(e.time().map_or_default(k8s::age))))
+            .when(multi, |d| d.child(cell(140.).text_sm().text_color(muted).child(selectable(e.context().to_string()))))
+            .child(
+                cell(64.).text_xs().text_color(if e.is_event() { muted } else { theme.blue }).child(selectable(source)),
+            )
+            .child(cell(130.).text_xs().text_color(muted).child(selectable(e.kind().to_string())))
+            .child(cell(260.).text_sm().child(selectable(place)))
             .child(
                 div()
                     .flex_1()
@@ -557,7 +560,7 @@ impl TimelineView {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .when(e.warning(), |d| d.text_color(theme.warning))
-                    .child(e.summary()),
+                    .child(selectable(e.summary())),
             )
             .into_any_element()
     }
@@ -573,16 +576,16 @@ impl TimelineView {
         let body = match (e, &self.diff) {
             (Entry::Event(..), _) => div().into_any_element(),
             (_, Some(lines)) if lines.is_empty() => {
-                div().text_xs().text_color(muted).child("No difference.").into_any_element()
+                div().text_xs().text_color(muted).child(selectable("No difference.")).into_any_element()
             }
             (_, Some(lines)) => diff_block(lines, cx),
             (_, None) => div()
                 .text_xs()
                 .text_color(muted)
-                .child(
+                .child(selectable(
                     "No diff kept: too big, or the kind is recorded from its lists, which compare labels and \
                      annotations (Settings → Timeline records whole objects of the kinds named there).",
-                )
+                ))
                 .into_any_element(),
         };
         v_flex()
@@ -597,13 +600,13 @@ impl TimelineView {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(format!(
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(format!(
                         "{} {}{}",
                         e.kind(),
                         e.namespace().map_or_default(|ns| format!("{ns}/")),
                         e.name()
-                    )))
-                    .child(div().text_xs().text_color(muted).child(format!("{} · {when}", e.context())))
+                    ))))
+                    .child(div().text_xs().text_color(muted).child(selectable(format!("{} · {when}", e.context()))))
                     .child(div().flex_1())
                     .when(connected && !deleted, |d| {
                         d.child(Button::new("timeline-open").xsmall().ghost().label("Open").on_click(cx.listener(
@@ -613,7 +616,7 @@ impl TimelineView {
                         )))
                     }),
             )
-            .child(div().text_sm().when(e.warning(), |d| d.text_color(theme.warning)).child(e.summary()))
+            .child(div().text_sm().when(e.warning(), |d| d.text_color(theme.warning)).child(selectable(e.summary())))
             .child(body)
             .into_any_element()
     }
@@ -700,18 +703,21 @@ impl Render for TimelineView {
         let picked = self.picked.clone();
         // Events that could not be read, by cluster (the others are shown), and what is shown
         // where a cluster keeps more events than are held.
-        let errors = error_lines(&self.sources).into_iter().map(|e| div().text_xs().text_color(theme.danger).child(e));
-        let coverage = coverage_lines(&self.sources).into_iter().map(|c| div().text_xs().text_color(muted).child(c));
+        let errors = error_lines(&self.sources)
+            .into_iter()
+            .map(|e| div().text_xs().text_color(theme.danger).child(selectable(e)));
+        let coverage =
+            coverage_lines(&self.sources).into_iter().map(|c| div().text_xs().text_color(muted).child(selectable(c)));
         v_flex()
             .size_full()
             .p_4()
             .gap_3()
             .child(header)
             .child(controls)
-            .children(problems.into_iter().map(|p| div().text_xs().text_color(theme.danger).child(p)))
+            .children(problems.into_iter().map(|p| div().text_xs().text_color(theme.danger).child(selectable(p))))
             .children(errors)
             .children(coverage)
-            .when(empty, |d| d.child(div().text_sm().text_color(muted).child(empty_text)))
+            .when(empty, |d| d.child(div().text_sm().text_color(muted).child(selectable(empty_text))))
             .child(
                 // Only the rows on screen are laid out: a long timeline stays smooth.
                 uniform_list(

@@ -1,8 +1,8 @@
 //! Files: download and upload through the container, download the YAML.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{ConfirmButtons as _, DetailPanel, confirm_extras, guard_ok, kubectl, shell_word, writes_still_on};
@@ -19,8 +19,8 @@ impl DetailPanel {
             .and_then(|(mut f, path)| f.write_all(self.yaml_text.as_bytes()).map(|()| path));
         window.push_notification(
             match r {
-                Ok(path) => Notification::success(format!("Saved {}", path.display())),
-                Err(e) => Notification::error(format!("Could not save: {e}")),
+                Ok(path) => crate::ui::selectable::success(format!("Saved {}", path.display())),
+                Err(e) => crate::ui::selectable::error(format!("Could not save: {e}")),
             },
             cx,
         );
@@ -45,8 +45,8 @@ impl DetailPanel {
             let (input, panel, container, guard) = (input.clone(), panel.clone(), container.clone(), guard.clone());
             let path = input.read(cx).value().to_string();
             alert
-                .title(format!("Download from {container}"))
-                .description("A file is saved as is; a folder is saved as a .tar.")
+                .title(selectable(format!("Download from {container}")))
+                .description(selectable("A file is saved as is; a folder is saved as a .tar."))
                 .child(Input::new(&input))
                 .child(confirm_extras(
                     &kubectl(
@@ -76,10 +76,12 @@ impl DetailPanel {
                         let task = cx.spawn_in(window, async move |_, cx| {
                             let r = k8s::download_from_container(client, ns, pod, Some(container), path).await;
                             let _ = cx.update(|window, cx| match r {
-                                Ok(dest) => window
-                                    .push_notification(Notification::success(format!("Saved {}", dest.display())), cx),
+                                Ok(dest) => window.push_notification(
+                                    crate::ui::selectable::success(format!("Saved {}", dest.display())),
+                                    cx,
+                                ),
                                 Err(e) => window.push_notification(
-                                    Notification::error(format!("Download failed: {}", k8s::short_error(&e))),
+                                    crate::ui::selectable::error(format!("Download failed: {}", k8s::short_error(&e))),
                                     cx,
                                 ),
                             });
@@ -136,8 +138,8 @@ impl DetailPanel {
                 (input.clone(), panel.clone(), container.clone(), local.clone(), guard.clone());
             let dir = input.read(cx).value().to_string();
             alert
-                .title(format!("Upload {file} to {container}"))
-                .description("Folder in the container (it must exist and be writable):")
+                .title(selectable(format!("Upload {file} to {container}")))
+                .description(selectable("Folder in the container (it must exist and be writable):"))
                 .child(Input::new(&input))
                 .child(confirm_extras(
                     &kubectl(
@@ -173,10 +175,13 @@ impl DetailPanel {
                             let r = k8s::upload_to_container(client, ns, pod, Some(container), local, dir).await;
                             let _ = cx.update(|window, cx| match r {
                                 Ok(dest) => {
-                                    window.push_notification(Notification::success(format!("Uploaded to {dest}")), cx);
+                                    window.push_notification(
+                                        crate::ui::selectable::success(format!("Uploaded to {dest}")),
+                                        cx,
+                                    );
                                 }
                                 Err(e) => window.push_notification(
-                                    Notification::error(format!("Upload failed: {}", k8s::short_error(&e))),
+                                    crate::ui::selectable::error(format!("Upload failed: {}", k8s::short_error(&e))),
                                     cx,
                                 ),
                             });

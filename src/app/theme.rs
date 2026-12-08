@@ -1,6 +1,5 @@
 //! Theme, accent color and zoom, saved between runs.
 
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeColor, ThemeMode, WindowExt as _};
 use gpui_kit::*;
 
@@ -265,7 +264,7 @@ pub fn set_zoom(z: f32, window: &mut Window, cx: &mut App) {
     let _ = std::fs::write(zoom_path(), z.to_string());
     let mode = cx.theme().mode;
     apply_theme(mode, Some(window), cx);
-    window.push_notification(Notification::info(format!("Zoom {:.0}%", z * 100.)), cx);
+    window.push_notification(crate::ui::selectable::info(format!("Zoom {:.0}%", z * 100.)), cx);
 }
 
 pub(super) fn ui_prefs_path() -> std::path::PathBuf {

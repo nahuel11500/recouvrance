@@ -118,7 +118,7 @@ pub fn container(ctx: &Ctx, name: &str, cx: &App) -> AnyElement {
     let obj = ctx.obj;
     let containers = k8s::spec_containers(&obj["spec"]);
     let Some(sc) = containers.iter().find(|c| c.name == name) else {
-        return div().child("Container not found").into_any_element();
+        return div().child(selectable("Container not found")).into_any_element();
     };
     let (c, st) = (sc.spec, sc.status(obj));
     let state = container_state(st);
@@ -349,7 +349,7 @@ fn container_env(ctx: &Ctx, c: &Value, cx: &App) -> Vec<AnyElement> {
                 .text_sm()
                 .text_color(cx.theme().blue)
                 .cursor_pointer()
-                .child(if hidden > 0 { format!("Show {hidden} more") } else { "Show less".to_string() })
+                .child(selectable(if hidden > 0 { format!("Show {hidden} more") } else { "Show less".to_string() }))
                 .on_click(move |_, _, cx| {
                     let _ = panel.update(cx, crate::details::DetailPanel::toggle_env);
                 }),
@@ -710,7 +710,11 @@ fn shrinks(title: &str) -> bool {
 /// on a column sorts on it.
 pub(super) fn pods_table(ctx: &Ctx, cx: &App) -> AnyElement {
     if ctx.related.pod_rows.is_empty() {
-        return div().text_sm().text_color(cx.theme().muted_foreground).child("No pods.").into_any_element();
+        return div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(selectable("No pods."))
+            .into_any_element();
     }
     let muted = cx.theme().muted_foreground;
     h_flex()
@@ -730,7 +734,7 @@ pub(super) fn pods_table(ctx: &Ctx, cx: &App) -> AnyElement {
                 .gap_1()
                 .cursor_pointer()
                 .hover(|s| s.text_color(cx.theme().foreground))
-                .child(title)
+                .child(selectable(title))
                 .when_some(sorted, |d, desc| {
                     let icon = if desc { Lucide::SortDescending } else { Lucide::SortAscending };
                     d.child(Icon::new(icon).size_3())
@@ -809,7 +813,7 @@ pub(super) fn pod_row(ctx: &Ctx, p: &PodRow, cx: &App) -> AnyElement {
         cell.child(
             h_flex()
                 .gap_2()
-                .child(div().w(px(64.)).flex_none().child(value.map_or_default(format)))
+                .child(div().w(px(64.)).flex_none().child(selectable(value.map_or_default(format))))
                 .child(div().flex_1().child(usage_bar(value, request, limit, color, cx))),
         )
     };
@@ -817,17 +821,21 @@ pub(super) fn pod_row(ctx: &Ctx, p: &PodRow, cx: &App) -> AnyElement {
     let cells = pod_columns(ctx.ns().is_some()).into_iter().map(|(title, width, _)| {
         let cell = pod_cell(title, width);
         match title {
-            "Namespace" => cell.text_color(theme.muted_foreground).child(p.namespace.clone().unwrap_or_default()),
+            "Namespace" => {
+                cell.text_color(theme.muted_foreground).child(selectable(p.namespace.clone().unwrap_or_default()))
+            }
             "Name" => cell.child(ctx.link_in(p.name.clone(), "pods", &p.name, p.namespace.clone(), cx)),
             "Ready" => cell
                 .text_color(if p.ready == p.total { theme.success } else { theme.warning })
-                .child(format!("{}/{}", p.ready, p.total)),
-            "Status" => cell.text_color(state_color(&p.phase, cx)).child(p.phase.clone()),
+                .child(selectable(format!("{}/{}", p.ready, p.total))),
+            "Status" => cell.text_color(state_color(&p.phase, cx)).child(selectable(p.phase.clone())),
             "CPU" => usage(cell, p.cpu, k8s::format_cpu, theme.blue),
             "Memory" => usage(cell, p.mem, k8s::format_bytes, theme.success),
-            "Restarts" => cell.when(p.restarts > 0, |d| d.text_color(theme.warning)).child(p.restarts.to_string()),
+            "Restarts" => {
+                cell.when(p.restarts > 0, |d| d.text_color(theme.warning)).child(selectable(p.restarts.to_string()))
+            }
             "Node" => cell.child(ctx.link(p.node.clone(), "nodes", &p.node, cx)),
-            _ => cell.text_color(theme.muted_foreground).child(p.created.map_or_default(k8s::age)),
+            _ => cell.text_color(theme.muted_foreground).child(selectable(p.created.map_or_default(k8s::age))),
         }
     });
     h_flex().gap_3().py_1().text_sm().border_b_1().border_color(theme.border).children(cells).into_any_element()

@@ -1,11 +1,11 @@
 //! Log viewer: merged streams of one or more pods, filters, find, histogram.
 
+use crate::ui::selectable::selectable;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -679,7 +679,7 @@ impl LogsView {
             .when(!self.wrap, Styled::whitespace_nowrap)
             .when(crate::settings::get().log_timestamps, |d| {
                 let w = if self.dated { 108. } else { 56. };
-                d.child(div().w(px(w)).flex_shrink_0().text_color(theme.muted_foreground).child(time))
+                d.child(div().w(px(w)).flex_shrink_0().text_color(theme.muted_foreground).child(selectable(time)))
             })
             .when_some(tag, |d, (tag, w)| {
                 d.child(
@@ -690,7 +690,7 @@ impl LogsView {
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .text_color(pod_color(l.src, cx))
-                        .child(tag),
+                        .child(selectable(tag)),
                 )
             })
             .child(div().when(self.wrap, |d| d.flex_1().min_w_0()).child(text))
@@ -807,9 +807,9 @@ impl LogsView {
                 h_flex()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(fmt(*first))
+                    .child(selectable(fmt(*first)))
                     .child(div().flex_1())
-                    .child(fmt(*last)),
+                    .child(selectable(fmt(*last))),
             )
             .into_any_element();
         self.dated = dated;
@@ -862,7 +862,9 @@ impl Render for LogsView {
                         d.child(div().w(px(180.)).child(Select::new(&s).small()))
                     })
                     .when(multi, |d| {
-                        d.child(div().text_xs().text_color(muted).child(format!("{} pods", self.pods.len())))
+                        d.child(
+                            div().text_xs().text_color(muted).child(selectable(format!("{} pods", self.pods.len()))),
+                        )
                     })
                     .child(div().flex_1().child(Input::new(&self.search).small().cleanable(true)))
                     .child(Checkbox::new("follow").label("Follow").checked(self.follow).on_click(cx.listener(
@@ -919,8 +921,8 @@ impl Render for LogsView {
                             .tooltip("Save the shown lines to ~/Downloads")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let note = match this.save_to_downloads() {
-                                    Ok(path) => Notification::success(format!("Saved {}", path.display())),
-                                    Err(e) => Notification::error(format!("Could not save logs: {e}")),
+                                    Ok(path) => crate::ui::selectable::success(format!("Saved {}", path.display())),
+                                    Err(e) => crate::ui::selectable::error(format!("Could not save logs: {e}")),
                                 };
                                 window.push_notification(note, cx);
                             })),
@@ -930,7 +932,7 @@ impl Render for LogsView {
                 h_flex()
                     .gap_1()
                     .text_xs()
-                    .child(div().text_color(muted).child("Level"))
+                    .child(div().text_color(muted).child(selectable("Level")))
                     .children(
                         [
                             ("All", None),
@@ -954,7 +956,7 @@ impl Render for LogsView {
                         }),
                     )
                     .child(div().w(px(16.)))
-                    .child(div().text_color(muted).child("Since"))
+                    .child(div().text_color(muted).child(selectable("Since")))
                     .children(SINCE.into_iter().enumerate().map(|(i, (label, secs))| {
                         Button::new(("since", i))
                             .xsmall()
@@ -1017,15 +1019,15 @@ impl Render for LogsView {
                             .on_click(cx.listener(|this, _, _, cx| this.step_find(1, cx))),
                     )
                     .child(div().text_color(if self.find_error.is_some() { cx.theme().danger } else { muted }).child(
-                        match (&self.find_error, &self.find_re) {
+                        selectable(match (&self.find_error, &self.find_re) {
                             (Some(e), _) => e.clone(),
                             (None, Some(_)) if hits == 0 => "No matches".into(),
                             (None, Some(_)) => format!("{} of {hits}", self.find_cur + 1).into(),
                             _ => SharedString::default(),
-                        },
+                        }),
                     )),
             )
-            .when_some(self.status_text(), |d, s| d.child(div().text_xs().text_color(muted).child(s)))
+            .when_some(self.status_text(), |d, s| d.child(div().text_xs().text_color(muted).child(selectable(s))))
             .child(histogram)
             .child(
                 div()

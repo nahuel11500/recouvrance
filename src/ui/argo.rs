@@ -10,6 +10,7 @@
 //! Argo CD is read only by its API: each server's Applications are kept live from Argo CD's
 //! stream (see `k8s::argo::api`), which stops while no window shows the page.
 
+use crate::ui::selectable::selectable;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -739,11 +740,11 @@ impl ArgoView {
             .gap_3()
             .text_sm()
             .text_color(theme.muted_foreground)
-            .child("No Argo CD server is logged in to or set. Argo CD is read only through its API.")
-            .child(
+            .child(selectable("No Argo CD server is logged in to or set. Argo CD is read only through its API."))
+            .child(selectable(
                 "Connect to it here (SSO, a password or a token), or log in with `argocd login <server>`: the \
                  argocd CLI's servers are read.",
-            )
+            ))
             .child(
                 h_flex().child(
                     Button::new("argo-connect")
@@ -754,7 +755,7 @@ impl ArgoView {
                         .on_click(|_, window, cx| crate::ui::argo_connect::open(None, window, cx)),
                 ),
             )
-            .children(fleet.errors.iter().map(|e| div().text_color(theme.danger).child(e.clone())))
+            .children(fleet.errors.iter().map(|e| div().text_color(theme.danger).child(selectable(e.clone()))))
             .into_any_element()
     }
 
@@ -980,11 +981,11 @@ impl ArgoView {
                     .when(h.depth == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .when(h.depth > 0, |d| d.font_weight(FontWeight::MEDIUM))
                     .whitespace_nowrap()
-                    .child(h.title.clone()),
+                    .child(selectable(h.title.clone())),
             )
-            .child(div().text_xs().text_color(muted).child(crate::plural::count(h.envs, "environment")))
+            .child(div().text_xs().text_color(muted).child(selectable(crate::plural::count(h.envs, "environment"))))
             .when(h.looks > 0, |d| {
-                d.child(div().text_xs().text_color(theme.warning).child(format!("{} to look at", h.looks)))
+                d.child(div().text_xs().text_color(theme.warning).child(selectable(format!("{} to look at", h.looks))))
             })
             .into_any_element()
     }
@@ -1044,17 +1045,26 @@ impl ArgoView {
                 h_flex()
                     .gap_1()
                     .min_w_0()
-                    .child(div().flex_none().text_xs().text_color(muted).child(component))
-                    .child(div().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_xs().child(tag))
+                    .child(div().flex_none().text_xs().text_color(muted).child(selectable(component)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_xs()
+                            .child(selectable(tag)),
+                    )
             }));
         let images = h_flex()
             .id(("argo-images", i))
             .gap_2()
             .overflow_hidden()
             .child(chips)
-            .when(more > 0, |d| d.child(div().flex_none().text_xs().text_color(muted).child(format!("+{more}"))))
+            .when(more > 0, |d| {
+                d.child(div().flex_none().text_xs().text_color(muted).child(selectable(format!("+{more}"))))
+            })
             .when(!tip.is_empty(), |d| {
-                d.tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                d.hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx))
             });
         let last_sync = env.last_sync.map(|t| format!("{} ago", k8s::age(t)));
         // The namespace only where it isn't the environment's own name.
@@ -1092,7 +1102,7 @@ impl ArgoView {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_color(theme.blue)
-                            .child(env.name.clone()),
+                            .child(selectable(env.name.clone())),
                     )
                     .when(several, |d| {
                         let what: SharedString = crate::plural::count(env.members.len(), "Application").into();
@@ -1104,8 +1114,8 @@ impl ArgoView {
                                 .text_color(muted)
                                 .role(Role::Label)
                                 .aria_label(what.clone())
-                                .tooltip(move |w, cx| component::tooltip::Tooltip::new(what.clone()).build(w, cx))
-                                .child(env.members.len().to_string()),
+                                .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(what.clone(), w, cx))
+                                .child(selectable(env.members.len().to_string())),
                         )
                     })
                     .child(star),
@@ -1119,11 +1129,13 @@ impl ArgoView {
                     column(220., true)
                         .id(("argo-destination", i))
                         .text_color(muted)
-                        .child(destination)
-                        .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx)),
+                        .child(selectable(destination))
+                        .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx)),
                 )
             })
-            .when(self.several_sources(), |d| d.child(column(150., true).text_color(muted).child(root.server.name())));
+            .when(self.several_sources(), |d| {
+                d.child(column(150., true).text_color(muted).child(selectable(root.server.name())))
+            });
         h_flex()
             .id(("argo-row", i))
             .group(SharedString::from(format!("argo-row-{i}")))
@@ -1197,7 +1209,7 @@ impl ArgoView {
                 Some(when) => format!("{phase}, {when} ago"),
                 None => phase.clone(),
             };
-            div().text_color(argo::operation_tone(phase).color(cx)).child(text)
+            div().text_color(argo::operation_tone(phase).color(cx)).child(selectable(text))
         });
         let next = &rows.next[ix];
         let next_color = match next {
@@ -1228,28 +1240,32 @@ impl ArgoView {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_color(theme.blue)
-                            .child(label),
+                            .child(selectable(label)),
                     )
                     .child(star),
             )
             .child(
                 column(90., false)
                     .text_color(argo::sync_tone(&app.sync, app.automated).color(cx))
-                    .child(app.sync.clone()),
+                    .child(selectable(app.sync.clone())),
             )
             .child(
                 column(100., false)
                     .text_color(argo::listed_health_tone(&app.health, app.automated).color(cx))
-                    .child(app.health.clone()),
+                    .child(selectable(app.health.clone())),
             )
             .child(
                 column(110., true)
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
-                    .child(app.revision.clone().unwrap_or_default()),
+                    .child(selectable(app.revision.clone().unwrap_or_default())),
             )
-            .child(column(70., false).text_color(muted).child(if app.automated { "Auto" } else { "Manual" }))
-            .child(column(110., true).text_color(next_color).child(next.text(rows.now)))
+            .child(column(70., false).text_color(muted).child(selectable(if app.automated {
+                "Auto"
+            } else {
+                "Manual"
+            })))
+            .child(column(110., true).text_color(next_color).child(selectable(next.text(rows.now))))
             .child(column(190., true).children(last_sync));
         h_flex()
             .id(("argo-row", i))
@@ -1277,7 +1293,7 @@ impl ArgoView {
     }
 
     fn header(&self, cx: &App) -> Div {
-        let cell = |w: f32, shrinks: bool, text: &'static str| column(w, shrinks).child(text);
+        let cell = |w: f32, shrinks: bool, text: &'static str| column(w, shrinks).child(selectable(text));
         let (cluster, namespace) = self.rows.as_ref().map_or((false, false), |r| (r.show_cluster, r.show_namespace));
         // Built like an environment's row (`env_row`): the same padding and gaps, the columns
         // in one box with the menu's room after it, so they get the same room and shrink alike.
@@ -1288,9 +1304,9 @@ impl ArgoView {
             .gap(px(COL_GAP))
             // Over the checkbox and the chevron, then the name cell: it ends at `NAME` like
             // every row's.
-            .child(div().w(px(NAME)).flex_none().pl(px(LEAD)).child("Environment"))
-            .child(div().w(px(BADGES)).flex_none().child("State"))
-            .child(div().flex_1().min_w(px(120.)).overflow_hidden().child("Images"))
+            .child(div().w(px(NAME)).flex_none().pl(px(LEAD)).child(selectable("Environment")))
+            .child(div().w(px(BADGES)).flex_none().child(selectable("State")))
+            .child(div().flex_1().min_w(px(120.)).overflow_hidden().child(selectable("Images")))
             .child(cell(90., false, "Last sync"))
             .when(cluster || namespace, |d| d.child(cell(220., true, "Destination")))
             .when(self.several_sources(), |d| d.child(cell(150., true, "Argo CD")));
@@ -1459,7 +1475,7 @@ fn state_badges(i: usize, s: envs::State, cx: &App) -> Div {
             .text_xs()
             .text_color(color)
             .whitespace_nowrap()
-            .child(text)
+            .child(selectable(text))
     };
     let all = badges_of(s);
     let (shown, more) = capped(&all);
@@ -1477,7 +1493,7 @@ fn state_badges(i: usize, s: envs::State, cx: &App) -> Div {
                     .id(("argo-state-more", i))
                     .role(Role::Label)
                     .aria_label(SharedString::from(format!("{more} more: {tip}")))
-                    .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx)),
+                    .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx)),
             )
         })
 }
@@ -1539,7 +1555,7 @@ fn search_picker(
         .flex_none()
         .w(px(width))
         .child(select)
-        .when_some(tip, |d, tip| d.tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx)))
+        .when_some(tip, |d, tip| d.hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx)))
 }
 
 /// The label of the type filter's "on a version tag" choice.
@@ -1680,18 +1696,20 @@ impl Render for ArgoView {
         self.sync_pickers(window, cx);
         let theme = cx.theme().clone();
         let body: AnyElement = match &self.rows {
-            None => div().p_4().text_color(theme.muted_foreground).child("Reading Argo CD…").into_any_element(),
+            None => {
+                div().p_4().text_color(theme.muted_foreground).child(selectable("Reading Argo CD…")).into_any_element()
+            }
             Some(rows) if rows.fleet.servers.is_empty() => self.no_server(&rows.fleet, cx),
             // No list in yet: no count, no tile, no filter at 0 (unknown is not none, #1124).
             Some(rows) if rows.fleet.apps.is_empty() && rows.fleet.read().is_empty() => div()
                 .p_4()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(if rows.fleet.reading.is_empty() {
+                .child(selectable(if rows.fleet.reading.is_empty() {
                     "No Argo CD server could be read, so its Applications are unknown: why is said above.".to_string()
                 } else {
                     envs::summary(0, None, 0, &rows.fleet)
-                })
+                }))
                 .into_any_element(),
             Some(rows) => {
                 let count = self.lines.len();
@@ -1717,13 +1735,13 @@ impl Render for ArgoView {
                             .gap_1()
                             .child(tab("argo-tab-overview", "Overview", false, cx))
                             .child(tab("argo-tab-list", "Environments", true, cx))
-                            .child(div().pl_2().text_sm().child(summary)),
+                            .child(div().pl_2().text_sm().child(selectable(summary))),
                     )
                     .children((!type_errors.is_empty()).then(|| {
-                        div().px_2().pb_2().text_xs().text_color(theme.warning).child(format!(
+                        div().px_2().pb_2().text_xs().text_color(theme.warning).child(selectable(format!(
                             "Environment types that don't read (Settings → Argo CD), left out: {}",
                             type_errors.join("; ")
-                        ))
+                        )))
                     }));
                 if !self.list_shown {
                     return self.page(
@@ -1791,12 +1809,12 @@ impl ArgoView {
                         .px_2()
                         .text_xs()
                         .text_color(theme.danger)
-                        .child(if none_read {
+                        .child(selectable(if none_read {
                             "No Argo CD server could be read:"
                         } else {
                             "Some Argo CD servers could not be read:"
-                        })
-                        .children(errors.into_iter().map(|e| div().child(e)))
+                        }))
+                        .children(errors.into_iter().map(|e| div().child(selectable(e))))
                         .when(!relogin.is_empty(), |d| {
                             d.child(h_flex().gap_1().pt_1().children(relogin.into_iter().enumerate().map(
                                 |(i, (base, insecure))| {

@@ -1,11 +1,11 @@
 //! Detail page for one object: overview, containers, revisions, logs, YAML, history, events, files, shell.
 
+use crate::ui::selectable::selectable;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::EditorState;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use kube::Client;
 
@@ -94,12 +94,12 @@ pub fn ensure_writes(window: &mut Window, cx: &mut App) -> bool {
     }
     window.open_alert_dialog(cx, |alert, _, _| {
         alert
-            .title("Enable write actions?")
-            .description(
+            .title(selectable("Enable write actions?"))
+            .description(selectable(
                 "Recouvrance is read-only by default. Enabling writes lets you scale, restart, run, suspend, drain, \
                  delete and edit, open shells in containers and run plugins, using your own kubeconfig credentials. \
                  Every action still asks for confirmation.",
-            )
+            ))
             .show_cancel(true)
             .ok_text("Enable writes")
             .on_ok(|_, _, cx| {
@@ -121,8 +121,8 @@ pub fn ensure_argo_writes(what: &str, server: &str, window: &mut Window, cx: &mu
     let text = argo_writes_text(what, server);
     window.open_alert_dialog(cx, move |alert, _, _| {
         alert
-            .title("Turn writes on for Argo CD?")
-            .description(text.clone())
+            .title(selectable("Turn writes on for Argo CD?"))
+            .description(selectable(text.clone()))
             .show_cancel(true)
             .ok_text("Turn writes on")
             .on_ok(|_, _, cx| {
@@ -151,7 +151,7 @@ pub fn not_read_only(context: &str, window: &mut Window, cx: &mut App) -> bool {
     if !crate::settings::is_read_only(context) {
         return true;
     }
-    window.push_notification(Notification::error(k8s::gate::read_only_refusal(context)), cx);
+    window.push_notification(crate::ui::selectable::error(k8s::gate::read_only_refusal(context)), cx);
     false
 }
 
@@ -161,7 +161,7 @@ pub fn writes_still_on(window: &mut Window, cx: &mut App) -> bool {
     if writes_enabled(cx) {
         return true;
     }
-    window.push_notification(Notification::error("Write mode is off: nothing was changed."), cx);
+    window.push_notification(crate::ui::selectable::error("Write mode is off: nothing was changed."), cx);
     false
 }
 
@@ -609,7 +609,7 @@ impl DetailPanel {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (panel, ev, guard) = (panel.clone(), ev.clone(), guard.clone());
             alert
-                .title(format!("Run {}?", plugin.name))
+                .title(selectable(format!("Run {}?", plugin.name)))
                 .child(confirm_extras(&command, guard.as_ref(), cx))
                 .confirm_buttons("Run", false, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -830,7 +830,7 @@ impl DetailPanel {
                     this.start_live(window, cx);
                     if let Some(action) = this.pending_action.take() {
                         window.push_notification(
-                            Notification::error(format!(
+                            crate::ui::selectable::error(format!(
                                 "Could not read {} {}, so nothing was done ({action}): {}",
                                 this.obj.kind.ar.kind,
                                 this.obj.name,

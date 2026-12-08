@@ -1,8 +1,8 @@
 //! Write actions and their confirmations: scale, restart, rollback, delete, debug, node shell, RBAC bindings, files, YAML saves.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -41,9 +41,9 @@ impl DetailPanel {
             let _ = this.update_in(cx, |this, window, cx| {
                 let ok = result.is_ok();
                 match result {
-                    Ok(msg) => window.push_notification(Notification::success(msg), cx),
+                    Ok(msg) => window.push_notification(crate::ui::selectable::success(msg), cx),
                     Err(e) => window.push_notification(
-                        Notification::error(format!("{label} failed: {}", k8s::short_error(&e))),
+                        crate::ui::selectable::error(format!("{label} failed: {}", k8s::short_error(&e))),
                         cx,
                     ),
                 }
@@ -83,8 +83,8 @@ impl DetailPanel {
             let cmd =
                 cmd.replace("--replicas=…", &format!("--replicas={}", if typed.is_empty() { "…" } else { &typed }));
             alert
-                .title(title.clone())
-                .description(description.clone())
+                .title(selectable(title.clone()))
+                .description(selectable(description.clone()))
                 .child(Input::new(&input))
                 .child(confirm_with(&cmd, guard.as_ref(), &run_as, cx))
                 .confirm_buttons("Scale", false, guard.as_ref())
@@ -183,8 +183,8 @@ impl DetailPanel {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (panel, guard, run_as) = (panel.clone(), guard.clone(), run_as.clone());
             alert
-                .title(title.clone())
-                .description(description)
+                .title(selectable(title.clone()))
+                .description(selectable(description))
                 .child(confirm_with(&cmd, guard.as_ref(), &run_as, cx))
                 .confirm_buttons(ok, false, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -264,13 +264,13 @@ impl DetailPanel {
                         Err(e) if confirmable => format!("{changes} The server refused it to you in a dry run ({}): turn on Run as to roll back as that identity.", k8s::short_error(e)),
                         // Nothing to confirm: the real rollback would fail the same way.
                         Err(e) => return alert
-                            .title(title.clone())
-                            .description(format!("The server dry run failed, so nothing was changed: {e:#}"))
+                            .title(selectable(title.clone()))
+                            .description(selectable(format!("The server dry run failed, so nothing was changed: {e:#}")))
                             .ok_text("Close"),
                     };
                     alert
-                        .title(title.clone())
-                        .description(summary)
+                        .title(selectable(title.clone()))
+                        .description(selectable(summary))
                         .child(confirm_with(&cmd, guard.as_ref(), &run_as, cx))
                         .confirm_buttons("Roll back", false, guard.as_ref())
                         .on_ok(move |_, window, cx| {
@@ -335,11 +335,11 @@ impl DetailPanel {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (guard, panel) = (guard.clone(), panel.clone());
             alert
-                .title(format!("Open a root shell on node {node}?"))
-                .description(
+                .title(selectable(format!("Open a root shell on node {node}?")))
+                .description(selectable(
                     "Starts a privileged pod on the node that enters the host's namespaces: you get root on the node. \
                      The pod is deleted when its shell ends or this page closes, and after 4 hours at most.",
-                )
+                ))
                 .child(confirm_extras(&cmd, guard.as_ref(), cx))
                 .confirm_buttons("Open shell", true, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -355,7 +355,7 @@ impl DetailPanel {
     pub(super) fn start_node_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (client, node) = (self.client.clone(), self.obj.name.clone());
         let image = crate::settings::cluster(&self.context).node_shell_image.unwrap_or_else(|| "busybox:1.37".into());
-        window.push_notification(Notification::info("Starting a node shell pod…"), cx);
+        window.push_notification(crate::ui::selectable::info("Starting a node shell pod…"), cx);
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = k8s::create_node_shell(client.clone(), node, image, false).await;
             let created = result.as_ref().ok().cloned();
@@ -380,8 +380,10 @@ impl DetailPanel {
                     this.tab = DetailTab::Shell;
                     cx.notify();
                 }
-                Err(e) => window
-                    .push_notification(Notification::error(format!("Node shell failed: {}", k8s::short_error(&e))), cx),
+                Err(e) => window.push_notification(
+                    crate::ui::selectable::error(format!("Node shell failed: {}", k8s::short_error(&e))),
+                    cx,
+                ),
             });
             // The page went away while the pod started: nobody will use it.
             if shown.is_err()
@@ -464,14 +466,14 @@ impl DetailPanel {
                 ),
             );
             alert
-                .title(format!("Debug pod {pod}?"))
-                .description("Adds an ephemeral container to the running pod and opens a shell in it. It stays until the pod is replaced.")
+                .title(selectable(format!("Debug pod {pod}?")))
+                .description(selectable("Adds an ephemeral container to the running pod and opens a shell in it. It stays until the pod is replaced."))
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(div().text_sm().child("Image"))
+                        .child(div().text_sm().child(selectable("Image")))
                         .child(Input::new(&image))
-                        .child(div().text_sm().pt_1().child("Share processes with container"))
+                        .child(div().text_sm().pt_1().child(selectable("Share processes with container")))
                         .child(Input::new(&target)),
                 )
                 .child(confirm_extras(&cmd, guard.as_ref(), cx))
@@ -499,7 +501,7 @@ impl DetailPanel {
     ) {
         let (client, ns, pod) =
             (self.client.clone(), self.obj.namespace.clone().unwrap_or_default(), self.obj.name.clone());
-        window.push_notification(Notification::info(format!("Starting a debug container ({image})…")), cx);
+        window.push_notification(crate::ui::selectable::info(format!("Starting a debug container ({image})…")), cx);
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = k8s::add_debug_container(client.clone(), ns.clone(), pod.clone(), image, target, false).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -514,13 +516,17 @@ impl DetailPanel {
                             .preauthorized()
                     }));
                     this.tab = DetailTab::Debug;
-                    window
-                        .push_notification(Notification::success(format!("Shell in debug container {container}")), cx);
+                    window.push_notification(
+                        crate::ui::selectable::success(format!("Shell in debug container {container}")),
+                        cx,
+                    );
                     cx.notify();
                 }
                 Err(e) => {
-                    window
-                        .push_notification(Notification::error(format!("Debug failed: {}", k8s::short_error(&e))), cx);
+                    window.push_notification(
+                        crate::ui::selectable::error(format!("Debug failed: {}", k8s::short_error(&e))),
+                        cx,
+                    );
                 }
             });
         });
@@ -579,12 +585,12 @@ impl DetailPanel {
             }
             let (o1, o2, o3) = (opts.clone(), opts.clone(), opts.clone());
             alert
-                .title(format!("Delete {} {name}?", ar.kind))
-                .description(if typed {
+                .title(selectable(format!("Delete {} {name}?", ar.kind)))
+                .description(selectable(if typed {
                     format!("This deletes it from {context}. Type the name to confirm.")
                 } else {
                     format!("This deletes it from {context}.")
-                })
+                }))
                 .when(typed, |a| a.child(Input::new(&input)))
                 .child(
                     v_flex()
@@ -622,10 +628,10 @@ impl DetailPanel {
                                 }),
                         )
                         .when(strip, |d| {
-                            d.child(div().text_sm().text_color(cx.theme().warning).child(
+                            d.child(div().text_sm().text_color(cx.theme().warning).child(selectable(
                                 "Finalizers let controllers clean up (volumes, cloud resources, dependents): \
                                  removing them can leave those behind for good.",
-                            ))
+                            )))
                         })
                         .when_some(owns, |d, owns| {
                             d.child(
@@ -646,10 +652,10 @@ impl DetailPanel {
                                     }),
                             )
                             .when(orphan, |d| {
-                                d.child(div().text_sm().text_color(cx.theme().muted_foreground).child(
+                                d.child(div().text_sm().text_color(cx.theme().muted_foreground).child(selectable(
                                     "They keep running without an owner. A new one with the same selector \
                                      adopts them: how immutable fields are changed without stopping the pods.",
-                                ))
+                                )))
                             })
                         }),
                 )
@@ -688,19 +694,19 @@ impl DetailPanel {
             Err(e) => {
                 let at = e.location().map_or_default(|l| format!(" at line {}", l.line()));
                 let msg = format!("Invalid YAML{at}: {}", crate::yaml::message(&e));
-                window.push_notification(Notification::error(msg), cx);
+                window.push_notification(crate::ui::selectable::error(msg), cx);
                 return;
             }
         };
         if has_masked_values(&obj) {
-            window.push_notification(Notification::error("Reveal secret values before editing a Secret."), cx);
+            window.push_notification(crate::ui::selectable::error("Reveal secret values before editing a Secret."), cx);
             return;
         }
         let k = &self.obj.kind;
         if let Some(why) = identity_change(&obj, &k.ar.group, &k.ar.kind, self.obj.namespace.as_deref(), &self.obj.name)
         {
             window.push_notification(
-                Notification::error(format!(
+                crate::ui::selectable::error(format!(
                     "{why}: this editor only saves this object. Use Create / apply for others."
                 )),
                 cx,
@@ -711,7 +717,7 @@ impl DetailPanel {
         // what to do.
         if self.changed_meanwhile() {
             let msg = super::yaml_edit::refused_as_stale(&self.obj.kind.ar.kind, &self.obj.name);
-            window.push_notification(Notification::error(msg), cx);
+            window.push_notification(crate::ui::selectable::error(msg), cx);
             return;
         }
         // Sent as of the version the edit started from, the dry run and the save alike: a
@@ -732,12 +738,12 @@ impl DetailPanel {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Err(e) if k8s::edit::is_conflict(&e) => {
                     let msg = super::yaml_edit::refused_as_stale(&this.obj.kind.ar.kind, &this.obj.name);
-                    window.push_notification(Notification::error(msg), cx);
+                    window.push_notification(crate::ui::selectable::error(msg), cx);
                     // The newer object brings up the warning, with what changed.
                     this.refresh_object(false, window, cx);
                 }
                 Err(e) if !refused_but_can_run_as(&e, &context) => {
-                    window.push_notification(Notification::error(format!("The server rejected the change: {e:#}")), cx);
+                    window.push_notification(crate::ui::selectable::error(format!("The server rejected the change: {e:#}")), cx);
                 }
                 _ if !writes_still_on(window, cx) => {}
                 result => {
@@ -763,8 +769,8 @@ impl DetailPanel {
                             ),
                         };
                         alert
-                            .title("Apply YAML changes?")
-                            .description(description)
+                            .title(selectable("Apply YAML changes?"))
+                            .description(selectable(description))
                             .child(preview.as_ref().map_or_else(
                                 || div().into_any_element(),
                                 |p| super::preview_scroll("yaml-save-diff", p, cx),
@@ -939,11 +945,11 @@ pub fn confirm_with(cmd: &str, guard: Option<&Guard>, run_as: &RunAs, cx: &App) 
                 },
             ))
             .child(div().text_xs().text_color(if checked { theme.warning } else { theme.muted_foreground }).child(
-                if checked {
+                selectable(if checked {
                     "This action's writes are sent as this identity (impersonation). Only this once."
                 } else {
                     "Off: sent as you. Turn on to elevate for this action only."
-                },
+                }),
             ))
     });
     v_flex()
@@ -960,7 +966,7 @@ pub fn confirm_with(cmd: &str, guard: Option<&Guard>, run_as: &RunAs, cx: &App) 
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(cmd.clone()),
+                    .child(selectable(cmd.clone())),
             )
         })
         .when_some(guard, |d, guard| d.child(guard.render(cx)))
@@ -994,14 +1000,14 @@ pub fn delete_settings_link(group: &str, kind: &str, label: &str, cx: &App) -> A
         .gap_1()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(text)
+        .child(selectable(text))
         .child(
             div()
                 .id("delete-settings")
                 .text_color(cx.theme().blue)
                 .cursor_pointer()
                 .hover(Styled::underline)
-                .child("Change in Settings")
+                .child(selectable("Change in Settings"))
                 .on_click(|_, window, cx| crate::app::open_delete_settings(window, cx)),
         )
         .into_any_element()

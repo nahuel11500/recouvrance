@@ -1,6 +1,7 @@
 //! Settings page: startup, appearance, refresh rates, logs, kubeconfig,
 //! agents and shortcuts.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -209,9 +210,9 @@ impl SettingsView {
                 let Some(kind) = crate::k8s::find_kind(&this.kinds, &typed)
                     .map(|k| settings::delete_kind_key(&k.ar.group, &k.ar.kind))
                 else {
-                    use gpui_kit::component::{WindowExt as _, notification::Notification};
+                    use gpui_kit::component::WindowExt as _;
                     let msg = format!("No kind \"{typed}\" on the connected clusters");
-                    window.push_notification(Notification::error(msg), cx);
+                    window.push_notification(crate::ui::selectable::error(msg), cx);
                     return;
                 };
                 settings::update(|s| {
@@ -616,8 +617,8 @@ impl SettingsView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.to_string()))
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint.to_string())),
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(label.to_string())))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(selectable(hint.to_string()))),
             )
             .child(div().flex_shrink_0().child(control))
     }
@@ -639,7 +640,7 @@ impl SettingsView {
                 let level = *level;
                 h_flex()
                     .gap_3()
-                    .child(div().w(px(180.)).text_sm().child(kind.clone()))
+                    .child(div().w(px(180.)).text_sm().child(selectable(kind.clone())))
                     .child(h_flex().gap_1().children(levels.iter().enumerate().map(|(j, (v, label))| {
                         let (v, kind) = (*v, kind.clone());
                         Button::new(SharedString::from(format!("del-{i}-{j}")))
@@ -675,7 +676,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("The kind as Kubernetes names it: Pod, Deployment, PersistentVolumeClaim…"),
+                        .child(selectable("The kind as Kubernetes names it: Pod, Deployment, PersistentVolumeClaim…")),
                 ),
             )
     }
@@ -834,7 +835,7 @@ impl SettingsView {
         let muted = theme.muted_foreground;
         let names = crate::k8s::load_contexts().map_or_default(|c| c.names);
         v_flex()
-            .child(div().pb_2().text_sm().text_color(muted).child(
+            .child(div().pb_2().text_sm().text_color(muted).child(selectable(
                 "Color a context to recognise it at a glance. Protected contexts ask you to type their name (or to wait, see General → Confirming) before any write. \
                  Read-only contexts take no write, shell, kubectl terminal or writing plugin from this window, even with write mode on, \
                  and agents can't write to them whatever their rules say. For Argo CD, the hub's setting counts, not the destination's. \
@@ -842,15 +843,15 @@ impl SettingsView {
                  action as it, off each time. Never for agents. Argo CD: the contexts Argo CD's Applications are read from; none \
                  ticked, they are found on their own (a context whose login may prompt is only asked once ticked). \
                  Metrics, node shell and namespaces per cluster are under Per cluster.",
-            ))
+            )))
             .when(s.protect_unset, |d| {
                 d.child(
                     h_flex()
                         .gap_3()
                         .pb_2()
-                        .child(div().flex_1().text_sm().text_color(theme.danger).child(
+                        .child(div().flex_1().text_sm().text_color(theme.danger).child(selectable(
                             "The protection choices could not be read, so every context not set below is protected.",
-                        ))
+                        )))
                         .child(Button::new("guess-protection").small().outline().label("Guess them again").on_click(
                             |_, _, cx| {
                                 settings::update(|s| s.protect_unset = false);
@@ -864,9 +865,9 @@ impl SettingsView {
                     h_flex()
                         .gap_3()
                         .pb_2()
-                        .child(div().flex_1().text_sm().text_color(theme.danger).child(
+                        .child(div().flex_1().text_sm().text_color(theme.danger).child(selectable(
                             "The read-only choices could not be read, so every context not set below is read-only.",
-                        ))
+                        )))
                         .child(Button::new("forget-read-only").small().outline().label("Make them writable").on_click(
                             |_, _, cx| {
                                 settings::update(|s| s.read_only_unset = false);
@@ -891,9 +892,9 @@ impl SettingsView {
                         .border_2()
                         .border_color(if selected { theme.foreground } else { theme.border })
                         .cursor_pointer()
-                        .tooltip({
+                        .hoverable_tooltip({
                             let n = name.to_string();
-                            move |w, cx| component::tooltip::Tooltip::new(n.clone()).build(w, cx)
+                            move |w, cx| crate::ui::selectable::text_tip(n.clone(), w, cx)
                         })
                         .on_click(move |_, _, cx| {
                             let (ctx, hex) = (ctx.clone(), hex_s.clone());
@@ -918,7 +919,7 @@ impl SettingsView {
                     .child(
                         h_flex()
                             .gap_4()
-                            .child(div().flex_1().min_w_0().text_sm().child(ctx))
+                            .child(div().flex_1().min_w_0().text_sm().child(selectable(ctx)))
                             .child(swatches)
                             .child(
                                 Checkbox::new(("protect", i)).label("Protected").checked(protected).on_click(move |v: &bool, _, cx| {
@@ -940,7 +941,7 @@ impl SettingsView {
                     .children(run_as.map(|(user, groups)| {
                         h_flex()
                             .gap_2()
-                            .child(div().w(px(70.)).flex_shrink_0().text_xs().text_color(muted).child("Run as"))
+                            .child(div().w(px(70.)).flex_shrink_0().text_xs().text_color(muted).child(selectable("Run as")))
                             .child(div().flex_1().child(Input::new(&user).small()))
                             .child(div().flex_1().child(Input::new(&groups).small()))
                     }))
@@ -959,8 +960,9 @@ impl SettingsView {
                 let prom = self.prometheus.iter().find(|(c, _)| c == ctx).map(|(_, i)| i.clone());
                 let off = settings::cluster(ctx).metrics_disabled;
                 let c = ctx.clone();
-                let label =
-                    |t: &str| div().w(px(170.)).flex_shrink_0().text_sm().text_color(muted).child(t.to_string());
+                let label = |t: &str| {
+                    div().w(px(170.)).flex_shrink_0().text_sm().text_color(muted).child(selectable(t.to_string()))
+                };
                 v_flex()
                     .gap_2()
                     .py_3()
@@ -969,7 +971,7 @@ impl SettingsView {
                     .child(
                         h_flex()
                             .gap_3()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(ctx.clone()))
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(ctx.clone())))
                             .child(div().flex_1())
                             .child(
                                 Checkbox::new(("metrics-off", i))
@@ -1006,12 +1008,12 @@ impl SettingsView {
             })
             .collect();
         v_flex()
-            .child(div().pb_2().text_sm().text_color(muted).child(
+            .child(div().pb_2().text_sm().text_color(muted).child(selectable(
                 "Metrics endpoint: found automatically; or namespace/service:port, with a path for VictoriaMetrics \
                  (vmselect: monitoring/vmselect:8481/select/0/prometheus; single: monitoring/victoria-metrics:8428), or a full http(s) URL. \
                  Accessible namespaces are used when you may not list namespaces: they fill the picker, and the list shows one of them at a time. \
                  Argo CD is read through its API only: Settings → Argo CD.",
-            ))
+            )))
             .children(rows)
             .into_any_element()
     }
@@ -1026,7 +1028,8 @@ impl SettingsView {
             settings::with(|s| crate::k8s::argo::environments::EnvTypes::parse(&s.argocd_env_types).errors);
         let image_name_errors =
             settings::with(|s| crate::k8s::argo::release::Names::parse(&s.argocd_image_names).errors);
-        let label = |t: &str| div().w(px(170.)).flex_shrink_0().text_sm().text_color(muted).child(t.to_string());
+        let label =
+            |t: &str| div().w(px(170.)).flex_shrink_0().text_sm().text_color(muted).child(selectable(t.to_string()));
         let rows: Vec<AnyElement> =
             self.argo_api
                 .list
@@ -1064,10 +1067,10 @@ impl SettingsView {
                         .child(
                             h_flex()
                                 .gap_3()
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(e.name()))
-                                .child(div().text_xs().text_color(muted).child(from))
+                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(e.name())))
+                                .child(div().text_xs().text_color(muted).child(selectable(from)))
                                 .when(e.insecure, |d| {
-                                    d.child(div().text_xs().text_color(theme.warning).child("certificate not checked"))
+                                    d.child(div().text_xs().text_color(theme.warning).child(selectable("certificate not checked")))
                                 })
                                 .child(div().flex_1())
                                 .child(
@@ -1123,14 +1126,14 @@ impl SettingsView {
                                         })),
                                 ),
                         )
-                        .child(div().text_xs().text_color(muted).child(base))
-                        .child(div().text_xs().text_color(login.1).child(login.0))
-                        .children(test.map(|(text, color)| div().text_xs().text_color(color).child(text)))
+                        .child(div().text_xs().text_color(muted).child(selectable(base)))
+                        .child(div().text_xs().text_color(login.1).child(selectable(login.0)))
+                        .children(test.map(|(text, color)| div().text_xs().text_color(color).child(selectable(text))))
                         .into_any_element()
                 })
                 .collect();
         v_flex()
-            .child(div().pb_2().text_sm().text_color(muted).child(format!(
+            .child(div().pb_2().text_sm().text_color(muted).child(selectable(format!(
                 "Argo CD read by its own API, with no kubeconfig for the cluster it runs in: the servers the argocd CLI \
                  is logged in to (`argocd login`), and those added here. A token added here is kept in \
                  {}, readable only by you, and wins over the CLI's; it is \
@@ -1138,9 +1141,9 @@ impl SettingsView {
                  `projects, get`); the Argo CD page's actions need what Argo CD's own UI would. Applications are \
                  listed once, then kept live from Argo CD's stream while the Argo CD page is shown.",
                 crate::paths::shown_config("argocd-api-tokens.json")
-            )))
-            .children(self.argo_api.errors.iter().map(|e| div().pb_1().text_xs().text_color(theme.danger).child(e.clone())))
-            .children(self.argo_api.notes.iter().map(|n| div().pb_1().text_xs().text_color(muted).child(n.clone())))
+            ))))
+            .children(self.argo_api.errors.iter().map(|e| div().pb_1().text_xs().text_color(theme.danger).child(selectable(e.clone()))))
+            .children(self.argo_api.notes.iter().map(|n| div().pb_1().text_xs().text_color(muted).child(selectable(n.clone()))))
             .child(
                 h_flex().pb_2().child(
                     Button::new("argo-api-connect")
@@ -1153,9 +1156,9 @@ impl SettingsView {
                 ),
             )
             .when(self.argo_api.list.is_empty(), |d| {
-                d.child(div().py_2().text_sm().text_color(muted).child(
+                d.child(div().py_2().text_sm().text_color(muted).child(selectable(
                     "No Argo CD server: connect to one, add one below, or run `argocd login`.",
-                ))
+                )))
             })
             .children(rows)
             .child(
@@ -1173,7 +1176,7 @@ impl SettingsView {
                             .on_click(cx.listener(|this, _, window, cx| this.add_argo_api(window, cx))),
                     ),
             )
-            .children(self.argo_api_error.clone().map(|e| div().pt_1().text_xs().text_color(theme.danger).child(e)))
+            .children(self.argo_api_error.clone().map(|e| div().pt_1().text_xs().text_color(theme.danger).child(selectable(e))))
             .child(Self::row(
                 "Environment types",
                 "On the Argo CD page, an environment's type comes from its root Application's name: one \
@@ -1186,7 +1189,7 @@ impl SettingsView {
                     .w(px(420.))
                     .gap_1()
                     .child(Textarea::new(&self.argo_env_types).small())
-                    .children(env_type_errors.into_iter().map(|e| div().text_xs().text_color(theme.warning).child(e))),
+                    .children(env_type_errors.into_iter().map(|e| div().text_xs().text_color(theme.warning).child(selectable(e)))),
                 cx,
             ))
             .child(Self::row(
@@ -1200,7 +1203,7 @@ impl SettingsView {
                     .w(px(420.))
                     .gap_1()
                     .child(Textarea::new(&self.argo_image_names).small())
-                    .children(image_name_errors.into_iter().map(|e| div().text_xs().text_color(theme.warning).child(e))),
+                    .children(image_name_errors.into_iter().map(|e| div().text_xs().text_color(theme.warning).child(selectable(e)))),
                 cx,
             ))
             .into_any_element()
@@ -1265,9 +1268,9 @@ impl SettingsView {
                         .border_2()
                         .border_color(if selected { theme.foreground } else { theme.border })
                         .cursor_pointer()
-                        .tooltip({
+                        .hoverable_tooltip({
                             let n = n.clone();
-                            move |w, cx| component::tooltip::Tooltip::new(n.clone()).build(w, cx)
+                            move |w, cx| crate::ui::selectable::text_tip(n.clone(), w, cx)
                         })
                         .on_click(move |_, w, cx| {
                             let n = n.clone();
@@ -1292,7 +1295,11 @@ impl SettingsView {
                             .on_click(|_, w, cx| crate::app::set_zoom(crate::app::zoom(cx) - 0.1, w, cx)),
                     )
                     .child(
-                        div().w(px(48.)).text_sm().text_center().child(format!("{:.0}%", crate::app::zoom(cx) * 100.)),
+                        div()
+                            .w(px(48.))
+                            .text_sm()
+                            .text_center()
+                            .child(selectable(format!("{:.0}%", crate::app::zoom(cx) * 100.))),
                     )
                     .child(
                         Button::new("z-in")
@@ -1319,9 +1326,9 @@ impl SettingsView {
         let muted = theme.muted_foreground;
         let number_input = |e: &Entity<InputState>| div().w(px(110.)).child(Input::new(e).small());
         v_flex()
-        .child(div().pb_2().text_sm().text_color(muted).child(
+        .child(div().pb_2().text_sm().text_color(muted).child(selectable(
             "Tables and detail pages are live (Kubernetes watches) and never poll their objects. These intervals control everything that is polled.",
-        ))
+        )))
         .child(Self::row("Metrics", "Seconds between CPU/memory updates (metrics-server).", number_input(&self.metrics), cx))
         .child(Self::row(
             "Detail pages",
@@ -1361,12 +1368,12 @@ impl SettingsView {
         let number_input = |e: &Entity<InputState>| div().w(px(110.)).child(Input::new(e).small());
         let on = s.timeline.record;
         v_flex()
-            .child(div().pb_2().text_sm().text_color(cx.theme().muted_foreground).child(format!(
+            .child(div().pb_2().text_sm().text_color(cx.theme().muted_foreground).child(selectable(format!(
                 "While a cluster is connected, changes to what the lists and the Problems scan watch are recorded \
                  (pods, events and ReplicaSets excepted), with no request added. Kept on disk per context in \
                  {}/; a Secret's values never, only which keys changed.",
                 crate::paths::shown_data("timeline")
-            )))
+            ))))
             .child(Self::row(
                 "Record changes",
                 "Off: nothing more is recorded; what was is still shown.",
@@ -1418,7 +1425,7 @@ impl SettingsView {
                     .gap_1()
                     .child(number_input(&self.mcp_port))
                     .when_some(self.mcp_port_error.clone(), |d, e| {
-                        d.child(div().text_xs().text_color(theme.danger).child(e))
+                        d.child(div().text_xs().text_color(theme.danger).child(selectable(e)))
                     }),
                 cx,
             ))
@@ -1432,9 +1439,9 @@ impl SettingsView {
                         move |v: &bool, window, cx| {
                             // The switch still applies to this session; say it won't survive a restart.
                             if let Err(e) = hub.set_agents_enabled(*v) {
-                                use gpui_kit::component::{WindowExt as _, notification::Notification};
+                                use gpui_kit::component::WindowExt as _;
                                 window.push_notification(
-                                    Notification::error(format!("Agent access not saved: {e:#}")),
+                                    crate::ui::selectable::error(format!("Agent access not saved: {e:#}")),
                                     cx,
                                 );
                             }
@@ -1457,17 +1464,17 @@ impl SettingsView {
                 .py_3()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.to_string()))
-                .child(div().text_xs().text_color(muted).child(hint.to_string()))
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(label.to_string())))
+                .child(div().text_xs().text_color(muted).child(selectable(hint.to_string())))
                 .child(div().pt_1().child(Textarea::new(input).small()))
         };
         let missing: Vec<String> =
             s.assistant_repos.iter().filter(|r| !crate::paths::expand(r).is_dir()).cloned().collect();
         v_flex()
-            .child(div().pb_2().text_sm().text_color(muted).child(
+            .child(div().pb_2().text_sm().text_color(muted).child(selectable(
                 "The assistant reads the clusters with Recouvrance's tools (objects, events, logs, Prometheus usage) under its agent rules. \
                  Tell it what only your team knows; it reads this with every question, and \"Investigate\" on a broken pod or workload starts from it.",
-            ))
+            )))
             .child(block(
                 "Team notes",
                 "Where things run, dashboards and log search links, runbooks, which repository holds which namespace, conventions. Plain text.",
@@ -1479,7 +1486,7 @@ impl SettingsView {
                 &self.repos,
             ))
             .when(!missing.is_empty(), |d| {
-                d.child(div().pt_1().text_sm().text_color(theme.warning).child(format!("Not a folder, skipped: {}", missing.join(", "))))
+                d.child(div().pt_1().text_sm().text_color(theme.warning).child(selectable(format!("Not a folder, skipped: {}", missing.join(", ")))))
             })
             .into_any_element()
     }
@@ -1490,10 +1497,10 @@ impl SettingsView {
         let (plugins, error) = cx.try_global::<crate::plugins::Loaded>().map_or_default(|l| (l.0.clone(), l.1.clone()));
         v_flex()
             .gap_3()
-            .child(div().text_sm().text_color(muted).child(
+            .child(div().text_sm().text_color(muted).child(selectable(
                 "Your own commands as actions on resources. They appear on detail pages of the kinds they name. \
                  $CONTEXT, $NAMESPACE, $NAME and $KIND are filled in; kubectl already points at the right cluster.",
-            ))
+            )))
             .child(
                 h_flex()
                     .gap_2()
@@ -1501,7 +1508,7 @@ impl SettingsView {
                         div()
                             .text_sm()
                             .font_family(theme.mono_font_family.clone())
-                            .child(crate::paths::tilde(&crate::plugins::path())),
+                            .child(selectable(crate::paths::tilde(&crate::plugins::path()))),
                     )
                     .child(
                         Button::new("plugins-reload").small().ghost().icon(Lucide::RefreshCw).label("Reload").on_click(
@@ -1513,10 +1520,10 @@ impl SettingsView {
                     ),
             )
             .when_some(error, |d, e| {
-                d.child(div().text_sm().text_color(theme.danger).child(format!("Could not load: {e}")))
+                d.child(div().text_sm().text_color(theme.danger).child(selectable(format!("Could not load: {e}"))))
             })
             .child(if plugins.is_empty() {
-                div().text_sm().text_color(muted).child("No plugins yet.").into_any_element()
+                div().text_sm().text_color(muted).child(selectable("No plugins yet.")).into_any_element()
             } else {
                 v_flex()
                     .children(plugins.iter().map(|p| {
@@ -1525,12 +1532,16 @@ impl SettingsView {
                             .py_1p5()
                             .border_b_1()
                             .border_color(theme.border)
-                            .child(div().w(px(200.)).text_sm().font_weight(FontWeight::MEDIUM).child(p.name.clone()))
-                            .child(div().w(px(220.)).text_xs().text_color(muted).child(if p.kinds.is_empty() {
-                                "all kinds".to_string()
-                            } else {
-                                p.kinds.join(", ")
-                            }))
+                            .child(
+                                div()
+                                    .w(px(200.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(selectable(p.name.clone())),
+                            )
+                            .child(div().w(px(220.)).text_xs().text_color(muted).child(selectable(
+                                if p.kinds.is_empty() { "all kinds".to_string() } else { p.kinds.join(", ") },
+                            )))
                             .child(
                                 div()
                                     .flex_1()
@@ -1540,16 +1551,16 @@ impl SettingsView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .child(p.command.clone()),
+                                    .child(selectable(p.command.clone())),
                             )
-                            .child(div().w(px(90.)).text_xs().text_color(muted).child(match p.mode {
+                            .child(div().w(px(90.)).text_xs().text_color(muted).child(selectable(match p.mode {
                                 crate::plugins::Mode::Terminal => "terminal",
                                 crate::plugins::Mode::Background => "background",
-                            }))
+                            })))
                     }))
                     .into_any_element()
             })
-            .child(div().pt_2().text_sm().font_weight(FontWeight::MEDIUM).child("Example"))
+            .child(div().pt_2().text_sm().font_weight(FontWeight::MEDIUM).child(selectable("Example")))
             .child(
                 div()
                     .p_2()
@@ -1557,7 +1568,11 @@ impl SettingsView {
                     .bg(theme.secondary)
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
-                    .children(crate::plugins::EXAMPLE.lines().map(|l| div().whitespace_nowrap().child(l.to_string()))),
+                    .children(
+                        crate::plugins::EXAMPLE
+                            .lines()
+                            .map(|l| div().whitespace_nowrap().child(selectable(l.to_string()))),
+                    ),
             )
             .into_any_element()
     }
@@ -1566,10 +1581,10 @@ impl SettingsView {
     fn shortcuts_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .gap_3()
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(crate::app::with_keys(
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(selectable(crate::app::with_keys(
                 "Every command, with a key or without, is in the command palette ({secondary-k}). Single keys \
                  (?, g, j, k) work when no text field or terminal has focus.",
-            )))
+            ))))
             .child(crate::app::shortcut_rows(cx))
             .into_any_element()
     }
@@ -1588,12 +1603,16 @@ impl SettingsView {
         let found = self.update_check.as_ref().map(|check| {
             let line = h_flex().gap_2().text_sm();
             match check {
-                UpdateCheck::Checking => line.text_color(muted).child("Asking GitHub for the latest release…"),
-                UpdateCheck::Failed(e) => line.text_color(theme.danger).child(format!("Could not check: {e}")),
+                UpdateCheck::Checking => {
+                    line.text_color(muted).child(selectable("Asking GitHub for the latest release…"))
+                }
+                UpdateCheck::Failed(e) => {
+                    line.text_color(theme.danger).child(selectable(format!("Could not check: {e}")))
+                }
                 UpdateCheck::Found(v) if updates::is_newer(v, VERSION) => {
                     let page = updates::release_page(v);
                     line.child(Icon::new(Lucide::CircleArrowUp).size_4().text_color(theme.success))
-                        .child(format!("Recouvrance {v} is out."))
+                        .child(selectable(format!("Recouvrance {v} is out.")))
                         .child(
                             Button::new("about-release")
                                 .xsmall()
@@ -1603,12 +1622,12 @@ impl SettingsView {
                                 .on_click(move |_, window, cx| crate::forwards::open_url(&page, window, cx)),
                         )
                 }
-                UpdateCheck::Found(v) if updates::is_newer(VERSION, v) => {
-                    line.text_color(muted).child(format!("This build is newer than the latest release, {v}."))
-                }
+                UpdateCheck::Found(v) if updates::is_newer(VERSION, v) => line
+                    .text_color(muted)
+                    .child(selectable(format!("This build is newer than the latest release, {v}."))),
                 UpdateCheck::Found(_) => line
                     .child(Icon::new(Lucide::CircleCheck).size_4().text_color(theme.success))
-                    .child("This is the latest version."),
+                    .child(selectable("This is the latest version.")),
             }
         });
         let command = advice.command.map(|cmd| {
@@ -1625,7 +1644,7 @@ impl SettingsView {
                         .bg(theme.secondary)
                         .font_family(theme.mono_font_family.clone())
                         .text_xs()
-                        .child(super::selectable::selectable(cmd)),
+                        .child(selectable(cmd)),
                 )
                 .child(
                     Button::new("about-copy")
@@ -1647,13 +1666,13 @@ impl SettingsView {
                 h_flex()
                     .gap_2()
                     .child(super::logo(px(40.)))
-                    .child(div().text_2xl().font_weight(FontWeight::BOLD).child("Recouvrance")),
+                    .child(div().text_2xl().font_weight(FontWeight::BOLD).child(selectable("Recouvrance"))),
             )
-            .child(div().text_sm().text_color(muted).child(format!("Version {VERSION}")))
+            .child(div().text_sm().text_color(muted).child(selectable(format!("Version {VERSION}"))))
             .child(
-                div()
-                    .text_sm()
-                    .child("A native Kubernetes client in Rust (gpui), with a local MCP server for AI agents."),
+                div().text_sm().child(selectable(
+                    "A native Kubernetes client in Rust (gpui), with a local MCP server for AI agents.",
+                )),
             )
             .child(
                 h_flex()
@@ -1692,23 +1711,23 @@ impl SettingsView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("Check for updates asks GitHub for the latest release, only when you click it."),
+                    .child(selectable("Check for updates asks GitHub for the latest release, only when you click it.")),
             )
             .child(
                 v_flex()
                     .gap_1()
                     .pt_4()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Updating"))
-                    .child(div().text_sm().text_color(muted).child(installed))
-                    .child(div().text_sm().child(advice.how))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable("Updating")))
+                    .child(div().text_sm().text_color(muted).child(selectable(installed)))
+                    .child(div().text_sm().child(selectable(advice.how)))
                     .children(command)
-                    .child(div().text_sm().child("Then restart Recouvrance.")),
+                    .child(div().text_sm().child(selectable("Then restart Recouvrance."))),
             )
-            .child(div().pt_3().text_xs().text_color(muted).child(format!(
+            .child(div().pt_3().text_xs().text_color(muted).child(selectable(format!(
                 "Settings: {}/ · Agent activity: {}",
                 crate::paths::tilde(&crate::paths::config_dir()),
                 crate::paths::shown_data("audit.jsonl")
-            )))
+            ))))
             .into_any_element()
     }
 
@@ -1746,7 +1765,7 @@ impl Render for SettingsView {
                     .gap_0p5()
                     .border_r_1()
                     .border_color(theme.border)
-                    .child(div().px_2().pb_3().text_lg().font_weight(FontWeight::BOLD).child("Settings"))
+                    .child(div().px_2().pb_3().text_lg().font_weight(FontWeight::BOLD).child(selectable("Settings")))
                     .children(SECTIONS.iter().enumerate().map(|(i, (section, label, icon))| {
                         let sec = *section;
                         let on = self.section == sec;
@@ -1764,7 +1783,7 @@ impl Render for SettingsView {
                             .aria_selected(on)
                             .on_click(cx.listener(move |this, _, window, cx| this.show(sec, window, cx)))
                             .child(Icon::new(*icon).size_4().text_color(theme.muted_foreground))
-                            .child(*label)
+                            .child(selectable(*label))
                     })),
             )
             .child(
@@ -1772,9 +1791,9 @@ impl Render for SettingsView {
                     div()
                         .max_w(px(820.))
                         .when_some(settings::load_error(), |d, e| {
-                            d.child(div().pb_4().text_sm().text_color(theme.danger).child(format!(
+                            d.child(div().pb_4().text_sm().text_color(theme.danger).child(selectable(format!(
                                 "{e}. Using the defaults, with every context protected and read-only; changes are not saved."
-                            )))
+                            ))))
                         })
                         .child(body),
                 ),

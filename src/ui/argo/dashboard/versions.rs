@@ -300,7 +300,7 @@ impl ArgoView {
                         .flex_1()
                         .min_w_0()
                         .gap_1()
-                        .child(div().flex_none().text_color(muted).child("In cluster:"))
+                        .child(div().flex_none().text_color(muted).child(selectable("In cluster:")))
                         .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(selectable(subject)))
                         .children(said.map(|s| div().flex_none().text_color(muted).child(selectable(s)))),
                 )
@@ -329,9 +329,9 @@ impl ArgoView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted)
-                    .child("VERSIONS"),
+                    .child(selectable("VERSIONS")),
             )
-            .when(m.chips.is_empty(), |v| v.child(part().text_sm().text_color(muted).child(empty)))
+            .when(m.chips.is_empty(), |v| v.child(part().text_sm().text_color(muted).child(selectable(empty))))
             .when(!chips.is_empty(), |v| {
                 v.child(h_flex().items_stretch().border_t_1().border_color(theme.border).children(chips))
             })
@@ -578,8 +578,8 @@ fn version_chip(i: usize, chip: &Chip, git: Option<String>, cx: &App) -> Statefu
             Some(("Out of sync", theme.warning)),
             Some(
                 h_flex()
-                    .child("git asks for ")
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.warning).child(version))
+                    .child(selectable("git asks for "))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.warning).child(selectable(version)))
                     .into_any_element(),
             ),
         ),
@@ -597,13 +597,19 @@ fn version_chip(i: usize, chip: &Chip, git: Option<String>, cx: &App) -> Statefu
         .py_2p5()
         .when(i > 0, |d| d.border_l_1().border_color(theme.border))
         .cursor_pointer()
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(chip.name.to_uppercase()))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(muted)
+                .child(selectable(chip.name.to_uppercase())),
+        )
         .child(
             div()
                 .text_xl()
                 .font_family(theme.mono_font_family.clone())
                 .font_weight(FontWeight::BOLD)
-                .child(chip.version.text.clone()),
+                .child(selectable(chip.version.text.clone())),
         )
         .children(level.map(|(word, color)| {
             h_flex()
@@ -613,10 +619,12 @@ fn version_chip(i: usize, chip: &Chip, git: Option<String>, cx: &App) -> Statefu
                 .font_weight(FontWeight::BOLD)
                 .text_color(color)
                 .child(div().size(px(8.)).rounded_full().bg(color))
-                .child(word)
+                .child(selectable(word))
         }))
         .children(sub.map(|s| div().text_sm().text_color(muted).line_clamp(3).child(s)))
-        .when(chip.several, |d| d.child(div().text_sm().text_color(muted).child("runs at several versions")))
+        .when(chip.several, |d| {
+            d.child(div().text_sm().text_color(muted).child(selectable("runs at several versions")))
+        })
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())))
 }
 
@@ -627,7 +635,7 @@ fn heading(text: &str, cx: &App) -> Div {
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
-        .child(text.to_uppercase())
+        .child(selectable(text.to_uppercase()))
 }
 
 /// Each chip's version before → after; those unchanged said so.
@@ -636,23 +644,24 @@ pub(in crate::ui::argo) fn changes_table(changes: &[Change], cx: &App) -> Div {
     let mono = theme.mono_font_family.clone();
     v_flex().gap_0p5().text_sm().children(changes.iter().map(|ch| {
         let side = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".into());
-        let row = h_flex()
-            .gap_2()
-            .min_w_0()
-            .child(div().w(px(130.)).flex_none().truncate().font_weight(FontWeight::MEDIUM).child(ch.name.clone()));
+        let row = h_flex().gap_2().min_w_0().child(
+            div().w(px(130.)).flex_none().truncate().font_weight(FontWeight::MEDIUM).child(selectable(ch.name.clone())),
+        );
         if ch.changed() {
-            row.child(div().font_family(mono.clone()).text_color(theme.muted_foreground).child(side(&ch.before)))
-                .child(div().text_color(theme.muted_foreground).child("→"))
-                .child(
-                    div()
-                        .font_family(mono.clone())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.warning)
-                        .child(side(&ch.after)),
-                )
+            row.child(
+                div().font_family(mono.clone()).text_color(theme.muted_foreground).child(selectable(side(&ch.before))),
+            )
+            .child(div().text_color(theme.muted_foreground).child(selectable("→")))
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.warning)
+                    .child(selectable(side(&ch.after))),
+            )
         } else {
-            row.child(div().font_family(mono.clone()).child(side(&ch.before)))
-                .child(div().text_xs().text_color(theme.muted_foreground).child("unchanged"))
+            row.child(div().font_family(mono.clone()).child(selectable(side(&ch.before))))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(selectable("unchanged")))
         }
     }))
 }
@@ -694,7 +703,7 @@ impl Picker {
                 .border_1()
                 .border_color(color)
                 .text_color(color)
-                .child(text.to_string())
+                .child(selectable(text.to_string()))
         };
         let open = self.open.get();
         let Some(t) = self.rows.iter().find(|r| r.id == self.target) else { return div().into_any_element() };
@@ -711,14 +720,14 @@ impl Picker {
             .border_color(theme.border)
             .cursor_pointer()
             .text_sm()
-            .child(div().font_weight(FontWeight::BOLD).child(format!("#{}", t.id)))
-            .child(format!("{} · {}", t.when, t.by))
+            .child(div().font_weight(FontWeight::BOLD).child(selectable(format!("#{}", t.id))))
+            .child(selectable(format!("{} · {}", t.when, t.by)))
             .child(
                 div()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(muted)
-                    .child(format!("git {}", t.sha)),
+                    .child(selectable(format!("git {}", t.sha))),
             )
             .when(t.previous, |h| h.child(tag("previous release", theme.blue)))
             .child(div().flex_1())
@@ -728,7 +737,7 @@ impl Picker {
                     .text_xs()
                     .text_color(muted)
                     .child(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).size_3p5())
-                    .child(if open { "Hide" } else { "Other deployments" }),
+                    .child(selectable(if open { "Hide" } else { "Other deployments" })),
             )
             .on_click(move |_, window, _| {
                 flag.set(!flag.get());
@@ -743,7 +752,7 @@ impl Picker {
                             div()
                                 .when(*differs, |d| d.font_weight(FontWeight::BOLD))
                                 .when(!*differs, |d| d.text_color(muted))
-                                .child(format!("{name} {version}"))
+                                .child(selectable(format!("{name} {version}")))
                         }))
                     });
                     let (id, view) = (r.id, self.view.clone());
@@ -760,8 +769,20 @@ impl Picker {
                             Radio::new(("argo-rollback-radio", r.id.unsigned_abs() as usize))
                                 .checked(r.id == self.target)
                         })))
-                        .child(div().w(px(48.)).flex_none().font_weight(FontWeight::BOLD).child(format!("#{}", r.id)))
-                        .child(div().w(px(170.)).flex_none().truncate().child(format!("{} · {}", r.when, r.by)))
+                        .child(
+                            div()
+                                .w(px(48.))
+                                .flex_none()
+                                .font_weight(FontWeight::BOLD)
+                                .child(selectable(format!("#{}", r.id))),
+                        )
+                        .child(
+                            div()
+                                .w(px(170.))
+                                .flex_none()
+                                .truncate()
+                                .child(selectable(format!("{} · {}", r.when, r.by))),
+                        )
                         .child(
                             div()
                                 .w(px(70.))
@@ -769,7 +790,7 @@ impl Picker {
                                 .font_family(theme.mono_font_family.clone())
                                 .text_xs()
                                 .text_color(muted)
-                                .child(r.sha.clone()),
+                                .child(selectable(r.sha.clone())),
                         )
                         .child(div().w(px(110.)).flex_none().children(if r.running {
                             Some(tag("running now", theme.success))
@@ -779,12 +800,9 @@ impl Picker {
                             None
                         }))
                         .child(div().flex_1().min_w_0().children(versions))
-                        .children(
-                            r.live
-                                .clone()
-                                .filter(|_| !r.running)
-                                .map(|l| div().flex_none().text_xs().text_color(muted).child(format!("live {l}"))),
-                        )
+                        .children(r.live.clone().filter(|_| !r.running).map(|l| {
+                            div().flex_none().text_xs().text_color(muted).child(selectable(format!("live {l}")))
+                        }))
                         .when(!r.running && r.id != self.target, |h| {
                             h.cursor_pointer().on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
@@ -793,12 +811,9 @@ impl Picker {
                         })
                 }))
                 .child(
-                    div()
-                        .pl_6()
-                        .pt_1()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Argo CD keeps the last 10 deployments; older ones can't be rolled back to."),
+                    div().pl_6().pt_1().text_xs().text_color(muted).child(selectable(
+                        "Argo CD keeps the last 10 deployments; older ones can't be rolled back to.",
+                    )),
                 )
         });
         v_flex().gap_1().child(heading("Back to", cx)).child(head).children(rows).into_any_element()
@@ -821,8 +836,8 @@ fn rollback_body(changes: &Result<Vec<Change>, String>, info: &RollbackInfo, cx:
     let muted = theme.muted_foreground;
     let what = match changes {
         Ok(c) if !c.is_empty() => changes_table(c, cx),
-        Ok(_) => div().text_sm().text_color(muted).child("No image of the product is known."),
-        Err(why) => div().text_sm().text_color(theme.warning).child(why.clone()),
+        Ok(_) => div().text_sm().text_color(muted).child(selectable("No image of the product is known.")),
+        Err(why) => div().text_sm().text_color(theme.warning).child(selectable(why.clone())),
     };
     let git = info.git.clone().unwrap_or_else(|| "its own versions".into());
     let point = |warn: bool, bold: String, rest: String| {
@@ -830,18 +845,18 @@ fn rollback_body(changes: &Result<Vec<Change>, String>, info: &RollbackInfo, cx:
             .gap_1p5()
             .items_start()
             .text_sm()
-            .child(div().flex_none().text_color(if warn { theme.warning } else { muted }).child(if warn {
+            .child(div().flex_none().text_color(if warn { theme.warning } else { muted }).child(selectable(if warn {
                 "⚠"
             } else {
                 "–"
-            }))
+            })))
             .child(
                 h_flex()
                     .min_w_0()
                     .flex_wrap()
                     .gap_1()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(bold))
-                    .child(div().child(rest)),
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable(bold)))
+                    .child(div().child(selectable(rest))),
             )
     };
     let hooks = if info.hooks.is_empty() {
@@ -880,7 +895,7 @@ fn rollback_body(changes: &Result<Vec<Change>, String>, info: &RollbackInfo, cx:
                 .pt_2()
                 .text_sm()
                 .text_color(muted)
-                .child(format!("To go forward again: a Sync deploys git's version ({git}).")),
+                .child(selectable(format!("To go forward again: a Sync deploys git's version ({git})."))),
         )
         .into_any_element()
 }

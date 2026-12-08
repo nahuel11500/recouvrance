@@ -1,5 +1,6 @@
 //! Rules as code: the rules.yaml editor.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor as CodeEditor, EditorState};
@@ -84,10 +85,10 @@ impl AgentsView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_lg().font_weight(FontWeight::BOLD).child("Rules as code"))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(crate::paths::tilde(&crate::mcp::rules_file::path())))
+                    .child(div().text_lg().font_weight(FontWeight::BOLD).child(selectable("Rules as code")))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(selectable(crate::paths::tilde(&crate::mcp::rules_file::path()))))
                     .child(div().flex_1())
-                    .when(!exists, |d| d.child(div().text_sm().text_color(theme.muted_foreground).child("Not created yet: saving creates it")))
+                    .when(!exists, |d| d.child(div().text_sm().text_color(theme.muted_foreground).child(selectable("Not created yet: saving creates it"))))
                     .child(
                         Button::new("rules-save")
                             .small()
@@ -98,15 +99,15 @@ impl AgentsView {
                             .on_click(cx.listener(|this, _, window, cx| this.save_code(window, cx))),
                     ),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
+            .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(
                 "One line per rule: VERBS RESOURCES[/NAMES] [-n NAMESPACES] [--context CONTEXTS] [until 2026-11-01]. \
                  Saved files are checked first; edits in your own editor are picked up too. The visual editor writes here as well (comments are not kept).",
-            ))
+            )))
             .when_some(self.code_message.clone().or_else(|| self.hub.rules_error().map(|e| (false, e))), |d, (ok, m)| {
-                d.child(div().text_sm().text_color(if ok { theme.success } else { theme.danger }).child(m))
+                d.child(div().text_sm().text_color(if ok { theme.success } else { theme.danger }).child(selectable(m)))
             })
             // The file's rules are in force, but it could not be written with its upgrade.
-            .when_some(self.hub.rules_warning(), |d, m| d.child(div().text_sm().text_color(theme.warning).child(m)))
+            .when_some(self.hub.rules_warning(), |d, m| d.child(div().text_sm().text_color(theme.warning).child(selectable(m))))
             .child(div().flex_1().min_h_0().border_1().border_color(theme.border).rounded_md().child(CodeEditor::new(editor).h_full()))
             .into_any_element()
     }

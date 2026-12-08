@@ -110,7 +110,7 @@ pub(super) fn subjects_table(ctx: &Ctx, subjects: &[Value], removable: bool, cx:
                             .text_xs()
                             .text_color(theme.danger)
                             .cursor_pointer()
-                            .child("Remove…")
+                            .child(selectable("Remove…"))
                             .on_click(move |_, window, cx| {
                                 let _ = panel.update(cx, |p, cx| p.confirm_remove_subject(i, window, cx));
                             }),

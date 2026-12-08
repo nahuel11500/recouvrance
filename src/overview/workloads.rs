@@ -213,7 +213,7 @@ pub fn relation_rows(ctx: &Ctx, cx: &App) -> Vec<AnyElement> {
             .py(px(3.))
             .gap_2()
             .text_sm()
-            .child(div().w(px(14.)).text_color(theme.border).child(if depth == 0 { "" } else { "└" }))
+            .child(div().w(px(14.)).text_color(theme.border).child(selectable(if depth == 0 { "" } else { "└" })))
             .child(Icon::new(icon).size_4().text_color(theme.muted_foreground))
             .child(
                 div()
@@ -450,7 +450,7 @@ pub fn revisions(ctx: &Ctx, cx: &App) -> AnyElement {
                                 cx.notify();
                             });
                         })
-                        .child(if selected { "Comparing" } else { "Compare →" }),
+                        .child(selectable(if selected { "Comparing" } else { "Compare →" })),
                 )
                 .child({
                     let (panel, pick) = (ctx.panel.clone(), name.clone());
@@ -464,7 +464,7 @@ pub fn revisions(ctx: &Ctx, cx: &App) -> AnyElement {
                             let pick = pick.clone();
                             let _ = panel.update(cx, |p, cx| p.confirm_rollback(pick, window, cx));
                         })
-                        .child("Roll back…")
+                        .child(selectable("Roll back…"))
                 })
             })
     });
@@ -477,7 +477,7 @@ pub fn revisions(ctx: &Ctx, cx: &App) -> AnyElement {
                 let mono = theme.mono_font_family.clone();
                 let mut lines: Vec<AnyElement> = Vec::new();
                 for group in d.grouped_ops(3) {
-                    lines.push(div().text_xs().text_color(muted).child("⋯").into_any_element());
+                    lines.push(div().text_xs().text_color(muted).child(selectable("⋯")).into_any_element());
                     for op in group {
                         for change in d.iter_changes(&op) {
                             let (sign, bg, fg) = match change.tag() {
@@ -490,7 +490,7 @@ pub fn revisions(ctx: &Ctx, cx: &App) -> AnyElement {
                                     .px_2()
                                     .when_some(bg, Styled::bg)
                                     .text_color(fg)
-                                    .child(div().w(px(16.)).child(sign))
+                                    .child(div().w(px(16.)).child(selectable(sign)))
                                     .child(
                                         div()
                                             .whitespace_nowrap()

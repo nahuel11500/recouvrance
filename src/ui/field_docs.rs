@@ -1,6 +1,7 @@
 //! A side panel next to a YAML editor that explains the field under the cursor,
 //! like `kubectl explain`, from the cluster's own OpenAPI schema (CRDs included).
 
+use crate::ui::selectable::selectable;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -83,53 +84,59 @@ impl Render for FieldDocs {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let body: AnyElement = match (&self.kind, &self.schema) {
-            (None, _) => {
-                div().text_sm().text_color(muted).child("Add apiVersion and kind to see field docs.").into_any_element()
+            (None, _) => div()
+                .text_sm()
+                .text_color(muted)
+                .child(selectable("Add apiVersion and kind to see field docs."))
+                .into_any_element(),
+            (Some(_), None) => {
+                div().text_sm().text_color(muted).child(selectable("Loading the schema…")).into_any_element()
             }
-            (Some(_), None) => div().text_sm().text_color(muted).child("Loading the schema…").into_any_element(),
-            (Some(_), Some(Err(e))) => div().text_sm().text_color(theme.danger).child(e.clone()).into_any_element(),
+            (Some(_), Some(Err(e))) => {
+                div().text_sm().text_color(theme.danger).child(selectable(e.clone())).into_any_element()
+            }
             (Some((_, kind)), Some(Ok(_))) => match self.explained() {
                 None => div().into_any_element(),
                 Some(x) => {
                     let unknown = x.path.len() < self.path.len();
                     v_flex()
                         .gap_2()
-                        .child(div().text_xs().text_color(muted).child(
+                        .child(div().text_xs().text_color(muted).child(selectable(
                             std::iter::once(kind.clone()).chain(x.path.iter().cloned()).collect::<Vec<_>>().join(" › "),
-                        ))
+                        )))
                         .when(unknown, |d| {
-                            d.child(div().text_xs().text_color(theme.warning).child(format!(
+                            d.child(div().text_xs().text_color(theme.warning).child(selectable(format!(
                                 "`{}` is not in the schema (typo, or a map key).",
                                 self.path.last().cloned().unwrap_or_default()
-                            )))
+                            ))))
                         })
                         .child(
                             h_flex()
                                 .gap_2()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(x.field.name.clone()))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable(x.field.name.clone())))
                                 .child(
                                     div()
                                         .text_xs()
                                         .px_1()
                                         .rounded_sm()
                                         .bg(theme.secondary)
-                                        .child(x.field.type_name.clone()),
+                                        .child(selectable(x.field.type_name.clone())),
                                 )
                                 .when(x.field.required, |d| {
-                                    d.child(div().text_xs().text_color(theme.danger).child("required"))
+                                    d.child(div().text_xs().text_color(theme.danger).child(selectable("required")))
                                 }),
                         )
-                        .child(div().text_sm().child(x.field.description.clone()))
+                        .child(div().text_sm().child(selectable(x.field.description.clone())))
                         .when(!x.field.enum_values.is_empty(), |d| {
                             d.child(
                                 div()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(format!("One of: {}", x.field.enum_values.join(", "))),
+                                    .child(selectable(format!("One of: {}", x.field.enum_values.join(", ")))),
                             )
                         })
                         .when(!x.children.is_empty(), |d| {
-                            d.child(div().pt_2().text_xs().text_color(muted).child("FIELDS")).children(
+                            d.child(div().pt_2().text_xs().text_color(muted).child(selectable("FIELDS"))).children(
                                 x.children.iter().map(|f| {
                                     let first = f.description.split(". ").next().unwrap_or_default().to_string();
                                     v_flex()
@@ -143,15 +150,25 @@ impl Render for FieldDocs {
                                                 .child(
                                                     div()
                                                         .font_family(theme.mono_font_family.clone())
-                                                        .child(f.name.clone()),
+                                                        .child(selectable(f.name.clone())),
                                                 )
-                                                .child(div().text_xs().text_color(muted).child(f.type_name.clone()))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted)
+                                                        .child(selectable(f.type_name.clone())),
+                                                )
                                                 .when(f.required, |d| {
-                                                    d.child(div().text_xs().text_color(theme.danger).child("required"))
+                                                    d.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme.danger)
+                                                            .child(selectable("required")),
+                                                    )
                                                 }),
                                         )
                                         .when(!first.is_empty(), |d| {
-                                            d.child(div().text_xs().text_color(muted).child(first))
+                                            d.child(div().text_xs().text_color(muted).child(selectable(first)))
                                         })
                                 }),
                             )
@@ -169,7 +186,7 @@ impl Render for FieldDocs {
             .rounded_md()
             .border_1()
             .border_color(theme.border)
-            .child(div().text_xs().text_color(muted).child("FIELD DOCS · kubectl explain"))
+            .child(div().text_xs().text_color(muted).child(selectable("FIELD DOCS · kubectl explain")))
             .child(body)
     }
 }

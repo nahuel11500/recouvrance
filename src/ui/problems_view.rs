@@ -2,6 +2,7 @@
 //! scans the sidebar badge, every window and the agents share (`problems::shared`): it opens
 //! on the latest findings at once, and each check's new ones show as soon as it finishes.
 
+use crate::ui::selectable::selectable;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -323,19 +324,22 @@ fn cells(theme: &component::Theme, context: Option<&str>, p: &Problem, color: Hs
             let short = k8s::short_names::short_name(ctx);
             let cell = side(150., 70.).text_sm().text_color(theme.muted_foreground);
             if short == ctx {
-                d.child(cell.child(short))
+                d.child(cell.child(selectable(short)))
             } else {
                 let full = SharedString::from(ctx.to_string());
                 d.child(
                     cell.id("problem-context")
-                        .tooltip(move |w, cx| component::tooltip::Tooltip::new(full.clone()).build(w, cx))
-                        .child(short),
+                        .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(full.clone(), w, cx))
+                        .child(selectable(short)),
                 )
             }
         })
-        .child(side(160., 80.).text_xs().text_color(theme.muted_foreground).child(p.label.clone()))
+        .child(side(160., 80.).text_xs().text_color(theme.muted_foreground).child(selectable(p.label.clone())))
         .child(
-            side(180., 80.).text_sm().text_color(theme.muted_foreground).child(p.namespace.clone().unwrap_or_default()),
+            side(180., 80.)
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(selectable(p.namespace.clone().unwrap_or_default())),
         )
         .child(
             div()
@@ -349,7 +353,7 @@ fn cells(theme: &component::Theme, context: Option<&str>, p: &Problem, color: Hs
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .child(p.name.clone()),
+                .child(selectable(p.name.clone())),
         )
         .child(
             div()
@@ -362,7 +366,7 @@ fn cells(theme: &component::Theme, context: Option<&str>, p: &Problem, color: Hs
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .child(p.reason.clone()),
+                .child(selectable(p.reason.clone())),
         )
         .child(
             div()
@@ -370,7 +374,7 @@ fn cells(theme: &component::Theme, context: Option<&str>, p: &Problem, color: Hs
                 .flex_shrink_0()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(p.age.map_or_default(k8s::age)),
+                .child(selectable(p.age.map_or_default(k8s::age))),
         )
 }
 
@@ -463,7 +467,7 @@ impl Render for ProblemsView {
             page_header(Lucide::TriangleAlert, Some(theme.warning), "Problems", scope_text(&self.namespaces), cx)
                 .child(div().flex_1())
                 .when_some(status, |d, status| {
-                    d.child(div().text_sm().text_color(theme.muted_foreground).child(status))
+                    d.child(div().text_sm().text_color(theme.muted_foreground).child(selectable(status)))
                 })
                 .child(
                     Button::new("show-info")
@@ -489,7 +493,7 @@ impl Render for ProblemsView {
                 .p_4()
                 .gap_4()
                 .child(header)
-                .child(div().text_color(theme.muted_foreground).child(CHECKING));
+                .child(div().text_color(theme.muted_foreground).child(selectable(CHECKING)));
         };
         let count = |s: Severity| found.iter().filter(|(_, p)| p.severity == s).count();
         let (crit, warn, info) = (count(Severity::Critical), count(Severity::Warning), count(Severity::Info));
@@ -510,8 +514,8 @@ impl Render for ProblemsView {
                 .border_color(if picked { color } else { color.opacity(0.) })
                 .cursor_pointer()
                 .hover(|s| s.bg(color.opacity(fill)))
-                .child(div().font_weight(FontWeight::BOLD).text_color(color).child(n.to_string()))
-                .child(div().text_sm().child(label.to_string()))
+                .child(div().font_weight(FontWeight::BOLD).text_color(color).child(selectable(n.to_string())))
+                .child(div().text_sm().child(selectable(label.to_string())))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.only = if this.only == Some(severity) { None } else { Some(severity) };
                     cx.notify();
@@ -535,21 +539,32 @@ impl Render for ProblemsView {
                     .child(pill(info, "minor", theme.muted_foreground, Severity::Info, cx))
                     .child(div().w(px(340.)).ml_2().child(Input::new(&self.filter).small().cleanable(true)))
                     .when(filtered, |d| {
-                        d.child(div().text_sm().text_color(theme.muted_foreground).child(format!("{shown} shown")))
+                        d.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(selectable(format!("{shown} shown"))),
+                        )
                     }),
             )
-            .children(self.errors.iter().map(|e| div().text_sm().text_color(theme.danger).child(e.clone())))
+            .children(self.errors.iter().map(|e| div().text_sm().text_color(theme.danger).child(selectable(e.clone()))))
             .when(filtered && listed > 0 && shown == 0, |d| {
-                d.child(div().text_sm().text_color(theme.muted_foreground).child("Nothing matches the filter."))
+                d.child(
+                    div().text_sm().text_color(theme.muted_foreground).child(selectable("Nothing matches the filter.")),
+                )
             })
             .when(crit + warn + if self.show_info { info } else { 0 } == 0 && !filtered, |d| {
                 let (all_clear, text) = nothing_found(&self.errors, self.complete);
                 if all_clear {
                     d.child(
-                        h_flex().gap_2().text_color(theme.success).child(Icon::new(Lucide::CircleCheck)).child(text),
+                        h_flex()
+                            .gap_2()
+                            .text_color(theme.success)
+                            .child(Icon::new(Lucide::CircleCheck))
+                            .child(selectable(text)),
                     )
                 } else {
-                    d.child(div().text_sm().text_color(theme.muted_foreground).child(text))
+                    d.child(div().text_sm().text_color(theme.muted_foreground).child(selectable(text)))
                 }
             })
             .child(

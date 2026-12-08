@@ -14,7 +14,6 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -272,11 +271,11 @@ impl FileBrowser {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (me, guard, then) = (me.clone(), guard.clone(), then.clone());
             alert
-                .title(title.clone())
-                .description(
+                .title(selectable(title.clone()))
+                .description(selectable(
                     "Recouvrance lists folders and reads files by running sh, stat, head and find in the container \
                      (exec), with its rights.",
-                )
+                ))
                 .child(super::confirm_extras("", guard.as_ref(), cx))
                 .confirm_buttons("Browse", false, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -394,8 +393,8 @@ impl FileBrowser {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (me, guard, plan) = (me.clone(), guard.clone(), plan.clone());
             alert
-                .title(title.clone())
-                .description(description.clone())
+                .title(selectable(title.clone()))
+                .description(selectable(description.clone()))
                 .child(super::confirm_extras(&cmd, guard.as_ref(), cx))
                 .confirm_buttons("Add debug container", false, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -577,15 +576,21 @@ impl FileBrowser {
         self.guarded(
             move |this, window, cx| {
                 let name = files::display_name(&path);
-                window.push_notification(Notification::info(format!("Downloading {name}…")), cx);
+                window.push_notification(crate::ui::selectable::info(format!("Downloading {name}…")), cx);
                 let task = cx.spawn_in(window, async move |_, cx| {
                     let r = source.download(&path, folder).await;
                     let _ = cx.update(|window, cx| match r {
                         Ok(dest) => {
-                            window.push_notification(Notification::success(format!("Saved {}", dest.display())), cx);
+                            window.push_notification(
+                                crate::ui::selectable::success(format!("Saved {}", dest.display())),
+                                cx,
+                            );
                         }
                         Err(e) => window.push_notification(
-                            Notification::error(format!("Download of {name} failed: {}", k8s::short_error(&e))),
+                            crate::ui::selectable::error(format!(
+                                "Download of {name} failed: {}",
+                                k8s::short_error(&e)
+                            )),
                             cx,
                         ),
                     });
@@ -621,7 +626,7 @@ impl FileBrowser {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(div().text_sm().text_color(muted).child(format!("Browse the files of {target}")))
+            .child(div().text_sm().text_color(muted).child(selectable(format!("Browse the files of {target}"))))
             .when_some(self.container_select.clone(), |d, s| {
                 d.child(
                     h_flex()
@@ -629,15 +634,15 @@ impl FileBrowser {
                         .items_center()
                         .text_sm()
                         .text_color(muted)
-                        .child("Container")
+                        .child(selectable("Container"))
                         .child(div().w(px(220.)).child(Select::new(&s).small())),
                 )
             })
             .child(browse)
-            .child(div().max_w(px(520.)).text_xs().text_color(muted).child(
+            .child(div().max_w(px(520.)).text_xs().text_color(muted).child(selectable(
                 "Folders are listed and files read by running sh, stat, head and find in the container (exec), \
                  so it needs write mode, like a shell.",
-            ))
+            )))
             .into_any_element()
     }
 
@@ -654,7 +659,13 @@ impl FileBrowser {
             .flex_wrap()
             .items_center()
             .when_some(self.container_select.clone(), |d, s| d.child(div().w(px(180.)).child(Select::new(&s).xsmall())))
-            .child(div().px_1().text_xs().text_color(theme.muted_foreground).child(self.source().origin().label()))
+            .child(
+                div()
+                    .px_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(selectable(self.source().origin().label())),
+            )
             .child(
                 Button::new("files-up")
                     .xsmall()
@@ -671,7 +682,7 @@ impl FileBrowser {
             .children(crumbs.into_iter().enumerate().map(|(i, (name, path))| {
                 h_flex()
                     .items_center()
-                    .when(i > 1, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child("/")))
+                    .when(i > 1, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(selectable("/"))))
                     .child(Button::new(("files-crumb", i)).xsmall().ghost().selected(i == last).label(name).on_click(
                         cx.listener(move |this, _, window, cx| {
                             let path = path.clone();
@@ -714,11 +725,11 @@ impl FileBrowser {
             .text_color(cx.theme().muted_foreground)
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(div().flex_1().child("Name"))
-            .child(div().w(px(90.)).child("Size"))
-            .child(div().w(px(90.)).child("Mode"))
-            .child(div().w(px(120.)).child("Owner"))
-            .child(div().w(px(130.)).child("Modified"))
+            .child(div().flex_1().child(selectable("Name")))
+            .child(div().w(px(90.)).child(selectable("Size")))
+            .child(div().w(px(90.)).child(selectable("Mode")))
+            .child(div().w(px(120.)).child(selectable("Owner")))
+            .child(div().w(px(130.)).child(selectable("Modified")))
             .into_any_element()
     }
 
@@ -761,10 +772,18 @@ impl FileBrowser {
                     } else {
                         theme.muted_foreground
                     }))
-                    .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name)),
+                    .child(
+                        div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(selectable(name)),
+                    ),
             )
-            .child(div().w(px(90.)).text_color(theme.muted_foreground).child(e.size_text()))
-            .child(div().w(px(90.)).font_family(theme.mono_font_family.clone()).text_xs().child(e.mode_string()))
+            .child(div().w(px(90.)).text_color(theme.muted_foreground).child(selectable(e.size_text())))
+            .child(
+                div()
+                    .w(px(90.))
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .child(selectable(e.mode_string())),
+            )
             .child(
                 div()
                     .w(px(120.))
@@ -772,9 +791,9 @@ impl FileBrowser {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_color(theme.muted_foreground)
-                    .child(e.owner()),
+                    .child(selectable(e.owner())),
             )
-            .child(div().w(px(130.)).text_color(theme.muted_foreground).child(modified))
+            .child(div().w(px(130.)).text_color(theme.muted_foreground).child(selectable(modified)))
             .into_any_element()
     }
 
@@ -782,12 +801,17 @@ impl FileBrowser {
     fn render_listing(&self, place: &Place, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let entries = match &place.listing {
-            None => return div().p_2().text_sm().text_color(muted).child("Listing…").into_any_element(),
+            None => return div().p_2().text_sm().text_color(muted).child(selectable("Listing…")).into_any_element(),
             Some(Err(e)) => return self.render_error(e.clone(), place.dir.clone(), cx),
             Some(Ok(entries)) => entries,
         };
         if entries.is_empty() {
-            return div().p_2().text_sm().text_color(muted).child("This folder is empty.").into_any_element();
+            return div()
+                .p_2()
+                .text_sm()
+                .text_color(muted)
+                .child(selectable("This folder is empty."))
+                .into_any_element();
         }
         v_flex()
             .size_full()
@@ -850,7 +874,8 @@ impl FileBrowser {
     /// is, and the button that adds one. `no_shell`: the lack is already said above.
     fn render_debug(&self, no_shell: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let muted = cx.theme().muted_foreground;
-        let note = |text: &str| div().text_sm().text_color(muted).child(text.to_string()).into_any_element();
+        let note =
+            |text: &str| div().text_sm().text_color(muted).child(selectable(text.to_string())).into_any_element();
         Some(match &self.place()?.debug {
             Debug::No => return None,
             Debug::Looking => note("Looking for a debug container added before…"),
@@ -913,7 +938,7 @@ impl FileBrowser {
             .border_b_1()
             .border_color(theme.border)
             .child(Icon::new(Lucide::Search).size_3p5())
-            .child(div().flex_1().min_w_0().child(match found {
+            .child(div().flex_1().min_w_0().child(selectable(match found {
                 None => format!("Searching for “{looked}”…"),
                 Some(Err(_)) => format!("The search for “{looked}” failed"),
                 Some(Ok(f)) => format!(
@@ -921,7 +946,7 @@ impl FileBrowser {
                     f.paths.len(),
                     if f.truncated { " (more were not read: search for a longer name)" } else { "" }
                 ),
-            }))
+            })))
             .child(
                 Button::new("files-search-close")
                     .xsmall()
@@ -956,7 +981,13 @@ impl FileBrowser {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_found(path.clone(), window, cx);
                                     }))
-                                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown))
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(selectable(shown)),
+                                    )
                                     .into_any_element(),
                             )
                         })
@@ -981,8 +1012,9 @@ impl FileBrowser {
             let size = if e.kind == FileKind::File { files::human_size(e.size) } else { e.kind.label().to_string() };
             format!("{size} · {} · {}", e.mode_string(), e.owner())
         });
-        let note =
-            |text: String| div().p_2().text_sm().text_color(theme.muted_foreground).child(text).into_any_element();
+        let note = |text: String| {
+            div().p_2().text_sm().text_color(theme.muted_foreground).child(selectable(text)).into_any_element()
+        };
         let body = match (&place.preview, entry) {
             (Some(Ok(preview)), _) => match preview.text() {
                 Some(_) => v_flex()
@@ -991,10 +1023,10 @@ impl FileBrowser {
                     .gap_1()
                     .child(div().flex_1().min_h_0().child(Editor::new(&self.preview).readonly(true).h_full()))
                     .when(preview.truncated, |d| {
-                        d.child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+                        d.child(div().text_xs().text_color(theme.muted_foreground).child(selectable(format!(
                             "The first {} are shown: download the file for the rest.",
                             files::human_size(PREVIEW_BYTES as u64)
-                        )))
+                        ))))
                     })
                     .into_any_element(),
                 None => note(format!("Binary file ({}): not shown. Download it to open it.", preview.kind())),
@@ -1031,7 +1063,7 @@ impl FileBrowser {
                                 .whitespace_nowrap()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(files::display_name(&name)),
+                                .child(selectable(files::display_name(&name))),
                         )
                         .when(downloadable, |d| {
                             d.child(
@@ -1053,7 +1085,9 @@ impl FileBrowser {
                                 .on_click(close),
                         ),
                 )
-                .when_some(facts, |d, f| d.child(div().text_xs().text_color(theme.muted_foreground).child(f)))
+                .when_some(facts, |d, f| {
+                    d.child(div().text_xs().text_color(theme.muted_foreground).child(selectable(f)))
+                })
                 .child(div().flex_1().min_h_0().flex().flex_col().child(body))
                 .into_any_element(),
         )

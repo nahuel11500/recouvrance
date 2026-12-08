@@ -20,7 +20,6 @@ use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -831,15 +830,17 @@ impl ArgoView {
                 (true, false) => Some(if opts.dry_run { "Prune would delete:" } else { "Prune deletes:" }.to_string()),
             };
             alert
-                .title(title.clone())
-                .description(note.clone())
+                .title(selectable(title.clone()))
+                .description(selectable(note.clone()))
                 .child(
                     v_flex()
                         .gap_1()
                         .pt_2()
                         .text_sm()
                         .child(selectable(names.clone()))
-                        .child(div().text_xs().text_color(muted).child(format!("On {}", sources.join(", "))))
+                        .child(
+                            div().text_xs().text_color(muted).child(selectable(format!("On {}", sources.join(", ")))),
+                        )
                         .when(!versions.is_empty(), |v| {
                             v.child(
                                 div()
@@ -847,18 +848,18 @@ impl ArgoView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(muted)
-                                    .child("VERSIONS: RUNNING → AFTER THE SYNC"),
+                                    .child(selectable("VERSIONS: RUNNING → AFTER THE SYNC")),
                             )
                             .child(changes_table(&versions, cx))
                         })
                         .when(left > 0, |v| {
-                            v.child(div().text_xs().text_color(muted).child(format!(
+                            v.child(div().text_xs().text_color(muted).child(selectable(format!(
                                 "{} left out (see why on the page).",
                                 crate::plural::count(left, "Application")
-                            )))
+                            ))))
                         })
                         .when(!skipped.is_empty(), |v| {
-                            v.child(div().text_xs().text_color(warning).child("Hooks skipped:")).child(
+                            v.child(div().text_xs().text_color(warning).child(selectable("Hooks skipped:"))).child(
                                 v_flex()
                                     .id("argo-sync-skipped")
                                     .max_h(px(160.))
@@ -868,7 +869,7 @@ impl ArgoView {
                                     .children(skipped.iter().map(|d| div().child(selectable(d.clone())))),
                             )
                         })
-                        .children(prune_text.map(|t| div().text_xs().text_color(warning).child(t)))
+                        .children(prune_text.map(|t| div().text_xs().text_color(warning).child(selectable(t))))
                         .when(!deletes.is_empty(), |v| {
                             v.child(
                                 v_flex()
@@ -1005,8 +1006,8 @@ impl ArgoView {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (target, guard) = (target.clone(), guard.clone());
             alert
-                .title(format!("Terminate the sync of {label}?"))
-                .description(TERMINATE_NOTE)
+                .title(selectable(format!("Terminate the sync of {label}?")))
+                .description(selectable(TERMINATE_NOTE))
                 .child(confirm_extras("", guard.as_ref(), cx))
                 .confirm_buttons("Terminate", true, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -1021,9 +1022,12 @@ impl ArgoView {
                         .spawn(cx, async move |cx| {
                             let result = send.await;
                             let _ = cx.update(|window, cx| match result {
-                                Ok((msg, _)) => window.push_notification(Notification::success(msg), cx),
+                                Ok((msg, _)) => window.push_notification(crate::ui::selectable::success(msg), cx),
                                 Err(e) => {
-                                    window.push_notification(Notification::error(format!("Terminate failed: {e}")), cx);
+                                    window.push_notification(
+                                        crate::ui::selectable::error(format!("Terminate failed: {e}")),
+                                        cx,
+                                    );
                                 }
                             });
                         })
@@ -1066,11 +1070,11 @@ impl ArgoView {
                     .label("Applications")
                     .on_click(cx.listener(|this, _, _, cx| this.close_sync(cx))),
             )
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable(title)))
             .child(div().flex_1())
             .when(checking, |h| {
                 let read = g.rows.iter().filter(|r| r.checked.is_some()).count();
-                h.child(div().text_xs().text_color(muted).child(format!("Read {read} of {n}…")))
+                h.child(div().text_xs().text_color(muted).child(selectable(format!("Read {read} of {n}…"))))
             })
             .when(!sent, |h| {
                 h.child(
@@ -1145,13 +1149,13 @@ impl ArgoView {
                         .gap_2()
                         .child(hooks("argo-sync-hooks", "Full, with hooks", true))
                         .child(hooks("argo-sync-no-hooks", "Out of sync only, without hooks", false))
-                        .child(div().text_xs().text_color(muted).child(if opts.hooks {
+                        .child(div().text_xs().text_color(muted).child(selectable(if opts.hooks {
                             "Argo CD's own Sync: the whole Application, and its PreSync, Sync and PostSync hooks run \
                              (a migration, a secret refresh…)."
                         } else {
                             "Only the resources out of sync, named one by one, with the apply strategy: what is in \
                              sync is not applied again and no hook runs (those skipped are listed). For a simple change."
-                        })),
+                        }))),
                 )
                 .child(
                     h_flex()
@@ -1166,7 +1170,7 @@ impl ArgoView {
                             div()
                                 .text_xs()
                                 .text_color(if opts.prune { theme.warning } else { muted })
-                                .child("Deletes what is no longer in git: listed under each Application."),
+                                .child(selectable("Deletes what is no longer in git: listed under each Application.")),
                         ),
                 )
                 .children(verdict)
@@ -1183,7 +1187,7 @@ impl ArgoView {
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .child("Argo CD applies nothing and says what it would do."),
+                                .child(selectable("Argo CD applies nothing and says what it would do.")),
                         ),
                 )
                 .child(
@@ -1210,10 +1214,10 @@ impl ArgoView {
                                 .disabled(all_on(replace_on))
                                 .on_click(set(|o, v| o.replace = v)),
                         )
-                        .child(div().text_xs().text_color(if opts.force || opts.replace { theme.warning } else { muted }).child(
+                        .child(div().text_xs().text_color(if opts.force || opts.replace { theme.warning } else { muted }).child(selectable(
                             "Force deletes and creates again what can't be patched; Replace uses kubectl replace \
                              instead of apply; server-side apply lets the API server merge.",
-                        )),
+                        ))),
                 )
         });
         let diff = match self.sync_diff_summary() {
@@ -1245,21 +1249,21 @@ impl ArgoView {
             } else {
                 Tone::Busy
             };
-            div().text_sm().font_weight(FontWeight::MEDIUM).text_color(tone.color(cx)).child(s)
+            div().text_sm().font_weight(FontWeight::MEDIUM).text_color(tone.color(cx)).child(selectable(s))
         });
         let body = v_flex()
             .gap_2()
             .when(!sent, |v| {
-                v.child(div().text_xs().text_color(muted).child(
+                v.child(div().text_xs().text_color(muted).child(selectable(
                     "Each Application is read first: one already syncing, being deleted, or held by a sync window now \
                      is left out, saying why. The syncs are sent four at a time, write mode checked as each is sent.",
-                ))
+                )))
             })
             .when(!sent && !crate::details::writes_enabled(cx), |v| {
-                v.child(div().text_xs().text_color(theme.warning).child(
+                v.child(div().text_xs().text_color(theme.warning).child(selectable(
                     "Read-only: this shows what the sync would do (and the link below, what it would change). \
                      Sync… asks to turn writes on for it.",
-                ))
+                )))
             })
             .when(!production.is_empty(), |v| {
                 v.child(div().text_xs().text_color(theme.danger).child(selectable(format!(
@@ -1274,18 +1278,16 @@ impl ArgoView {
                 ))))
             })
             .when(g.hidden > 0, |v| {
-                v.child(div().text_xs().text_color(theme.warning).child(format!(
+                v.child(div().text_xs().text_color(theme.warning).child(selectable(format!(
                     "{} more picked are hidden by the filter: not synced.",
                     crate::plural::count(g.hidden, "Application")
-                )))
+                ))))
             })
             .when(g.left_out > 0, |v| {
-                v.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child(format!("{} more picked are left out: at most {MAX_APPS} at a time.", g.left_out)),
-                )
+                v.child(div().text_xs().text_color(theme.warning).child(selectable(format!(
+                    "{} more picked are left out: at most {MAX_APPS} at a time.",
+                    g.left_out
+                ))))
             })
             .children(options)
             .when(!sent && !checking && !opts.hooks, |v| {
@@ -1300,15 +1302,15 @@ impl ArgoView {
                 if idle > 0 {
                     text.push_str(&format!("; {idle} with nothing out of sync left as they are"));
                 }
-                v.child(div().text_sm().child(text))
+                v.child(div().text_sm().child(selectable(text)))
             })
             .when(!sent, |v| v.child(diff))
             .children(summary)
             .when(g.gave_up, |v| {
-                v.child(div().text_xs().text_color(theme.warning).child(format!(
+                v.child(div().text_xs().text_color(theme.warning).child(selectable(format!(
                     "No longer followed after {} min: the journal keeps what Argo CD says of them.",
                     FOLLOW_FOR.as_secs() / 60
-                )))
+                ))))
             })
             .children(g.rows.iter().enumerate().map(|(i, r)| self.sync_row(g, i, r, opts, cx)));
         v_flex()
@@ -1329,7 +1331,7 @@ impl ArgoView {
             h_flex()
                 .gap_2()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(selectable(r.label.clone())))
-                .child(div().text_xs().text_color(muted).child(r.source.clone())),
+                .child(div().text_xs().text_color(muted).child(selectable(r.source.clone()))),
         );
         let checked = match &r.checked {
             None => return out.child(line("Reading…".into(), muted)),
@@ -1382,7 +1384,7 @@ impl ArgoView {
             h_flex()
                 .gap_2()
                 .child(chip(&progress.phase, tone, cx))
-                .children(steps.map(|s| div().text_xs().text_color(muted).child(s)))
+                .children(steps.map(|s| div().text_xs().text_color(muted).child(selectable(s))))
                 .child(div().flex_1())
                 // Waiting too: Argo CD's controller may hold the operation written (a sync
                 // window it waits for), and terminating it is how to take it back.

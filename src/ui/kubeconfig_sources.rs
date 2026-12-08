@@ -1,10 +1,10 @@
 //! Settings → Kubeconfig: the files and folders contexts come from, adding more
 //! (picked, typed or pasted) and removing them.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -157,11 +157,11 @@ impl KubeconfigSources {
             Ok(path) => {
                 let msg =
                     format!("Saved {} ({n} context{})", crate::paths::tilde(&path), if n == 1 { "" } else { "s" });
-                window.push_notification(Notification::success(msg), cx);
+                window.push_notification(crate::ui::selectable::success(msg), cx);
                 self.paste = None;
                 self.changed(cx);
             }
-            Err(e) => window.push_notification(Notification::error(format!("Not saved: {e:#}")), cx),
+            Err(e) => window.push_notification(crate::ui::selectable::error(format!("Not saved: {e:#}")), cx),
         }
     }
 
@@ -173,7 +173,7 @@ impl KubeconfigSources {
         }
         self.confirm_delete = None;
         if let Err(e) = crate::k8s::remove_source(&src) {
-            window.push_notification(Notification::error(format!("{e:#}")), cx);
+            window.push_notification(crate::ui::selectable::error(format!("{e:#}")), cx);
         }
         self.changed(cx);
     }
@@ -222,15 +222,17 @@ impl KubeconfigSources {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .child(if src.kind == SourceKind::Added {
+                            .child(selectable(if src.kind == SourceKind::Added {
                                 // Always in our own folder: the name says enough.
                                 src.path.rsplit('/').next().unwrap_or_default().to_string()
                             } else {
                                 src.path.clone()
-                            }),
+                            })),
                     )
-                    .child(div().text_xs().text_color(muted).child(facts.join(" · ")))
-                    .when_some(src.error.clone(), |d, e| d.child(div().text_xs().text_color(theme.danger).child(e))),
+                    .child(div().text_xs().text_color(muted).child(selectable(facts.join(" · "))))
+                    .when_some(src.error.clone(), |d, e| {
+                        d.child(div().text_xs().text_color(theme.danger).child(selectable(e)))
+                    }),
             )
             .when(src.kind != SourceKind::Default, |d| {
                 d.child(if confirming {
@@ -276,16 +278,16 @@ impl KubeconfigSources {
         let muted = theme.muted_foreground;
         let check: AnyElement = match &p.checked {
             Err(e) if e.is_empty() => div().into_any_element(),
-            Err(e) => div().text_xs().text_color(theme.danger).child(e.clone()).into_any_element(),
+            Err(e) => div().text_xs().text_color(theme.danger).child(selectable(e.clone())).into_any_element(),
             Ok(c) => v_flex()
                 .gap_1()
                 .text_xs()
                 .child(h_flex().gap_1().child(Icon::new(Lucide::Check).size_3().text_color(theme.success)).child(
-                    format!(
+                    selectable(format!(
                         "{}: {}",
                         if c.contexts.len() == 1 { "Context" } else { "Contexts" },
                         c.contexts.join(", ")
-                    ),
+                    )),
                 ))
                 .when(!c.taken.is_empty(), |d| {
                     let file = crate::k8s::pasted_stem(&p.name.read(cx).value());
@@ -293,7 +295,7 @@ impl KubeconfigSources {
                     d.child(
                         div()
                             .text_color(muted)
-                            .child(format!("Names already in use, shown as: {}", renamed.join(", "))),
+                            .child(selectable(format!("Names already in use, shown as: {}", renamed.join(", ")))),
                     )
                 })
                 .children(c.warnings.iter().map(|w| {
@@ -301,7 +303,7 @@ impl KubeconfigSources {
                         .gap_1()
                         .items_start()
                         .child(Icon::new(Lucide::TriangleAlert).size_3().text_color(theme.warning))
-                        .child(div().flex_1().min_w_0().child(w.clone()))
+                        .child(div().flex_1().min_w_0().child(selectable(w.clone())))
                 }))
                 .into_any_element(),
         };
@@ -311,11 +313,11 @@ impl KubeconfigSources {
             .rounded_md()
             .border_1()
             .border_color(theme.border)
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Paste a kubeconfig"))
-            .child(div().text_xs().text_color(muted).child(format!(
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable("Paste a kubeconfig")))
+            .child(div().text_xs().text_color(muted).child(selectable(format!(
                 "Saved as it is in {}, readable only by you, and merged with the other sources.",
                 crate::paths::tilde(&crate::k8s::added_dir())
-            )))
+            ))))
             .child(
                 div()
                     .h(px(260.))
@@ -329,7 +331,7 @@ impl KubeconfigSources {
                 h_flex()
                     .gap_2()
                     .child(div().w(px(260.)).child(Input::new(&p.name).small()))
-                    .child(div().text_xs().text_color(muted).child(".yaml"))
+                    .child(div().text_xs().text_color(muted).child(selectable(".yaml")))
                     .child(div().flex_1())
                     .child(Button::new("kc-paste-cancel").small().ghost().label("Cancel").on_click(cx.listener(
                         |this, _, _, cx| {
@@ -363,11 +365,11 @@ impl Render for KubeconfigSources {
             .gap_3()
             .child(
                 v_flex()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Kubeconfig sources"))
-                    .child(div().text_sm().text_color(muted).child(format!(
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(selectable("Kubeconfig sources")))
+                    .child(div().text_sm().text_color(muted).child(selectable(format!(
                         "Where contexts come from, merged in this order ({}). Changes to these files are picked up within seconds.",
                         crate::plural::count(total, "context")
-                    ))),
+                    )))),
             )
             .child(
                 v_flex()
@@ -421,7 +423,7 @@ impl Render for KubeconfigSources {
                         ))),
                 )
             })
-            .children(self.problems.iter().map(|p| div().text_xs().text_color(theme.danger).child(p.clone())))
+            .children(self.problems.iter().map(|p| div().text_xs().text_color(theme.danger).child(selectable(p.clone()))))
             .children(paste)
             .child(
                 v_flex()
@@ -429,12 +431,12 @@ impl Render for KubeconfigSources {
                     .gap_1()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("How sources merge"))
-                    .child(div().text_xs().text_color(muted).child(
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable("How sources merge")))
+                    .child(div().text_xs().text_color(muted).child(selectable(
                         "Every source is read and merged, so a file may hold only a cluster or a user that another file's context uses. \
                          When two files use the same context, cluster or user name, the later one gets @<file name> appended so both \
                          stay usable. Recouvrance never changes your kubeconfig files; KUBECONFIG replaces ~/.kube/config as the default.",
-                    )),
+                    ))),
             )
     }
 }

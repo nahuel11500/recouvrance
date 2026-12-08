@@ -1,7 +1,6 @@
 //! Opening pages: objects, workloads, cluster, problems, Helm, Argo CD, assistant, terminal, apply, plugins.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{AppView, Route};
@@ -218,7 +217,7 @@ impl AppView {
             None => own.filter(|(c, _)| *c == context).map(|(_, client)| client),
         };
         if client.is_none() {
-            window.push_notification(Notification::info(format!("Connecting to {context}…")), cx);
+            window.push_notification(crate::ui::selectable::info(format!("Connecting to {context}…")), cx);
         }
         let on = context.clone();
         let work = async move {
@@ -241,7 +240,7 @@ impl AppView {
                 this.show_detail_on(context, client, obj, window, cx);
             }
             Ok(_) => {}
-            Err(e) => window.push_notification(Notification::error(e), cx),
+            Err(e) => window.push_notification(crate::ui::selectable::error(e), cx),
         });
     }
 
@@ -329,15 +328,17 @@ impl AppView {
                     ev.env.clone(),
                     ev.plugin.name.clone(),
                 );
-                window.push_notification(Notification::info(format!("Running {name}…")), cx);
+                window.push_notification(crate::ui::selectable::info(format!("Running {name}…")), cx);
                 cx.spawn_in(window, async move |_, cx| {
                     let r = k8s::run_command(ctx, ns, cmd, env).await;
                     let _ = cx.update(|window, cx| match r {
                         Ok(out) => window.push_notification(
-                            Notification::success(format!("{name}: {}", out.lines().last().unwrap_or("done"))),
+                            crate::ui::selectable::success(format!("{name}: {}", out.lines().last().unwrap_or("done"))),
                             cx,
                         ),
-                        Err(e) => window.push_notification(Notification::error(format!("{name} failed: {e:#}")), cx),
+                        Err(e) => {
+                            window.push_notification(crate::ui::selectable::error(format!("{name} failed: {e:#}")), cx)
+                        }
                     });
                 })
                 .detach();
