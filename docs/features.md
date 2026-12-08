@@ -103,7 +103,8 @@
   cert-manager Certificate); a ServiceAccount's Secrets, pods and workloads; a PVC's volume,
   StorageClass and pods; an Ingress's or HTTPRoute's Services with the pods behind them, TLS
   Secrets, class or Gateways; an HPA's or VPA's target; a binding's role and ServiceAccounts; a
-  node's pods. An operator's custom resource also shows the operator's other resources naming it
+  node's pods (counted as `kubectl describe node` does, without the finished ones, which are
+  folded under the table). An operator's custom resource also shows the operator's other resources naming it
   in their spec (a CloudNativePG Cluster's Backups, ScheduledBackups, Poolers and Databases by
   known rules; a generic rule for `cluster`, `clusterName` and `…Ref` fields, where the field
   says the kind: `clusterRef` a `…Cluster`, `issuerRef` an Issuer, a written `kind` first) and,
