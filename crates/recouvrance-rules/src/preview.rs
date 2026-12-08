@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn a_plain_word_matches_only_that_name() {
-        let known = vec![("c".to_string(), vec!["staging".to_string(), "app-staging".to_string(), "prod".into()])];
+        let known = [("c".to_string(), vec!["staging".to_string(), "app-staging".to_string(), "prod".into()])];
         let r = rule(&["staging"], &[]);
         let found = namespaces(&r, known.iter().map(|(c, n)| (c, n.as_slice())));
         assert_eq!(found, [("c".to_string(), "staging".to_string())]);
