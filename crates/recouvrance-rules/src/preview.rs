@@ -186,7 +186,7 @@ mod properties {
             for c in &contexts_known {
                 for ns in &namespaces_known {
                     let decided = decided_by_rule(&rule, &unprotected, &access(c, &kind, ns));
-                    let shown = previewed.iter().any(|(pc, pn)| pc == c && pn == ns) && !kinds_previewed.is_empty();
+                    let shown = previewed.iter().any(|(on, name)| on == c && name == ns) && !kinds_previewed.is_empty();
                     prop_assert_eq!(decided, shown, "context {} namespace {} kind {:?}", c, ns, kind);
                 }
             }
