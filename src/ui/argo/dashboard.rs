@@ -61,7 +61,7 @@ const PROBLEMS_H: f32 = 6. * PROBLEM_ROW_H;
 /// A problem's row, on one line.
 const PROBLEM_ROW_H: f32 = 44.;
 /// The column of `Events & logs →`.
-const PROBLEM_ACTION: f32 = 130.;
+const PROBLEM_ACTION: f32 = 160.;
 /// Names listed in a line, at most.
 const NAMES_SHOWN: usize = 4;
 /// Lines of one resource's diff shown, at most.
@@ -960,11 +960,10 @@ impl ArgoView {
                 .child(div().text_color(muted).child(selectable("Problems unknown")))
                 .child(hint("argo-dash-problems-why", "why?", format!("{why}."), cx));
         }
-        let k_all = k;
         let ask_all = self
             .ask_button("argo-dash-ask-all", d)
-            .label("Ask the assistant")
-            .on_click(cx.listener(move |this, _, _, cx| this.ask_problems(k_all.as_ref(), None, cx)));
+            .label("Ask the Assistant")
+            .on_click(cx.listener(move |this, _, _, cx| this.ask_environment(None, cx)));
         // A count per severity, the worst first, not a bare total (PatternFly's status and
         // severity); `All N problems ↗` opens them all.
         let all_label = format!("All {}", crate::plural::count(p.rows.len(), "problem"));
@@ -1037,32 +1036,75 @@ impl ArgoView {
             .disabled(!d.assistant)
     }
 
-    /// Ask the assistant about the problems of the tab shown (`k`): all of them, or the one at
-    /// `one`.
-    fn ask_problems(&mut self, k: Option<&Key>, one: Option<usize>, cx: &mut Context<Self>) {
-        let Some(d) = &self.dashboard else { return };
-        let Some(Ok(cards)) = d.shown() else { return };
-        let rows: Vec<&Problem> = match one {
-            Some(i) => cards.problems.rows.get(i).into_iter().collect(),
-            None => cards.problems.rows.iter().collect(),
-        };
-        if rows.is_empty() {
-            return;
+    /// The environment's Applications as last read: each one's row, the one shown from its
+    /// cards (read whole, so fresher); in the example, its tabs' cards.
+    fn env_apps(&self, d: &Dashboard) -> Vec<argo::Summary> {
+        if let Some(tabs) = &d.example {
+            return tabs
+                .iter()
+                .map(|(name, c)| {
+                    let mut app = c.summary.clone();
+                    if app.name.is_empty() {
+                        app.name.clone_from(name);
+                    }
+                    app
+                })
+                .collect();
         }
-        let det = &cards.details;
+        let shown = d.shown().and_then(Result::ok);
+        d.members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, k)| match &shown {
+                Some(c) if i == d.tab => Some(c.summary.clone()),
+                _ => self.find(k).map(|a| a.app.clone()),
+            })
+            .collect()
+    }
+
+    /// Whether the page offers to ask the assistant about the environment: one of its
+    /// Applications is Degraded, `OutOfSync` or Missing, or its sync failed or is stuck, or the
+    /// one shown lists problems (`dashboard::worth_asking`).
+    pub(super) fn worth_asking(&self, d: &Dashboard, c: &Cards) -> bool {
+        let apps = self.env_apps(d);
+        let apps: Vec<&argo::Summary> = apps.iter().collect();
+        let problems: Vec<&Problem> = c.problems.rows.iter().collect();
+        dashboard::worth_asking(&apps, &problems, Timestamp::now())
+    }
+
+    /// Ask the assistant about the environment, as a pod's Investigate does: its Applications
+    /// with their health, sync and last operation, and the problems of the one shown with their
+    /// messages; `focus`, the problem of a row (its index), first.
+    pub(super) fn ask_environment(&mut self, focus: Option<usize>, cx: &mut Context<Self>) {
+        let Some(d) = &self.dashboard else { return };
+        let cards = d.shown().and_then(Result::ok);
+        let k = d.current();
+        let found = k.and_then(|k| self.find(k));
         let application = match (k, &d.example) {
             (Some(k), _) => k.2.clone(),
             (None, Some(tabs)) => tabs.get(d.tab).map_or_else(|| d.title.clone(), |(n, _)| n.clone()),
             (None, None) => d.title.clone(),
         };
+        // Where it deploys: as the Details panel says, else as its row does.
+        let (cluster, namespace) = match &cards {
+            Some(c) => {
+                let det = &c.details;
+                (if det.cluster.is_empty() { det.server.clone() } else { det.cluster.clone() }, det.namespace.clone())
+            }
+            None => found.map_or_default(|a| (a.cluster.clone(), a.dest.namespace.clone())),
+        };
         let scope = dashboard::AskScope {
             environment: d.title.clone(),
             application,
-            cluster: if det.cluster.is_empty() { det.server.clone() } else { det.cluster.clone() },
-            namespace: det.namespace.clone(),
-            context: k.and_then(|k| self.find(k)).and_then(|a| a.on.clone()),
+            cluster,
+            namespace,
+            context: found.and_then(|a| a.on.clone()),
         };
-        let question = dashboard::problems_question(&scope, &rows, Timestamp::now());
+        let apps = self.env_apps(d);
+        let apps: Vec<&argo::Summary> = apps.iter().collect();
+        let problems: Vec<&Problem> = cards.as_ref().map_or_default(|c| c.problems.rows.iter().collect());
+        let focus = focus.and_then(|i| problems.get(i).copied());
+        let question = dashboard::environment_question(&scope, &apps, &problems, focus, Timestamp::now());
         cx.emit(super::AskAssistant { question });
     }
 
@@ -1091,7 +1133,7 @@ impl ArgoView {
             .map_or_default(|since| format!("for {}", span_text(Timestamp::now().as_second() - since.as_second())));
         let k = d.current().cloned();
         let open = {
-            let (k, res) = (k.clone(), r.res.clone());
+            let (k, res) = (k, r.res.clone());
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 window.close_all_dialogs(cx);
                 if let Some(k) = &k {
@@ -1117,12 +1159,11 @@ impl ArgoView {
                 .label("Events & logs →")
                 .on_click(cx.listener(move |this, _, window, cx| this.open_panel(res.clone(), window, cx)))
         });
-        let ask = wide.then(|| {
-            self.ask_button(("argo-dash-ask", i), d).ghost().on_click(cx.listener(move |this, _, window, cx| {
-                window.close_all_dialogs(cx);
-                this.ask_problems(k.as_ref(), Some(i), cx);
-            }))
-        });
+        // On every row, the card's and the dialog's: the assistant on this one, with the rest.
+        let ask = self.ask_button(("argo-dash-ask", i), d).ghost().on_click(cx.listener(move |this, _, window, cx| {
+            window.close_all_dialogs(cx);
+            this.ask_environment(Some(i), cx);
+        }));
         let icon = match r.tone {
             Tone::Bad => Lucide::CircleX,
             Tone::Busy => Lucide::TriangleAlert,
@@ -1192,8 +1233,7 @@ impl ArgoView {
                         .child(selectable(r.why.clone().unwrap_or_default())),
                 )
             })
-            .child(h_flex().w(px(PROBLEM_ACTION)).flex_none().justify_end().children(evidence))
-            .children(ask)
+            .child(h_flex().w(px(PROBLEM_ACTION)).flex_none().gap_1().justify_end().children(evidence).child(ask))
     }
 
     /// The head of the problems' table: the columns of `problem_row` (with `wide`, what Argo CD

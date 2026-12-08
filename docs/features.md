@@ -466,11 +466,14 @@
   its *why* on hover; the first 6, then *+N more ↗* (every one in a dialog). Its foot counts the
   pods and those in trouble, and *all pods ↗* lists them in a dialog (the worst first, a click on
   one opening its pod page, its events and logs there, and *Open the namespace*, on the context
-  that reaches its cluster). *Ask the assistant*
-  (the header's, for them all, or a row's, for one) opens the assistant on a question naming the
-  environment, the Application, its destination cluster and namespace, the context that reaches
-  it and each problem with its why, asking for the cause, the evidence and the fix without
-  changing anything; with no assistant set up the button is off and says so. One line *Nothing
+  that reaches its cluster). *Ask the Assistant*
+  (the Problems header's, the Sync card's when an Application of the environment is Degraded,
+  OutOfSync or Missing, its last sync failed or a sync is stuck past 10 minutes, or a problem
+  row's, that one first) opens the assistant as a pod's *Investigate* does, on a question naming
+  the environment, the Application shown, its destination cluster and namespace, the context that
+  reaches it, each Application with its health, sync and last operation's phase and message, and
+  each problem with its why, asking for the cause, the evidence and the fix without changing
+  anything; with no assistant set up the button is off and says so. One line *Nothing
   wrong.* is said only from the tree or of a Healthy Application; from a status without
   health per resource (Argo CD 3) it says *Problems unknown* and why.
   *Last sync*: phase, message, duration, who, when and its steps (each resource's result and a

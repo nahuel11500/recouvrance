@@ -151,13 +151,7 @@ impl AppView {
                 &ev.name,
                 &ev.findings,
             );
-            // Beside the page when the assistant is there, else on its own page.
-            if this.docked_assistant().is_none() {
-                this.open_assistant(window, cx);
-            }
-            if let Some(page) = this.assistant_page() {
-                page.update(cx, |a, cx| a.start_over(q, cx));
-            }
+            this.ask_assistant(q, window, cx);
         })
         .detach();
         // Released with the page.
@@ -284,17 +278,23 @@ impl AppView {
             this.open_on(ev.context.clone(), ev.res.clone(), None, page.entity_id(), window, cx);
         })
         .detach();
-        // Beside the page when the assistant is there, else on its own page (as the Diagnosis
-        // card's Investigate).
+        // As the Diagnosis card's Investigate.
         cx.subscribe_in(page, window, |this, _, ev: &crate::ui::argo::AskAssistant, window, cx| {
-            if this.docked_assistant().is_none() {
-                this.open_assistant(window, cx);
-            }
-            if let Some(page) = this.assistant_page() {
-                page.update(cx, |a, cx| a.start_over(ev.question.clone(), cx));
-            }
+            this.ask_assistant(ev.question.clone(), window, cx);
         })
         .detach();
+    }
+
+    /// Ask the assistant `question` in a new chat: beside the page when the assistant is
+    /// docked there, else on its own page. A pod's Investigate and the Argo CD page's Ask the
+    /// Assistant both open it this way.
+    fn ask_assistant(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.docked_assistant().is_none() {
+            self.open_assistant(window, cx);
+        }
+        if let Some(page) = self.assistant_page() {
+            page.update(cx, |a, cx| a.start_over(question, cx));
+        }
     }
 
     /// A plugin runs in a terminal page, or in the background with a notification.
