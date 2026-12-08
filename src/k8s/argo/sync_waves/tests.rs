@@ -54,7 +54,20 @@ fn steps_of(app: &Value) -> Vec<Step> {
 }
 
 fn waves_of(app: &Value, journal: Option<&OpTimes>) -> SyncWaves {
-    of(app, &steps_of(app), &all_waves(app, None), journal).unwrap()
+    of(app, &steps_of(app), &all_waves(app, None), journal, Live::default()).unwrap()
+}
+
+fn waves_live(app: &Value, journal: Option<&OpTimes>, tree: &Value, jobs: &HashMap<ResKey, JobTimes>) -> SyncWaves {
+    of(app, &steps_of(app), &all_waves(app, None), journal, Live { tree: Some(tree), jobs: Some(jobs) }).unwrap()
+}
+
+/// `T0` and `secs` after it, as Argo CD writes a time.
+fn at(secs: i64) -> String {
+    Timestamp::from_second(t0() + secs).unwrap().to_string()
+}
+
+fn job_key(name: &str) -> ResKey {
+    ("batch".into(), "Job".into(), "shop".into(), name.into())
 }
 
 /// The status of a small track: a wave of hooks only, waves before and after 0.
@@ -219,7 +232,7 @@ fn waves_take_their_time_from_the_journal() {
     let names: Vec<&str> = w.waves.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(names[..6], ["PreSync", "wave -120", "wave -109", "Sync hooks", "wave -85", "wave 0"]);
     let time = |i: usize| (w.waves[i].start, w.waves[i].end);
-    assert_eq!(time(0), (Some(2), Some(20)));
+    assert_eq!(time(0), (Some(0), Some(20)), "the first wave starts with the sync");
     assert_eq!(time(1), (Some(20), Some(26)));
     assert!(w.waves[1].members.iter().any(|m| m.res.name == "tag"));
     assert_eq!(time(3), (Some(33), Some(60)));
@@ -247,6 +260,142 @@ fn waves_take_their_time_from_the_journal() {
     assert_eq!((etcd.start, w.waves[2].start), (Some(230), None));
 }
 
+/// Opened while Argo CD deletes the last run of a `PreSync` hook (`BeforeHookCreation`), before
+/// its result lists anything: from the first frame, `PreSync` runs with that hook in it, since
+/// the sync's start, and every Sync wave is to come. Once the hook runs again, it is its step.
+#[test]
+fn opened_mid_presync_while_a_hook_is_deleted() {
+    let mut a = app("Running", status(), json!([]));
+    a["spec"] = json!({"destination": {"namespace": "shop"}});
+    a["status"]["operationState"]["message"] = json!("waiting for deletion of hook batch/Job/migrate");
+    // The Job of the last run, being deleted: in the tree, created before this sync.
+    let tree = json!({"nodes": [{"group": "batch", "kind": "Job", "namespace": "shop", "name": "migrate",
+        "uid": "old", "createdAt": at(-3600)}]});
+    let journal = OpTimes::example(t0() + 87, &[], Vec::new());
+    let w = waves_live(&a, Some(&journal), &tree, &HashMap::new());
+    use WaveState::*;
+    let names = summary(&w);
+    assert_eq!(names[0], ("PreSync".to_string(), Running));
+    assert!(names[1..].iter().all(|(_, s)| *s == ToCome), "{names:?}");
+    let pre = w.current().unwrap();
+    assert_eq!(pre.name, "PreSync");
+    let m = &pre.members[0];
+    assert_eq!((m.res.name.as_str(), m.res.namespace.as_str(), m.wait), ("migrate", "shop", Some(HookWait::Deletion)));
+    assert!(m.waiting() && m.hook && m.step.is_none());
+    assert_eq!(pre.waiting(), 1);
+    assert_eq!((pre.start, pre.end), (Some(0), None), "since the sync's start, Argo CD's time");
+    assert_eq!(pre.took(87), Some(87));
+    assert!(w.timed() && !w.approx());
+    assert_eq!(m.clock, Clock::default(), "the last run's Job says nothing of this one");
+    // The Sync dialog's phases say it too.
+    let p = crate::k8s::argo::sync_phases::of(&a, &steps_of(&a), Some(&tree)).unwrap();
+    let hooks: Vec<(&str, &str)> =
+        p.phases.iter().flat_map(|x| x.hooks.iter()).map(|h| (h.res.name.as_str(), h.status.as_str())).collect();
+    assert_eq!(hooks, [("migrate", "deleting its last run")]);
+    // The hook runs again: listed, Running, in the same PreSync, which still started with the sync.
+    let mut b = app("Running", status(), json!([hook("migrate", "PreSync", "Running")]));
+    b["status"]["operationState"]["message"] = json!("waiting for completion of hook batch/Job/migrate");
+    let tree = json!({"nodes": [{"group": "batch", "kind": "Job", "namespace": "shop", "name": "migrate",
+        "uid": "new", "createdAt": at(106), "health": {"status": "Progressing"}}]});
+    let steps = steps_of(&b);
+    let journal =
+        OpTimes::example(t0() + 87, &[(&steps[0], Seen { first: t0() + 106, settled: t0() + 106 })], Vec::new());
+    let jobs = HashMap::from([(job_key("migrate"), JobTimes { start: Some(t0() + 107), end: None })]);
+    let w = waves_live(&b, Some(&journal), &tree, &jobs);
+    let pre = w.current().unwrap();
+    assert_eq!((pre.name.as_str(), pre.state, pre.members.len()), ("PreSync", Running, 1));
+    assert_eq!(pre.members[0].wait, None);
+    assert_eq!(pre.start, Some(0));
+    assert_eq!(pre.members[0].clock, Clock { start: Some(107), end: None, approx: false }, "the Job's own start");
+    // A Sync hook of a known wave waited for: where the sync is, that wave.
+    let mut c = app(
+        "Running",
+        status(),
+        json!([step("NetworkPolicy", "np", "Succeeded"), step("ExternalSecret", "es", "Succeeded")]),
+    );
+    c["status"]["operationState"]["message"] = json!("waiting for deletion of hook batch/Job/refresh");
+    let w = waves_of(&c, None);
+    assert_eq!(w.current().map(|x| x.name.as_str()), Some("wave -105"));
+    assert_eq!(w.current().unwrap().members[0].wait, Some(HookWait::Deletion));
+    // The same hook listed already: no second copy.
+    let mut d = app("Running", status(), json!([hook("migrate", "PreSync", "Running")]));
+    d["status"]["operationState"]["message"] = json!("waiting for deletion of hook batch/Job/migrate");
+    let w = waves_of(&d, None);
+    assert_eq!(w.waves.iter().flat_map(|x| x.members.iter()).filter(|m| m.res.name == "migrate").count(), 1);
+}
+
+/// Opened mid-Sync with no journal: each wave reached has its time from Argo CD's data. A hook
+/// Job's live times and a step's own times are said; an object created during the sync, and a
+/// wave placed between the ones around it, are approximate. The last run's Job doesn't count.
+#[test]
+fn opened_mid_sync_times_come_from_argo_cd() {
+    let mut a = app(
+        "Running",
+        status(),
+        json!([
+            hook("release-info", "PreSync", "Succeeded"),
+            step("NetworkPolicy", "np", "Succeeded"),
+            step("ExternalSecret", "es", "Succeeded"),
+            hook("refresh", "Sync", "Succeeded"),
+            step("StatefulSet", "etcd", "Running"),
+        ]),
+    );
+    // A step whose result says when it ran.
+    let es = &mut a["status"]["operationState"]["syncResult"]["resources"][2];
+    es["startedAt"] = json!(at(44));
+    es["finishedAt"] = json!(at(46));
+    let tree = json!({"nodes": [
+        {"kind": "NetworkPolicy", "namespace": "shop", "name": "np", "uid": "np", "createdAt": at(40)},
+        {"kind": "StatefulSet", "namespace": "shop", "name": "etcd", "uid": "etcd", "createdAt": at(-86_400)},
+        {"group": "batch", "kind": "Job", "namespace": "shop", "name": "refresh", "uid": "old", "createdAt": at(-600)},
+    ]});
+    let jobs = HashMap::from([
+        (job_key("release-info"), JobTimes { start: Some(t0() + 3), end: Some(t0() + 35) }),
+        (job_key("refresh"), JobTimes { start: Some(t0() + 50), end: Some(t0() + 70) }),
+    ]);
+    let w = waves_live(&a, None, &tree, &jobs);
+    let times: Vec<(&str, Option<i64>, Option<i64>, bool)> =
+        w.waves.iter().map(|x| (x.name.as_str(), x.start, x.end, x.approx)).collect();
+    assert_eq!(
+        times,
+        [
+            ("PreSync", Some(0), Some(35), false),
+            ("wave -120", Some(40), Some(44), true),
+            ("wave -109", Some(44), Some(46), false),
+            ("wave -105", Some(50), Some(70), false),
+            ("wave -85", Some(70), None, true),
+            ("wave 0", None, None, false),
+            ("wave +10", None, None, false),
+        ]
+    );
+    assert_eq!(w.waves[4].took(100), Some(30));
+    assert!(w.timed() && w.approx() && !w.seen_from_start);
+    let release = &w.waves[0].members[0];
+    assert_eq!(release.clock, Clock { start: Some(3), end: Some(35), approx: false });
+    // Ended: the last wave ends with the sync.
+    let mut done = a.clone();
+    done["status"]["operationState"]["phase"] = json!("Succeeded");
+    done["status"]["operationState"]["finishedAt"] = json!(at(15 * 60));
+    done["status"]["operationState"]["syncResult"]["resources"][4]["hookPhase"] = json!("Succeeded");
+    let w = waves_live(&done, None, &tree, &jobs);
+    assert_eq!(w.waves.last().unwrap().end, Some(15 * 60), "finishedAt");
+}
+
+/// A hook Job's live times: when it started and completed, or when it failed.
+#[test]
+fn a_jobs_times_are_its_own() {
+    let job = json!({"status": {"startTime": at(5), "completionTime": at(40)}});
+    assert_eq!(JobTimes::of(&job), JobTimes { start: Some(t0() + 5), end: Some(t0() + 40) });
+    let failed = json!({"status": {"startTime": at(5), "conditions": [
+        {"type": "Complete", "status": "False", "lastTransitionTime": at(9)},
+        {"type": "Failed", "status": "True", "lastTransitionTime": at(30)}]}});
+    assert_eq!(JobTimes::of(&failed).end, Some(t0() + 30));
+    let running = json!({"status": {"startTime": at(5), "conditions": [
+        {"type": "Failed", "status": "False", "lastTransitionTime": at(9)}]}});
+    assert!(!JobTimes::of(&running).ended());
+    assert!(JobTimes::of(&failed).ended());
+}
+
 #[test]
 fn kinds_say_their_plural() {
     let said: Vec<String> = [("CronJob", 34), ("Ingress", 2), ("NetworkPolicy", 3), ("Gateway", 2), ("postgresql", 4)]
@@ -265,25 +414,34 @@ proptest! {
     fn a_running_sync_is_where_its_steps_are(
         waves in proptest::collection::vec(-5i64..5, 1..30),
         cut in 0usize..10,
+        created in proptest::collection::vec(proptest::option::of(0i64..600), 30),
     ) {
         let mut numbers: Vec<i64> = waves.clone();
         numbers.sort_unstable();
         numbers.dedup();
-        let at = numbers[cut % numbers.len()];
+        let upto = numbers[cut % numbers.len()];
         let status: Vec<Value> =
             waves.iter().enumerate().map(|(i, w)| live("ConfigMap", &format!("c{i}"), Some(*w))).collect();
         let steps: Vec<Value> = waves
             .iter()
             .enumerate()
-            .filter(|(_, w)| **w <= at)
-            .map(|(i, w)| step("ConfigMap", &format!("c{i}"), if *w == at { "Running" } else { "Succeeded" }))
+            .filter(|(_, w)| **w <= upto)
+            .map(|(i, w)| step("ConfigMap", &format!("c{i}"), if *w == upto { "Running" } else { "Succeeded" }))
             .collect();
         let a = app("Running", json!(status), json!(steps));
-        let w = waves_of(&a, None);
+        // Some objects created during the sync, at any time: approximate starts.
+        let nodes: Vec<Value> = waves
+            .iter()
+            .enumerate()
+            .filter_map(|(i, _)| Some(json!({"kind": "ConfigMap", "namespace": "shop", "name": format!("c{i}"),
+                "createdAt": at(created[i]?)})))
+            .collect();
+        let w = waves_live(&a, None, &json!({"nodes": nodes}), &HashMap::new());
+        sound_times(&w)?;
         let cur = w.current().unwrap();
-        prop_assert_eq!(cur.number, Some(at));
+        prop_assert_eq!(cur.number, Some(upto));
         for x in &w.waves {
-            let want = match x.number.unwrap().cmp(&at) {
+            let want = match x.number.unwrap().cmp(&upto) {
                 std::cmp::Ordering::Less => WaveState::Done,
                 std::cmp::Ordering::Equal => WaveState::Running,
                 std::cmp::Ordering::Greater => WaveState::ToCome,
@@ -296,4 +454,74 @@ proptest! {
         }
         prop_assert_eq!(w.waves.iter().map(|x| x.members.len()).sum::<usize>(), waves.len());
     }
+
+    /// For any resources over any waves, the sync having applied them up to any wave and Argo
+    /// CD deleting the last run of a hook whose wave isn't known: that hook's wave comes right
+    /// after, and is where the sync is; the waves before are done and those after to come, and
+    /// the times hold.
+    #[test]
+    fn a_hook_being_deleted_is_where_the_sync_is(
+        waves in proptest::collection::vec(-5i64..5, 1..30),
+        cut in 0usize..10,
+    ) {
+        let mut numbers: Vec<i64> = waves.clone();
+        numbers.sort_unstable();
+        numbers.dedup();
+        let upto = numbers[cut % numbers.len()];
+        let status: Vec<Value> =
+            waves.iter().enumerate().map(|(i, w)| live("ConfigMap", &format!("c{i}"), Some(*w))).collect();
+        let steps: Vec<Value> = waves
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w <= upto)
+            .map(|(i, _)| step("ConfigMap", &format!("c{i}"), "Succeeded"))
+            .collect();
+        let mut a = app("Running", json!(status), json!(steps));
+        a["status"]["operationState"]["message"] = json!("waiting for deletion of hook batch/Job/h");
+        let w = waves_of(&a, None);
+        sound_times(&w)?;
+        let c = w.current.unwrap();
+        prop_assert_eq!(w.waves[c].members[0].wait, Some(HookWait::Deletion));
+        prop_assert_eq!(w.waves[c].state, WaveState::Running);
+        for (i, x) in w.waves.iter().enumerate() {
+            let want = match i.cmp(&c) {
+                std::cmp::Ordering::Less => WaveState::Done,
+                std::cmp::Ordering::Equal => WaveState::Running,
+                std::cmp::Ordering::Greater => WaveState::ToCome,
+            };
+            prop_assert_eq!(x.state, want);
+            if i < c {
+                prop_assert!(x.number.unwrap() <= upto);
+            } else if i > c {
+                prop_assert!(x.number.unwrap() > upto);
+            }
+        }
+    }
+}
+
+/// The times of a sync's waves hold together: the first wave reached starts with the sync, a
+/// wave's start never comes before the one before it's, a wave ends after it starts, a wave not
+/// reached has no time, and the one running has no end.
+fn sound_times(w: &SyncWaves) -> Result<(), TestCaseError> {
+    let reached: Vec<&Wave> = w.waves.iter().filter(|x| !x.state.idle() && x.stage != Stage::SyncFail).collect();
+    if let Some(first) = reached.first() {
+        prop_assert_eq!(first.start, Some(0));
+    }
+    let mut last = 0;
+    for x in &reached {
+        if let Some(s) = x.start {
+            prop_assert!(s >= last, "{} starts at {s}, before {last}", x.name);
+            last = s;
+        }
+        if let (Some(s), Some(e)) = (x.start, x.end) {
+            prop_assert!(e >= s);
+        }
+        if x.state == WaveState::Running {
+            prop_assert_eq!(x.end, None);
+        }
+    }
+    for x in w.waves.iter().filter(|x| x.state.idle()) {
+        prop_assert_eq!((x.start, x.end), (None, None));
+    }
+    Ok(())
 }

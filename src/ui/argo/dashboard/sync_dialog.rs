@@ -27,7 +27,7 @@ use crate::k8s::argo::diagnosis::{Res, span_text};
 use crate::k8s::argo::release::Change;
 use crate::k8s::argo::short_revision;
 use crate::k8s::argo::sync_phases::{self, Outcome, PhaseName, SyncPhases, Workload};
-use crate::k8s::argo::sync_waves::{Member, Stage, SyncWaves, Wave, WaveState, kind_count};
+use crate::k8s::argo::sync_waves::{HookWait, Member, Stage, SyncWaves, Wave, WaveState, kind_count};
 use crate::status::Tone;
 use crate::ui::selectable::selectable;
 
@@ -152,8 +152,9 @@ impl SyncDialog {
 
     /// A resource or a hook of a wave: its mark, its kind (`Job · hook`), its name, where it is
     /// (`healthy`, `not healthy yet`, a hook's `Succeeded`), what it says when it failed; with
-    /// `panel`, `Events & logs →` on one this sync applied.
-    fn member_row(&self, i: usize, m: &Member, panel: bool, cx: &mut Context<Self>) -> Div {
+    /// `panel`, `Events & logs →` on one this sync applied. A hook says how long it ran (so far
+    /// at `now`, in seconds from the sync's start).
+    fn member_row(&self, i: usize, m: &Member, panel: bool, now: Option<i64>, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let (mark, color) = if m.failed() {
@@ -165,16 +166,28 @@ impl SyncDialog {
         } else {
             ("○", muted)
         };
-        let status = match &m.step {
-            Some(st) if m.hook => st.result().to_string(),
-            Some(st) if m.failed() => st.result().to_string(),
-            Some(_) if m.waiting() => "not healthy yet".to_string(),
-            Some(_) => "healthy".to_string(),
-            None if m.past => "ran in the last sync".to_string(),
-            None => String::new(),
+        // How long a hook ran, or has run so far, as Argo CD says.
+        let ran = |end: Option<i64>| {
+            let c = &m.clock;
+            let took = c.end.or(end).zip(c.start).map(|(e, s)| (e - s).max(0))?;
+            let t = sync_phases::clock(took);
+            Some(if c.approx { format!(" · ~{t}") } else { format!(" · {t}") })
+        };
+        let status = match (&m.step, m.wait) {
+            (_, Some(HookWait::Deletion)) => "deleting its last run".to_string(),
+            (_, Some(HookWait::Completion)) => "Running".to_string(),
+            (Some(st), _) if m.hook => {
+                let so_far = if m.waiting() { now } else { None };
+                format!("{}{}", st.result(), ran(so_far).unwrap_or_default())
+            }
+            (Some(st), _) if m.failed() => st.result().to_string(),
+            (Some(_), _) if m.waiting() => "not healthy yet".to_string(),
+            (Some(_), _) => "healthy".to_string(),
+            (None, _) if m.past => "ran in the last sync".to_string(),
+            (None, _) => String::new(),
         };
         let kind = if m.hook { format!("{} · hook", m.res.kind) } else { m.res.kind.clone() };
-        let open = (panel && m.step.is_some()).then(|| self.panel_button(("argo-wave-member", i), &m.res, cx));
+        let open = (panel && m.reached()).then(|| self.panel_button(("argo-wave-member", i), &m.res, cx));
         let message = m.step.as_ref().filter(|_| m.failed()).map(|st| st.message.clone()).filter(|t| !t.is_empty());
         v_flex()
             .gap_0p5()
@@ -362,6 +375,15 @@ fn reason(p: &SyncPhases, waves: Option<&SyncWaves>, now: Timestamp) -> Div {
     let not_run = waves.and_then(idle_text).map(|t| format!("{} didn't run.", capital(&t)));
     let after = p.elapsed(now).map_or_default(|t| format!(" after {}", sync_phases::clock(t)));
     match (p.outcome, &p.waiting) {
+        // The hook's Job of its last run being deleted: Argo CD lists it only once it runs again.
+        (Outcome::Syncing, Some(w)) if w.what == "deletion of hook" => {
+            let wait =
+                if place.is_some() { "deleting the last run of the hook" } else { "Deleting the last run of the hook" };
+            line.children(place.map(bold))
+                .child(selectable(wait))
+                .child(bold(w.res.name.clone()))
+                .child(selectable("before it runs it again."))
+        }
         (Outcome::Syncing, Some(w)) => {
             let to = if healthy(w) {
                 "to be healthy."
@@ -379,6 +401,12 @@ fn reason(p: &SyncPhases, waves: Option<&SyncWaves>, now: Timestamp) -> Div {
                 .children(more(w))
                 .child(selectable(to))
         }
+        (Outcome::Failed, Some(w)) if w.what == "deletion of hook" => line
+            .children(stopped_in)
+            .child(selectable(format!("Argo CD stopped{after} while it deleted the last run of the hook")))
+            .child(bold(w.res.name.clone()))
+            .child(selectable("."))
+            .children(not_run),
         (Outcome::Failed, Some(w)) if healthy(w) => line
             .children(stopped_in)
             .child(bold(w.res.name.clone()))
@@ -545,6 +573,7 @@ impl SyncDialog {
             let starts = list.iter().filter_map(|(_, x)| x.start);
             let ends = list.iter().filter_map(|(_, x)| Some(x.start? + x.took(total)?));
             let span = starts.min().zip(ends.max()).map(|(s, e)| e - s);
+            let about = if list.iter().any(|(_, x)| x.approx) { "~" } else { "" };
             let so_far = w.outcome == Outcome::Syncing && list.iter().any(|(_, x)| x.state != WaveState::Done);
             rows.push(
                 h_flex()
@@ -571,7 +600,7 @@ impl SyncDialog {
                         let more = if so_far { " so far" } else { "" };
                         div()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(selectable(format!("{}{more}", sync_phases::clock(d))))
+                            .child(selectable(format!("{about}{}{more}", sync_phases::clock(d))))
                     }))
                     .into_any_element(),
             );
@@ -585,9 +614,11 @@ impl SyncDialog {
         }
         let note = |t: &str| div().text_sm().text_color(muted).child(selectable(t.to_string()));
         let when = if !timed {
-            Some("The app wasn't open during this sync: no time per wave.")
+            Some("No time per wave: the app wasn't open during this sync, and Argo CD doesn't say.")
+        } else if w.approx() {
+            Some("Times from Argo CD where the app didn't see them; ~ worked out, approximate.")
         } else if !w.seen_from_start {
-            Some("The app opened during this sync: times only for the waves it saw start.")
+            Some("Times from Argo CD where the app didn't see them.")
         } else {
             None
         };
@@ -650,6 +681,7 @@ impl SyncDialog {
             }
         });
         let time = match (x.took(total), x.state) {
+            (Some(d), _) if x.approx => format!("~{}", sync_phases::clock(d)),
             (Some(d), _) => sync_phases::clock(d),
             (None, WaveState::NotRun) => "not run".into(),
             (None, WaveState::ToCome) if timed => "to come".into(),
@@ -708,7 +740,18 @@ impl SyncDialog {
         let waiting = x.waiting();
         let at = w.current().map_or_else(String::new, |c| c.name.clone());
         let took = x.took(total).map_or_default(|d| format!(" in {}", sync_phases::clock(d)));
+        let waited = x.members.iter().find(|m| m.wait.is_some());
         let head = match x.state {
+            WaveState::Running if waited.is_some_and(|m| m.wait == Some(HookWait::Deletion)) => format!(
+                "Argo CD deletes the hook {}'s Job of the last run, then runs it again. It lists the hook once it runs.",
+                waited.map_or_default(|m| m.res.name.clone())
+            ),
+            WaveState::Running if waited.is_some() => {
+                format!("Waiting for the hook {} to complete.", waited.map_or_default(|m| m.res.name.clone()))
+            }
+            WaveState::Running if waiting > 0 && x.members.iter().filter(|m| m.waiting()).all(|m| m.hook) => {
+                format!("Running its {}: Argo CD waits for them to complete.", crate::plural::count(waiting, "hook"))
+            }
             WaveState::Running if waiting > 0 => {
                 let rest = n - waiting;
                 let others = if rest > 0 { format!(" The {rest} others already are.") } else { String::new() };
@@ -770,7 +813,7 @@ impl SyncDialog {
             .iter()
             .take(MEMBERS_SHOWN)
             .enumerate()
-            .map(|(i, m)| self.member_row(i, m, shown.panel, cx))
+            .map(|(i, m)| self.member_row(i, m, shown.panel, Some(total), cx))
             .collect();
         v_flex()
             .gap_1()
@@ -1116,6 +1159,12 @@ fn summary(x: &Wave, stuck: Option<&str>, cx: &App) -> Div {
     let loud =
         |t: String, c: Hsla| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c).child(selectable(t));
     match x.state {
+        WaveState::Running if x.members.iter().any(|m| m.wait == Some(HookWait::Deletion)) => {
+            out.child(loud("· deleting its last run".into(), theme.blue))
+        }
+        WaveState::Running if x.waiting() > 0 && x.members.iter().filter(|m| m.waiting()).all(|m| m.hook) => {
+            out.child(loud(format!("· {} running", x.waiting()), theme.blue))
+        }
         WaveState::Running if x.waiting() > 0 => {
             out.child(loud(format!("· {} not healthy yet", x.waiting()), theme.blue))
         }
@@ -1201,7 +1250,10 @@ fn legend(w: &SyncWaves, cx: &App) -> Div {
 /// or `:failed`, `:done`): the example's first tab with a sync running in wave 0 (`PreSync`
 /// and waves -5 and -3 done, two workloads rolling, one of them crash-looping, wave +10 and
 /// `PostSync` to come), stopped there by a timeout, or the last one done; the journal saw it
-/// from its start.
+/// from its start. `:opened` is the sync running, opened 4 minutes in with no journal: its
+/// times from Argo CD's data (the hook Jobs' own times, the rest worked out). `:presync` is a
+/// sync opened 87 s in while Argo CD deletes the last run of its `PreSync` hook `db-migrate`,
+/// before its result lists anything.
 /// With `-card` after it (`:running-card`), the same on the Overview, the dialog left closed;
 /// with `-stop` (`:running-stop`), what Stop the sync says of it.
 /// Nothing is read.
@@ -1214,6 +1266,7 @@ impl ArgoView {
 
         use crate::k8s::argo::dashboard::{Cards, example};
         use crate::k8s::argo::journal::{OpTimes, Seen, Step};
+        use crate::k8s::argo::sync_waves::JobTimes;
 
         let (which, card) = which.strip_suffix("-card").map_or((which, false), |w| (w, true));
         let (which, stop) = which.strip_suffix("-stop").map_or((which, false), |w| (w, true));
@@ -1229,7 +1282,24 @@ impl ArgoView {
                 h["deployStartedAt"] = json!(Timestamp::from_second(at.as_second() - took).unwrap_or(at).to_string());
             }
         }
-        if which != "done" {
+        if which == "presync" {
+            read.app["status"]["operationState"] = json!({
+                "phase": "Running",
+                "message": "waiting for deletion of hook batch/Job/db-migrate",
+                "startedAt": ago(87),
+                "operation": {"initiatedBy": {"username": "dev-user"}, "sync": {}},
+                "syncResult": {"resources": []},
+            });
+            // The Job of its last run, being deleted.
+            if let Some(Ok(tree)) = &mut read.tree
+                && let Some(nodes) = tree.pointer_mut("/nodes").and_then(Value::as_array_mut)
+            {
+                nodes.push(json!({"group": "batch", "version": "v1", "kind": "Job", "namespace": "shop",
+                    "name": "db-migrate", "uid": "db-migrate-old", "createdAt": ago(3 * 3600),
+                    "health": {"status": "Healthy"}}));
+            }
+            read.journal = Some(OpTimes::example(now.as_second(), &[], Vec::new()));
+        } else if which != "done" {
             let hook = |name: &str| {
                 json!({"group": "batch", "kind": "Job", "namespace": "shop", "name": name, "hookType": "PreSync",
                     "syncPhase": "PreSync", "hookPhase": "Succeeded", "status": "Synced", "message": "job completed"})
@@ -1294,7 +1364,21 @@ impl ArgoView {
                 .zip(at)
                 .map(|(st, (first, settled))| (st, Seen { first: t0 + first, settled: t0 + settled }))
                 .collect();
-            read.journal = Some(OpTimes::example(t0 + 2, &seen, vec![notify]));
+            if which == "opened" {
+                // Opened now: Argo CD's data alone, the hook Jobs' own times.
+                read.journal = Some(OpTimes::example(now.as_second(), &[], vec![notify]));
+                let job = |name: &str| ("batch".to_string(), "Job".to_string(), "shop".to_string(), name.to_string());
+                let ran = |a: i64, b: i64| JobTimes { start: Some(t0 + a), end: Some(t0 + b) };
+                read.hook_jobs = [
+                    (job("db-migrate"), ran(3, 20)),
+                    (job("refresh-secrets"), ran(3, 18)),
+                    (job("seed-cache"), ran(26, 61)),
+                ]
+                .into_iter()
+                .collect();
+            } else {
+                read.journal = Some(OpTimes::example(t0 + 2, &seen, vec![notify]));
+            }
             // worker-mail rolls out: one pod of two starting.
             if let Some(Ok(tree)) = &mut read.tree
                 && let Some(nodes) = tree.pointer_mut("/nodes").and_then(Value::as_array_mut)
