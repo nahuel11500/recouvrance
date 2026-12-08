@@ -5,6 +5,21 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.0](https://github.com/nahuel11500/recouvrance/compare/v0.17.0...v0.18.0) - 2026-12-08
+
+### Added
+
+- *(argo)* Ask the Assistant on an environment that is degraded, out of sync or failing (#1230)
+
+### Fixed
+
+- *(nodes)* A node's pods leave out the finished ones, folded under the table (#1235)
+- *(argo)* The Syncing spinner turns while a sync runs (#1233)
+- *(argo)* The Sync dialog shows what Argo CD is doing from the first frame (#1232)
+- *(ui)* Select and copy text everywhere, the Argo CD pages first (#1231)
+- *(argo)* The Argo CD pages read only Argo CD, no registry, Docker login or git host (#1229)
+- *(argo)* A click on a pod in the Pods dialog opens its pod page; the events column goes (#1226)
+
 ## [0.17.0](https://github.com/nahuel11500/recouvrance/compare/v0.16.0...v0.17.0) - 2026-12-07
 
 ### Removed
