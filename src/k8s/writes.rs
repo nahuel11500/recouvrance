@@ -299,6 +299,46 @@ pub fn is_not_found(e: &anyhow::Error) -> bool {
     e.chain().any(|c| matches!(c.downcast_ref::<kube::Error>(), Some(kube::Error::Api(r)) if r.code == 404))
 }
 
+/// The namespaces the `Namespace` documents of a manifest create, seen in the order its
+/// objects are applied. A dry run creates nothing, so the server refuses the dry run of every
+/// later object in such a namespace (`namespaces "x" not found`), where the real apply creates
+/// the namespace first and goes on. Every dry run of a manifest (the Apply view,
+/// `apply_manifest`, `diff_manifest`, the approval preview) says those objects are not checked.
+#[derive(Clone, Debug, Default)]
+pub struct NewNamespaces(std::collections::HashSet<String>);
+
+impl NewNamespaces {
+    /// Counts `doc` when it is a `Namespace`: the documents after it may go in it.
+    pub fn saw(&mut self, doc: &serde_json::Value) {
+        let is_ns = doc["kind"] == "Namespace" && doc["apiVersion"] == "v1";
+        if let Some(name) = doc.pointer("/metadata/name").and_then(|v| v.as_str()).filter(|_| is_ns) {
+            self.0.insert(name.to_string());
+        }
+    }
+
+    /// The namespaces the first `before` of `docs` create.
+    pub fn of<'a>(docs: impl IntoIterator<Item = &'a serde_json::Value>, before: usize) -> Self {
+        let mut seen = Self::default();
+        docs.into_iter().take(before).for_each(|d| seen.saw(d));
+        seen
+    }
+
+    /// Why the dry run of an object going in `ns` was not checked, when its error `e` only
+    /// says that `ns`, a namespace an earlier document creates, doesn't exist yet. `None` for
+    /// any other error.
+    pub fn not_checked(&self, e: &anyhow::Error, ns: Option<&str>) -> Option<String> {
+        let ns = ns.filter(|ns| self.0.contains(*ns))?;
+        let missing = e.chain().any(|c| match c.downcast_ref::<kube::Error>() {
+            Some(kube::Error::Api(s)) if s.code == 404 => match &s.details {
+                Some(d) if !d.kind.is_empty() => d.kind == "namespaces" && d.name == ns,
+                _ => s.message.trim() == format!("namespaces \"{ns}\" not found"),
+            },
+            _ => false,
+        });
+        missing.then(|| format!("not checked: its namespace {ns} doesn't exist yet, an earlier document creates it"))
+    }
+}
+
 /// How long controllers get to run their finalizers before "Remove finalizers" clears them.
 pub const FINALIZER_GRACE_SECS: u64 = 10;
 
@@ -1027,6 +1067,51 @@ pub async fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An object whose namespace an earlier document creates is not checked by a dry run; any
+    /// other refusal still fails it.
+    #[test]
+    fn a_namespace_the_manifest_creates_first_leaves_its_objects_unchecked() {
+        let details = |kind: &str, name: &str| -> kube::core::response::StatusDetails {
+            serde_json::from_value(serde_json::json!({"kind": kind, "name": name})).unwrap()
+        };
+        let refused = |code: u16, msg: &str, d: Option<kube::core::response::StatusDetails>| -> anyhow::Error {
+            let mut s = kube::core::Status::failure(msg, "NotFound").with_code(code);
+            if let Some(d) = d {
+                s = s.with_details(d);
+            }
+            anyhow::Error::new(kube::Error::Api(s.boxed())).context("apply Deployment web")
+        };
+        let missing = |ns: &str, with_details: bool| {
+            refused(404, &format!("namespaces \"{ns}\" not found"), with_details.then(|| details("namespaces", ns)))
+        };
+        let ns = |name: &str| serde_json::json!({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": name}});
+        let cm =
+            serde_json::json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "a", "namespace": "new"}});
+        let docs = [ns("new"), cm, ns("later")];
+        let before = |i| NewNamespaces::of(&docs, i);
+        for with_details in [true, false] {
+            let said = before(1).not_checked(&missing("new", with_details), Some("new"));
+            assert!(said.as_deref().is_some_and(|s| s.contains("namespace new")), "{said:?}");
+            // Not a namespace the manifest creates, or not before this object.
+            assert_eq!(before(0).not_checked(&missing("new", with_details), Some("new")), None);
+            assert_eq!(before(3).not_checked(&missing("other", with_details), Some("other")), None);
+            assert_eq!(before(2).not_checked(&missing("later", with_details), Some("later")), None);
+            // Another namespace missing than the object's own.
+            assert_eq!(before(3).not_checked(&missing("later", with_details), Some("new")), None);
+            // A cluster-scoped object has no namespace.
+            assert_eq!(before(1).not_checked(&missing("new", with_details), None), None);
+        }
+        // Any other error of an object in a new namespace still fails it.
+        assert_eq!(before(1).not_checked(&refused(404, "configmaps \"a\" not found", None), Some("new")), None);
+        assert_eq!(before(1).not_checked(&refused(422, "namespaces \"new\" not found", None), Some("new")), None);
+        let other = refused(404, "namespaces \"new\" not found", Some(details("configmaps", "new")));
+        assert_eq!(before(1).not_checked(&other, Some("new")), None);
+        assert_eq!(before(1).not_checked(&anyhow::anyhow!("namespaces \"new\" not found"), Some("new")), None);
+        // A Namespace of another apiVersion isn't one.
+        let odd = serde_json::json!({"apiVersion": "example.io/v1", "kind": "Namespace", "metadata": {"name": "new"}});
+        assert_eq!(NewNamespaces::of([&odd], 1).not_checked(&missing("new", true), Some("new")), None);
+    }
 
     #[test]
     fn pod_security_refusals_name_their_level() {

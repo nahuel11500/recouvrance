@@ -42,7 +42,12 @@ impl KubeMcp {
             self.authorize(&mut call, &access).await?;
         }
         let mut out = Vec::new();
+        // A dry run creates no namespace: the objects in one an earlier object creates can't
+        // be checked (a Namespace is cluster-scoped: counting it before its own dry run
+        // changes nothing for it).
+        let mut made = k8s::NewNamespaces::default();
         for (kind, ns, name, doc) in planned {
+            made.saw(&doc);
             let kind = match self.served(&p.context, &kind).await {
                 Ok(Some(k)) => k,
                 // Its CRD comes with the manifest: the server can't check the object yet.
@@ -62,9 +67,17 @@ impl KubeMcp {
             let secret = kind.is("", "Secret");
             // Fields another manager owns make the apply fail: say so, and show the diff a
             // forced apply would make.
-            let applied = match dry_run_apply(&client, &kind, ns.clone(), &name, doc).await {
+            let applied = match dry_run_apply(&client, &kind, ns.clone(), &name, doc.clone()).await {
                 Ok(a) => a,
-                Err(e) => return call.finish(Err(e.context(format!("{} {name}", kind.ar.kind)))),
+                Err(e) => {
+                    let Some(why) = made.not_checked(&e, ns.as_deref()) else {
+                        return call.finish(Err(e.context(format!("{} {name}", kind.ar.kind))));
+                    };
+                    let after = k8s::to_yaml(&without_noise(&doc), secret, reveal).unwrap_or_default();
+                    let at = ns.map_or_default(|n| format!("{n}/"));
+                    out.push(unified(&format!("{} {at}{name} ({why})", kind.ar.kind), "", &after, true));
+                    continue;
+                }
             };
             let note = if applied.conflict { format!(" ({CONFLICT})") } else { String::new() };
             let shown = |v: &Value| k8s::to_yaml(&without_noise(v), secret, reveal).unwrap_or_default();

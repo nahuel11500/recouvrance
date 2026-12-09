@@ -292,6 +292,51 @@ const LEAD: f32 = 2. * (CHECK + ROW_GAP);
 fn name_cell(indent: f32) -> f32 {
     (NAME - LEAD - indent).max(120.)
 }
+/// Where a name cell ends at the narrowest, from the row's padding, whatever its indent.
+const NAME_MIN: f32 = 200.;
+/// How much the name cells give up of what doesn't fit, against the columns that shrink too
+/// (Destination, Argo CD): as much as a whole Destination column does.
+const NAME_SHRINK: f32 = 220.;
+
+/// A name cell's flex shrink factor and its minimum width, for a cell `width` wide (the
+/// header's `NAME`, or a row's `name_cell`). In a window too narrow for the row, the name
+/// cells give up width before the columns after them are cut at the row's edge (Last sync
+/// read `113m ag` at 1100 px). A flex item gives up its share in proportion to its factor
+/// times its width, so the factor is set against the width: every row's name cell gives up as
+/// much as the header's, whatever its indent, and the columns stay lined up. Each ends at
+/// `NAME_MIN` at the narrowest, as wide as the header's then too.
+fn name_shrink(width: f32) -> (f32, f32) {
+    (NAME_SHRINK / width, (width - (NAME - NAME_MIN)).max(0.))
+}
+
+/// A column after Last sync (Destination, Argo CD), `width` wide: in a narrow window it gives
+/// up width with the name cells, down to nothing, and ends with an ellipsis instead of being
+/// cut at the row's edge.
+fn trailing(width: f32) -> Div {
+    column(width, true).min_w_0()
+}
+
+/// A row's name in its name cell: cut with an ellipsis when the cell narrows, whole in its
+/// tooltip.
+fn name_text(id: (&'static str, usize), name: String, color: Hsla) -> Stateful<Div> {
+    let tip = SharedString::from(name.clone());
+    div()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .text_color(color)
+        .child(selectable(name))
+        .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx))
+}
+
+/// A name cell `width` wide that gives up width in a narrow window (`name_shrink`).
+fn name_box(d: Div, width: f32) -> Div {
+    let (shrink, min) = name_shrink(width);
+    d.w(px(width)).flex_shrink(shrink).min_w(px(min))
+}
 /// The space kept for a row's menu, so no column draws under it. The header keeps that room
 /// too, so its columns shrink like the rows' in a narrow window (`column`).
 const MENU: f32 = 24.;
@@ -1101,22 +1146,11 @@ impl ArgoView {
             .cursor_pointer()
             .on_click(open)
             .child(
-                h_flex()
-                    .w(px(name_cell(indent)))
-                    .flex_none()
+                name_box(h_flex(), name_cell(indent))
                     .gap_1p5()
                     .overflow_hidden()
                     .child(div().size(px(7.)).flex_none().rounded_full().bg(env.tone().color(cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(theme.blue)
-                            .child(selectable(env.name.clone())),
-                    )
+                    .child(name_text(("argo-name", i), env.name.clone(), theme.blue))
                     .when(several, |d| {
                         let what: SharedString = crate::plural::count(env.members.len(), "Application").into();
                         d.child(
@@ -1139,7 +1173,7 @@ impl ArgoView {
             .when(rows.show_cluster || rows.show_namespace, |d| {
                 let tip = envs::destination_tip(env);
                 d.child(
-                    column(220., true)
+                    trailing(220.)
                         .id(("argo-destination", i))
                         .text_color(muted)
                         .child(selectable(destination))
@@ -1147,7 +1181,7 @@ impl ArgoView {
                 )
             })
             .when(self.several_sources(), |d| {
-                d.child(column(150., true).text_color(muted).child(selectable(root.server.name())))
+                d.child(trailing(150.).text_color(muted).child(selectable(root.server.name())))
             });
         h_flex()
             .id(("argo-row", i))
@@ -1239,22 +1273,11 @@ impl ArgoView {
             .cursor_pointer()
             .on_click(open)
             .child(
-                h_flex()
-                    .w(px(name_cell(indent)))
-                    .flex_none()
+                name_box(h_flex(), name_cell(indent))
                     .gap_1p5()
                     .overflow_hidden()
                     .child(div().size(px(7.)).flex_none().rounded_full().bg(argo::attention(app).color(cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(theme.blue)
-                            .child(selectable(label)),
-                    )
+                    .child(name_text(("argo-app-name", i), label, theme.blue))
                     .child(star),
             )
             .child(
@@ -1316,13 +1339,13 @@ impl ArgoView {
             .overflow_hidden()
             .gap(px(COL_GAP))
             // Over the checkbox and the chevron, then the name cell: it ends at `NAME` like
-            // every row's.
-            .child(div().w(px(NAME)).flex_none().pl(px(LEAD)).child(selectable("Environment")))
+            // every row's, and gives up as much as theirs in a narrow window (`name_shrink`).
+            .child(name_box(div(), NAME).pl(px(LEAD)).child(selectable("Environment")))
             .child(div().w(px(BADGES)).flex_none().child(selectable("State")))
             .child(div().flex_1().min_w(px(120.)).overflow_hidden().child(selectable("Images")))
             .child(cell(90., false, "Last sync"))
-            .when(cluster || namespace, |d| d.child(cell(220., true, "Destination")))
-            .when(self.several_sources(), |d| d.child(cell(150., true, "Argo CD")));
+            .when(cluster || namespace, |d| d.child(trailing(220.).child(selectable("Destination"))))
+            .when(self.several_sources(), |d| d.child(trailing(150.).child(selectable("Argo CD"))));
         h_flex()
             .gap(px(ROW_GAP))
             .px(px(ROW_PAD))
@@ -1853,7 +1876,7 @@ impl ArgoView {
 mod tests {
     // Not `super::*`: gpui's own `test` attribute would shadow the standard one.
     use super::envs::State;
-    use super::{Badge, INDENT, LEAD, NAME, badges_of, capped, name_cell, tree_order};
+    use super::{Badge, INDENT, LEAD, NAME, NAME_MIN, badges_of, capped, name_cell, name_shrink, tree_order};
 
     fn by_index(a: usize, b: usize) -> std::cmp::Ordering {
         a.cmp(&b)
@@ -1901,6 +1924,25 @@ mod tests {
             let indent = INDENT * depth as f32;
             assert_eq!(indent + LEAD + name_cell(indent), NAME, "depth {depth}");
         }
+    }
+
+    /// In a narrow window, every name cell gives up as much as the header's (its share is its
+    /// shrink factor times its width) and ends where the header's does at the narrowest, so
+    /// the columns after them stay lined up instead of being cut at the row's edge.
+    #[test]
+    fn name_cells_shrink_alike_and_stop_where_the_header_s_does() {
+        let (header_shrink, header_min) = name_shrink(NAME);
+        assert_eq!(header_min, NAME_MIN);
+        for depth in 0..=5 {
+            let indent = INDENT * depth as f32;
+            let width = name_cell(indent);
+            let (shrink, min) = name_shrink(width);
+            assert!((shrink * width - header_shrink * NAME).abs() < 1e-3, "depth {depth}");
+            assert_eq!(indent + LEAD + min, NAME_MIN, "depth {depth}");
+            assert!(min < width, "depth {depth}");
+        }
+        // As much as a Destination column (220 px, it shrinks too).
+        assert!((header_shrink * NAME - 220.).abs() < 1e-3);
     }
 }
 

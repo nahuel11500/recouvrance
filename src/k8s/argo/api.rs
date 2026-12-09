@@ -603,10 +603,9 @@ fn build_client(insecure: bool) -> anyhow::Result<HttpClient> {
     http.set_keepalive(Some(Duration::from_secs(60)));
     let builder = hyper_rustls::HttpsConnectorBuilder::new();
     let builder = if insecure {
-        // The app's TLS is ring's everywhere (kube, hyper-rustls). rustls deprecates its
-        // provider for having no post-quantum key exchange; moving it all to aws-lc-rs is #1207.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        // aws-lc-rs, like the rest of the app's TLS (kube, hyper-rustls): its key exchange
+        // offers post-quantum X25519MLKEM768 first.
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()?
             .dangerous()
@@ -2113,6 +2112,20 @@ users:
     fn jwt(exp: i64) -> String {
         let b = |v: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
         format!("{}.{}.sig", b(b"{\"alg\":\"HS256\"}"), b(json!({"exp": exp}).to_string().as_bytes()))
+    }
+
+    /// kube and hyper-rustls take rustls's provider from its crate features: a second provider
+    /// feature (ring back in) leaves none, and every connection fails. The one there is
+    /// aws-lc-rs, which offers post-quantum key exchange first, and so does the Argo CD client
+    /// that skips certificate checks.
+    #[test]
+    fn tls_is_aws_lc_rs_with_post_quantum_key_exchange_first() {
+        let _ = rustls::ClientConfig::builder();
+        let provider = rustls::crypto::CryptoProvider::get_default().expect("a provider from the crate features");
+        let groups = |p: &rustls::crypto::CryptoProvider| p.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>();
+        assert_eq!(groups(provider), groups(&rustls::crypto::aws_lc_rs::default_provider()));
+        assert_eq!(groups(provider).first(), Some(&rustls::NamedGroup::X25519MLKEM768));
+        assert!(super::build_client(true).is_ok());
     }
 
     #[test]
