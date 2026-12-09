@@ -64,7 +64,7 @@ pub struct EnvState {
     /// Its cards are shown (true), or its read failed (false); None while the first runs.
     pub cards: Option<bool>,
     pub loading: bool,
-    /// The Versions card reads an earlier deployment or the registries.
+    /// The Versions card reads an earlier deployment.
     pub versions: bool,
 }
 

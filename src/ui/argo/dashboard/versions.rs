@@ -46,9 +46,9 @@ pub(super) struct State {
 
 #[cfg(feature = "dev")]
 impl State {
-    /// An earlier deployment's images or the registries are being read.
+    /// An earlier deployment's images are being read.
     pub(super) fn busy(&self) -> bool {
-        self.reading.is_some() || self.checking
+        self.reading.is_some()
     }
 }
 
