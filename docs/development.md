@@ -105,6 +105,14 @@ and the peak memory (Linux).
 table filtering, watch batches, the assistant's API requests) and, for the assistant with an API
 key, its input tokens: uncached, written to the prompt cache and read from it.
 
+**Argo CD with your own login**: `RECOUVRANCE_ARGO_READ_ONLY_LOGIN=1` keeps a test instance (a
+release check, a bench) from renewing, rotating or rewriting the argocd CLI's login it reads through
+`ARGOCD_CONFIG_DIR` (or the CLI's default folder). The app never runs the argocd CLI then (running it
+renews an expired session with the CLI's refresh token, which logs your own CLI and app out), and
+writes nothing under the CLI's config folder. The token is used as it is: once it has expired or is
+refused, the page says to log in again, and nothing more. Set it on every test instance that reads a
+real Argo CD with your login.
+
 **README screenshots** live on the `media` branch, so `main` stays small. Take them on a throwaway
 kind cluster with demo workloads, never a real one (names of clusters, namespaces and objects show).
 Use a scratch `XDG_CONFIG_HOME` and `XDG_DATA_HOME` too, so your settings and agent activity stay out

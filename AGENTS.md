@@ -88,6 +88,9 @@ an agent has used the app end to end and found nothing blocking:
   Problems, Apply, Settings, the agents' MCP server.
 - Against real clusters, only read. Writes, shells and deletes are tried on a kind cluster (or
   on another cluster only when the user says so).
+- A test instance that reads a real Argo CD with the developer's own argocd CLI login runs with
+  `RECOUVRANCE_ARGO_READ_ONLY_LOGIN=1`: it then never runs the argocd CLI, which would renew that
+  login, rotate its refresh token and log the developer's own CLI and app out.
 - Measure speed against the last release, once per release rather than per PR, with
   `scripts/release-bench.sh <last tag> <context> [scratch folder]` on the release PR's branch
   (read-only; a cluster the user named for measurements, else kind). It builds the last tag

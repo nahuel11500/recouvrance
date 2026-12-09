@@ -166,7 +166,7 @@ impl Endpoint {
         use super::connect::Renewer;
         if self.renewable {
             Some(Renewer::Refresh)
-        } else if self.cli_renews {
+        } else if self.cli_renews && !super::connect::read_only_login() {
             self.cli.clone().map(Renewer::Cli)
         } else {
             None
@@ -444,6 +444,7 @@ pub fn save_token(base: &str, token: &str) -> std::io::Result<()> {
 /// `connect::credentials()`. A tokens file that doesn't read is kept aside first, as other
 /// config is.
 pub(super) fn write_token(base: &str, token: &str) -> std::io::Result<()> {
+    super::connect::may_write(&tokens_path())?;
     let mut tokens = read_tokens().unwrap_or_else(|_| {
         crate::settings::keep_aside(&tokens_path());
         BTreeMap::new()
@@ -491,7 +492,8 @@ pub fn endpoints() -> Endpoints {
     for x in found.list.iter().filter(|x| x.login.is_ok()) {
         super::connect::login_works(&x.server.base);
     }
-    // The CLI's own login, renewed by running the CLI when it is found.
+    // The CLI's own login, renewed by running the CLI when it is found (never while
+    // `connect::read_only_login`: `argocd_binary` finds none).
     let candidate = |x: &Endpoint| !x.renewable && x.cli.is_some() && !matches!(x.login, Ok((_, Login::Settings)));
     if found.list.iter().any(candidate) && super::connect::argocd_binary().is_some() {
         for x in found.list.iter_mut().filter(|x| candidate(x)) {
