@@ -1115,13 +1115,15 @@ fn hook_chip(cx: &App) -> Div {
 
 /// What a wave holds, in one line: its hooks by name, then its resources (`etcd-patroni`
 /// and its kinds, `34 CronJobs`, `294 resources · 57 Deployments, 34 ConfigMaps…`); a wave
-/// running says how many aren't healthy yet, one stopped what never became healthy.
+/// running says how many aren't healthy yet, one stopped what never became healthy. In a
+/// narrow dialog it wraps between its parts rather than being cut mid-word at the line's edge,
+/// and a part wider than the whole line ends with an ellipsis.
 fn summary(x: &Wave, stuck: Option<&str>, cx: &App) -> Div {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    let quiet = |t: String| div().flex_none().text_color(muted).child(selectable(t));
-    let strong = |t: String| div().flex_none().font_weight(FontWeight::SEMIBOLD).child(selectable(t));
-    let mut out = h_flex().gap_1().items_center().overflow_hidden().whitespace_nowrap().text_sm();
+    let quiet = |t: String| div().min_w_0().truncate().text_color(muted).child(selectable(t));
+    let strong = |t: String| div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(selectable(t));
+    let mut out = h_flex().flex_wrap().gap_x_1().items_center().overflow_hidden().text_sm();
     if x.state.idle() && x.past_only() {
         let when = if x.state == WaveState::NotRun { "Not run" } else { "Not started" };
         out = out.child(quiet(format!("{when} · last sync ran")));
@@ -1163,8 +1165,9 @@ fn summary(x: &Wave, stuck: Option<&str>, cx: &App) -> Div {
                 .when(kinds.len() > 3, |o| o.child(quiet(format!("+{} kinds", kinds.len() - 3))));
         }
     }
-    let loud =
-        |t: String, c: Hsla| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c).child(selectable(t));
+    let loud = |t: String, c: Hsla| {
+        div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(c).child(selectable(t))
+    };
     match x.state {
         WaveState::Running if x.members.iter().any(|m| m.wait == Some(HookWait::Deletion)) => {
             out.child(loud("· deleting its last run".into(), theme.blue))
