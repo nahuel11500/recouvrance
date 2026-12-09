@@ -66,7 +66,7 @@ gpui-kit = { version = "0.8", features = ["tree-sitter-yaml"] }
 http.workspace = true
 jiff.workspace = true
 k8s-openapi.workspace = true
-kube = { workspace = true, features = ["client", "rustls-tls", "ring", "ws", "http-proxy", "socks5", "gzip"] }
+kube = { workspace = true, features = ["client", "rustls-tls", "aws-lc-rs", "ws", "http-proxy", "socks5", "gzip"] }
 serde.workspace = true
 serde_json.workspace = true
 serde-saphyr.workspace = true
@@ -88,8 +88,8 @@ pem = { version = "4", default-features = false, features = ["std"] }
 mimalloc = { version = "0.1", default-features = false }
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "aws-lc-rs"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "std"] }
 http-body-util = "0.1"
 bytes = "1"
 tower = { version = "0.5.3", default-features = false, features = ["timeout"] }
