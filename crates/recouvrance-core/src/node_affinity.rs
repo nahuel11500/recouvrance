@@ -27,10 +27,7 @@ impl<'a> Node<'a> {
 }
 
 fn values(req: &Value) -> Vec<&str> {
-    req.get("values")
-        .and_then(Value::as_array)
-        .map(|v| v.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default()
+    req.get("values").and_then(Value::as_array).map_or_default(|v| v.iter().filter_map(Value::as_str).collect())
 }
 
 /// Whether one requirement (`key`, `operator`, `values`) holds for a node's `value` of its key
