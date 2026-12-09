@@ -143,6 +143,12 @@ impl Section {
     pub(crate) fn failed(label: &str, why: impl std::fmt::Display) -> Self {
         Self { title: label.to_string(), note: Some(why.to_string()), ..Self::default() }
     }
+
+    /// An object a dry run can't check yet, and why (said as a line, not a warning): its
+    /// namespace is created by the manifest first (see [`k8s::NewNamespaces`]).
+    pub(crate) fn not_checked(label: &str, why: impl std::fmt::Display) -> Self {
+        Self { title: label.to_string(), lines: vec![why.to_string()], ..Self::default() }
+    }
 }
 
 /// `text` cut to `max` bytes, on a character boundary, saying it was cut.
@@ -277,9 +283,13 @@ fn patched(label: &str, kind: &Kind, live: &Value, after: anyhow::Result<Value>)
 /// Each object of a manifest as a dry run applies it, `MAX_OBJECTS` of them at most.
 async fn applied(client: &Client, objects: &[Object]) -> Vec<Section> {
     let shown = &objects[..objects.len().min(MAX_OBJECTS)];
+    // An object in a namespace an earlier object creates can't be checked by a dry run.
+    let docs: Vec<&Value> = objects.iter().map(|(_, _, _, doc)| doc).collect();
     // Futures that own what they work on: a closure over borrowed objects makes every tool's
     // future fail its `Send` check (rust-lang/rust#102211).
-    let each: Vec<_> = shown.iter().map(|object| applied_one(client.clone(), object.clone())).collect();
+    let each: Vec<_> = (shown.iter().enumerate())
+        .map(|(i, object)| applied_one(client.clone(), object.clone(), k8s::NewNamespaces::of(docs.iter().copied(), i)))
+        .collect();
     let mut sections: Vec<Section> = futures::stream::iter(each).buffered(AT_ONCE).collect().await;
     sections.extend(not_worked_out(objects.len(), shown.len()));
     sections
@@ -294,10 +304,11 @@ fn not_worked_out(objects: usize, shown: usize) -> Option<Section> {
     })
 }
 
-/// One object of a manifest as a dry run applies it.
-async fn applied_one(client: Client, (kind, ns, name, doc): Object) -> Section {
+/// One object of a manifest as a dry run applies it; `made`: the namespaces the objects
+/// before it create.
+async fn applied_one(client: Client, (kind, ns, name, doc): Object, made: k8s::NewNamespaces) -> Section {
     let label = object_label(&kind, ns.as_deref(), &name);
-    match dry_run_apply(&client, &kind, ns, &name, doc).await {
+    match dry_run_apply(&client, &kind, ns.clone(), &name, doc).await {
         Ok(a) => {
             let mut s = object_section(&label, a.live.as_ref(), &a.after, is_secret(&kind, &a.after));
             if a.conflict {
@@ -305,7 +316,10 @@ async fn applied_one(client: Client, (kind, ns, name, doc): Object) -> Section {
             }
             s
         }
-        Err(e) => Section::failed(&label, format!("the dry run failed: {}", k8s::short_error(&e))),
+        Err(e) => made.not_checked(&e, ns.as_deref()).map_or_else(
+            || Section::failed(&label, format!("the dry run failed: {}", k8s::short_error(&e))),
+            |why| Section::not_checked(&label, why),
+        ),
     }
 }
 

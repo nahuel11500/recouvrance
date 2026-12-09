@@ -576,6 +576,9 @@ async fn apply_docs_counted(
     diff: bool,
 ) -> (Vec<Problem>, usize, Vec<Section>) {
     let (mut results, mut forbidden, mut sections) = (Vec::new(), 0, Vec::new());
+    // A dry run creates no namespace: the objects in one an earlier document creates can't be
+    // checked, and the real apply creates it before them.
+    let mut made = k8s::NewNamespaces::default();
     for Doc { start: base, body, value: doc } in docs {
         let kind_name = doc["kind"].as_str().unwrap_or_default().to_string();
         let name = doc.pointer("/metadata/name").and_then(|v| v.as_str()).unwrap_or("?").to_string();
@@ -587,14 +590,28 @@ async fn apply_docs_counted(
             }
         };
         let ns = target_ns(&doc, kind.namespaced, default_ns.as_deref());
+        // A Namespace is cluster-scoped: counting it before its own dry run changes nothing for it.
+        made.saw(&doc);
+        let label = preview::object_label(&kind, ns.as_deref(), &name);
         let sent = if dry_run && diff {
-            dry_run_diff(client.clone(), kind, ns, &name, doc).await.map(|(msg, section)| {
+            dry_run_diff(client.clone(), kind, ns.clone(), &name, doc).await.map(|(msg, section)| {
                 sections.push(section);
                 msg
             })
         } else {
-            k8s::apply(client.clone(), kind, ns, doc, dry_run).await
+            k8s::apply(client.clone(), kind, ns.clone(), doc, dry_run).await
         };
+        let unchecked = match &sent {
+            Err(e) if dry_run => made.not_checked(e, ns.as_deref()),
+            _ => None,
+        };
+        if let Some(why) = unchecked {
+            results.push(Problem { ok: true, text: format!("[dry run] {kind_name} {name} {why}"), line: None });
+            if diff {
+                sections.push(Section::not_checked(&label, why));
+            }
+            continue;
+        }
         match sent {
             Ok(msg) => results.push(Problem { ok: true, text: msg, line: None }),
             Err(e) => {
@@ -608,6 +625,20 @@ async fn apply_docs_counted(
         }
     }
     (results, forbidden, sections)
+}
+
+/// The check a real apply runs first on `text` (a dry run of each object, with its diff):
+/// each object's result, whether it passed, and the confirmation's sections. For the
+/// end-to-end tests.
+#[cfg(all(test, feature = "dev"))]
+pub(crate) async fn check_before_apply(
+    client: Client,
+    kinds: Vec<Kind>,
+    text: &str,
+) -> Result<(Vec<(bool, String)>, Vec<Section>), String> {
+    let docs = parse_docs(text).map_err(|p| p.text)?;
+    let (results, _, sections) = apply_docs_counted(client, kinds, None, docs, true, true).await;
+    Ok((results.into_iter().map(|p| (p.ok, p.text)).collect(), sections))
 }
 
 /// A dry run of applying `doc`, and what it changes in the object as it is now (read at the

@@ -114,7 +114,7 @@ impl KubeMcp {
     }
 
     #[tool(
-        description = "Create or update objects from YAML with server-side apply, like `kubectl apply --server-side`. Each object is authorized separately. CRDs are applied first, and objects of the types they define once the API server serves them. Supports dry_run.",
+        description = "Create or update objects from YAML with server-side apply, like `kubectl apply --server-side`. Each object is authorized separately. CRDs are applied first, and objects of the types they define once the API server serves them. Supports dry_run, which says which objects it can't check: those of a type a CRD of the manifest defines, or in a namespace an earlier object creates.",
         annotations(read_only_hint = false)
     )]
     async fn apply_manifest(
@@ -143,7 +143,12 @@ impl KubeMcp {
         let any_approved = approved.contains(&true);
         let dry = p.dry_run.unwrap_or(false);
         let mut out = Vec::new();
+        // A dry run creates no namespace: the objects in one an earlier object creates can't
+        // be checked (a Namespace is cluster-scoped: counting it before its own dry run
+        // changes nothing for it).
+        let mut made = k8s::NewNamespaces::default();
         for ((kind, ns, name, doc), approved) in planned.into_iter().zip(approved) {
+            made.saw(&doc);
             // A type a CRD of this manifest (or of the call before) defines: applied once
             // the API server serves it. A dry run created no CRD, so it can't check these.
             let kind = match self.served(&p.context, &kind).await {
@@ -170,7 +175,7 @@ impl KubeMcp {
             };
             // Approvals for later objects, and applying earlier ones, can take minutes:
             // access may be off, or the rules changed, by now.
-            let access = access_for(&kind, &p.context, Verb::Apply, ns.clone(), Some(name));
+            let access = access_for(&kind, &p.context, Verb::Apply, ns.clone(), Some(name.clone()));
             call.approved = approved;
             let refused = self.stale_reason(&mut call, &access);
             call.approved = any_approved;
@@ -182,15 +187,20 @@ impl KubeMcp {
                 return Err(out.join("\n"));
             }
             let defines = if dry { Vec::new() } else { k8s::crd_kinds(&doc) };
-            match k8s::apply(client.clone(), kind, ns, doc, dry).await {
+            let kind_name = kind.ar.kind.clone();
+            match k8s::apply(client.clone(), kind, ns.clone(), doc, dry).await {
                 Ok(line) => {
                     // The next objects, and the agent's next calls, find its types at once.
                     self.hub.crds_applied(&p.context, defines);
                     out.push(line);
                 }
                 Err(e) => {
-                    out.push(format!("error: {e:#}"));
-                    return call.finish(Err(anyhow::anyhow!(out.join("\n"))));
+                    if let Some(why) = made.not_checked(&e, ns.as_deref()).filter(|_| dry) {
+                        out.push(format!("[dry run] {kind_name} {name} {why}"));
+                    } else {
+                        out.push(format!("error: {e:#}"));
+                        return call.finish(Err(anyhow::anyhow!(out.join("\n"))));
+                    }
                 }
             }
         }
