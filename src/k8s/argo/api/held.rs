@@ -9,13 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{ApiApp, Endpoint, FeedState, Watch, endpoints, lock, running, watch};
+use super::{ApiApp, Endpoint, FeedState, Watch, endpoints, lock, on_change, running, watch};
 
 /// How long a feed started for a lookup stays after the last lookup that asked for it.
 const LINGER: Duration = Duration::from_secs(5 * 60);
 /// How often the feeds held for lookups are looked at, to let go of those no longer asked for.
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
-/// How often a lookup waiting for a feed's first list looks again.
+/// A lookup waiting for a feed's first list looks again the moment a feed changes
+/// (`on_change`), and at least this often.
 const POLL: Duration = Duration::from_millis(100);
 
 /// The feeds held for lookups, by feed key, with when each hold ends.
@@ -78,6 +79,8 @@ type Source = (Arc<Endpoint>, Result<Arc<Mutex<FeedState>>, String>);
 /// never holds the others' answers, nor the next lookup's (its feed keeps trying meanwhile).
 async fn gather(sources: Vec<Source>, wait: Duration, keep: impl Fn(&Endpoint, &ApiApp) -> bool) -> Vec<Held> {
     let deadline = Instant::now() + wait;
+    // Before the feeds are read: a change from then on wakes the wait below.
+    let mut news = on_change();
     loop {
         let now: Vec<Option<Result<Vec<Arc<ApiApp>>, String>>> = sources
             .iter()
@@ -94,7 +97,7 @@ async fn gather(sources: Vec<Source>, wait: Duration, keep: impl Fn(&Endpoint, &
                 .map(|((endpoint, _), apps)| Held { endpoint, apps: apps.unwrap_or_else(|| Err(late.clone())) })
                 .collect();
         }
-        tokio::time::sleep(POLL).await;
+        let _ = tokio::time::timeout(POLL, news.changed()).await;
     }
 }
 
@@ -148,6 +151,8 @@ pub async fn held_states(
         })
         .collect();
     let deadline = Instant::now() + wait;
+    // Before the feeds are read: a change from then on wakes the wait below.
+    let mut news = on_change();
     loop {
         let now: Vec<Option<Result<FeedState, String>>> = sources
             .iter()
@@ -167,7 +172,7 @@ pub async fn held_states(
                 .map(|((e, _), s)| (e, s.unwrap_or_else(|| Err(late.clone()))))
                 .collect();
         }
-        tokio::time::sleep(POLL).await;
+        let _ = tokio::time::timeout(POLL, news.changed()).await;
     }
 }
 

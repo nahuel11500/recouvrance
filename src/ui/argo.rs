@@ -340,10 +340,23 @@ fn name_box(d: Div, width: f32) -> Div {
 /// The space kept for a row's menu, so no column draws under it. The header keeps that room
 /// too, so its columns shrink like the rows' in a narrow window (`column`).
 const MENU: f32 = 24.;
-/// How often the API servers' feeds are looked at for news, and the longest the next sync
-/// times go without being worked out again.
+/// The page wakes the moment a feed has news (`api::on_change`); without any, it still looks
+/// this often whether it is shown and whether the servers' config changed.
 const TICK: Duration = Duration::from_secs(1);
+/// The longest the next sync times go without being worked out again.
 const RECOMPUTE: Duration = Duration::from_secs(60);
+/// After the rows are worked out again, news gathers this long before the next look: a burst
+/// of the stream's events (a sync of many Applications) rebuilds them a few times a second,
+/// not once per event, and reaches the list at most this late.
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// Wait until a feed has news (`news`) or `TICK` went by, whichever comes first.
+async fn news_or_tick(exec: &BackgroundExecutor, news: &mut tokio::sync::watch::Receiver<u64>) {
+    let tick = exec.timer(TICK);
+    let moved = std::pin::pin!(news.changed());
+    // The sender is a static: it never closes. Were it to, the timer alone would go on.
+    futures::future::select(tick, moved).await;
+}
 
 pub struct ArgoView {
     clusters: Vec<(String, Client)>,
@@ -356,6 +369,10 @@ pub struct ArgoView {
     rows: Option<Rows>,
     /// Works out the rows off the UI thread; a newer one replaces the one running.
     build: crate::latest::Latest,
+    /// A `build` runs: the feeds' news waits for it to land rather than replace it, so a
+    /// stream of events never keeps the rows from landing; `build_again` once it landed.
+    building: bool,
+    build_again: bool,
     filter: Filter,
     group_by: GroupBy,
     search: Entity<InputState>,
@@ -542,6 +559,10 @@ impl ArgoView {
                     break;
                 }
                 let generation = api::generation();
+                // Before the feeds are read: news from then on wakes the loop below, and
+                // counts as news even when it came before the loop's first look.
+                let mut news = api::on_change();
+                let mut seen = *news.borrow();
                 let stamp = exec.spawn(async { api::config_stamp() }).await;
                 let endpoints = exec.spawn(async { api::endpoints() }).await;
                 let watches: Vec<api::Watch> = endpoints.list.iter().filter(|e| e.on).map(api::watch).collect();
@@ -553,9 +574,9 @@ impl ArgoView {
                 if held.is_err() {
                     break;
                 }
-                let (mut seen, mut built) = (api::changes(), Instant::now());
+                let mut built = Instant::now();
                 loop {
-                    exec.timer(TICK).await;
+                    news_or_tick(&exec, &mut news).await;
                     let Ok(shown) = this.update(cx, |_, cx| crate::app::is_visible(cx.entity_id(), cx)) else { return };
                     // A new `argocd login`, or a token set: read the servers again.
                     let relogged = exec.spawn(async { api::config_stamp() }).await != stamp;
@@ -567,6 +588,7 @@ impl ArgoView {
                         let _ = this.update(cx, |this, cx| {
                             if !shown {
                                 this.watches.clear();
+                                this.build_again = false;
                                 this.dashboard_hidden(cx);
                             }
                         });
@@ -575,7 +597,17 @@ impl ArgoView {
                     let now = api::changes();
                     if now != seen || built.elapsed() >= RECOMPUTE {
                         (seen, built) = (now, Instant::now());
-                        let _ = this.update(cx, Self::rebuild);
+                        let asked = this.update(cx, |this, cx| {
+                            if this.building {
+                                this.build_again = true;
+                            } else {
+                                this.rebuild(cx);
+                            }
+                        });
+                        if asked.is_err() {
+                            return;
+                        }
+                        exec.timer(SETTLE).await;
                     }
                 }
             }
@@ -587,6 +619,8 @@ impl ArgoView {
             config_errors: Vec::new(),
             rows: None,
             build: Default::default(),
+            building: false,
+            build_again: false,
             filter: page.filter,
             group_by: page.group_by,
             search,
@@ -732,7 +766,9 @@ impl ArgoView {
             })
             .await
         };
+        self.building = true;
         self.build.spawn(cx, work, move |this, rows, cx| {
+            this.building = false;
             #[cfg(feature = "dev")]
             let start = Instant::now();
             // A favorite starred by its hub context takes the one server that lists it.
@@ -756,6 +792,10 @@ impl ArgoView {
             this.open_asked(cx);
             #[cfg(feature = "dev")]
             bench::landed(run, start.elapsed());
+            // News came while these were worked out: work them out again from it.
+            if std::mem::take(&mut this.build_again) {
+                this.rebuild(cx);
+            }
             cx.notify();
         });
     }
@@ -1977,5 +2017,46 @@ mod properties {
                 prop_assert!(pair[1].1 <= pair[0].1 + 1);
             }
         }
+    }
+}
+
+// View tests need the toolkit's test support, which the `dev` feature turns on.
+#[cfg(all(test, feature = "dev"))]
+mod wake_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use gpui_kit::TestAppContext;
+
+    use super::{TICK, news_or_tick};
+
+    /// The page looks at its feeds the moment one has news, not on its next tick: the first
+    /// rows show as soon as Argo CD answered (#1249). With no news, the tick still comes.
+    #[gpui_kit::test]
+    fn the_page_wakes_on_news_and_on_its_tick(cx: &mut TestAppContext) {
+        let (send, mut news) = tokio::sync::watch::channel(0u64);
+        let exec = cx.executor();
+        let woke = Arc::new(AtomicUsize::new(0));
+        let seen = woke.clone();
+        cx.executor()
+            .spawn(async move {
+                news_or_tick(&exec, &mut news).await;
+                seen.store(1, Ordering::SeqCst);
+                news_or_tick(&exec, &mut news).await;
+                seen.store(2, Ordering::SeqCst);
+            })
+            .detach();
+        cx.run_until_parked();
+        assert_eq!(woke.load(Ordering::SeqCst), 0, "woke with no news and no tick");
+        send.send_modify(|n| *n += 1);
+        cx.run_until_parked();
+        assert_eq!(woke.load(Ordering::SeqCst), 1, "news waited for the tick");
+        cx.executor().advance_clock(TICK - Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(woke.load(Ordering::SeqCst), 1, "woke before its tick with no news");
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(woke.load(Ordering::SeqCst), 2, "no news, and the tick never came");
     }
 }
