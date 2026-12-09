@@ -6,6 +6,8 @@
 //! - what the Problems page checks (`problems::references`): the ConfigMaps, Secrets, PVCs and
 //!   ServiceAccount a pod spec names, an Ingress's or `HTTPRoute`'s Services and TLS Secrets;
 //! - an HPA's or VPA's target, a PVC's volume and class, a binding's role and accounts;
+//! - a node's volumes (`node_volumes`): the claims its pods mount, the volumes pinned to it by
+//!   their node affinity (`node_affinity::pinned`), and those attached to it;
 //! - operators' objects: custom resources naming another object in their spec, by known rules
 //!   (`RULES`, `CloudNativePG` first) or the generic one (`names_in_spec`), and what is
 //!   labelled with an instance's name (`INSTANCE_LABELS`).
@@ -13,14 +15,16 @@
 //! It is read only when the tab opens (`load`, off the UI thread): in the object's namespace,
 //! from the API server's cache (`resourceVersion=0`), lean (metadata alone where that is
 //! enough), next to what the page holds already (`Known`, taken from `Related` off the UI
-//! thread). A cluster-scoped object reads nothing more. The relations are worked out off the
-//! UI thread too (`sections`); each shows at most `SHOWN_AT_MOST` objects and counts the rest.
+//! thread). A cluster-scoped object reads nothing more, except a node: the cluster's
+//! `PersistentVolumes`, `VolumeAttachments` and nodes, lean (`node_lists`). The relations are
+//! worked out off the UI thread too (`sections`); each shows at most `SHOWN_AT_MOST` objects and
+//! counts the rest.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use futures::StreamExt as _;
 use k8s_openapi::api::{apps::v1 as apps, autoscaling::v2 as autoscaling, batch::v1 as batch, core::v1 as core};
-use k8s_openapi::api::{networking::v1 as networking, policy::v1 as policy};
+use k8s_openapi::api::{networking::v1 as networking, policy::v1 as policy, storage::v1 as storage};
 use kube::Client;
 use kube::api::{Api, DynamicObject, ListParams};
 use kube::discovery::ApiResource;
@@ -31,6 +35,7 @@ use crate::json::{arr_at as arr, nonempty_at as text};
 use crate::k8s::{self, Kind};
 use crate::overview::Related;
 use crate::problems::references::{self as refs, Target};
+use recouvrance_core::node_affinity::{self, Node};
 
 /// Objects shown under one relation; the rest are counted.
 pub const SHOWN_AT_MOST: usize = 50;
@@ -64,6 +69,12 @@ pub enum Rel {
     ReceivesFrom,
     Scales,
     ScaledBy,
+    /// A node's claims, that its pods mount.
+    Mounts,
+    /// A node's volumes pinned to it by their node affinity.
+    Stores,
+    /// A node's volumes attached to it (`VolumeAttachments`).
+    HasAttached,
     Runs,
     Binds,
     /// Labelled with the instance's name (`INSTANCE_LABELS`).
@@ -85,6 +96,9 @@ impl Rel {
             Self::ReceivesFrom => "Receives traffic from",
             Self::Scales => "Scales",
             Self::ScaledBy => "Scaled by",
+            Self::Mounts => "Mounts",
+            Self::Stores => "Stores",
+            Self::HasAttached => "Has attached",
             Self::Runs => "Runs",
             Self::Binds => "Binds",
             Self::Labelled => "Labelled with its name",
@@ -492,6 +506,81 @@ struct PodPhase {
     phase: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+struct LeanName {
+    name: Option<String>,
+}
+
+/// A PersistentVolume as a node's Map reads it: its claim, node affinity and size.
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+struct LeanPv {
+    metadata: LeanName,
+    spec: LeanPvSpec,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct LeanPvSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claim_ref: Option<ClaimRef>,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    node_affinity: Value,
+    #[serde(deserialize_with = "k8s::null_default")]
+    capacity: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+struct ClaimRef {
+    namespace: Option<String>,
+    name: Option<String>,
+}
+
+/// A `VolumeAttachment`: the node and the volume it attaches, and whether it is attached yet.
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+struct LeanVa {
+    metadata: LeanName,
+    spec: VaSpec,
+    status: VaStatus,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct VaSpec {
+    node_name: Option<String>,
+    source: VaSource,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct VaSource {
+    persistent_volume_name: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+struct VaStatus {
+    attached: Option<bool>,
+}
+
+/// A node: its name and labels, which its volumes' node affinity reads.
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+struct LeanNode {
+    metadata: LeanNodeMeta,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+struct LeanNodeMeta {
+    name: Option<String>,
+    #[serde(deserialize_with = "k8s::null_default")]
+    labels: BTreeMap<String, String>,
+}
+
 fn values<T: Serialize>(items: Vec<T>) -> Vec<Value> {
     items.into_iter().filter_map(|i| serde_json::to_value(i).ok()).collect()
 }
@@ -527,7 +616,41 @@ pub async fn load(client: Client, kind: Kind, obj: Value, kinds: Vec<Kind>) -> L
         .unwrap_or_else(|e| Lists { errors: vec![format!("failed: {}", k8s::short_error(&e))], ..Default::default() })
 }
 
+/// What a node's Map reads, cluster-wide, from the API server's cache, lean: the
+/// `PersistentVolumes` (claim, node affinity, size), the `VolumeAttachments` (node, volume) and the
+/// nodes (names and labels, to tell a volume pinned to this node from a zone's). One that can't
+/// be read, or isn't served, is said; the others still show.
+async fn node_lists(client: Client) -> Lists {
+    let (pv, va, node) =
+        (k8s::ar_of::<core::PersistentVolume>(), k8s::ar_of::<storage::VolumeAttachment>(), k8s::ar_of::<core::Node>());
+    let (pvs, attachments, nodes) = futures::join!(
+        k8s::lists::list_lean_cached::<LeanPv>(client.clone(), pv.clone(), None),
+        k8s::lists::list_lean_cached::<LeanVa>(client.clone(), va.clone(), None),
+        k8s::lists::list_lean_cached::<LeanNode>(client, node.clone(), None),
+    );
+    let mut lists = Lists::default();
+    for (ar, read) in [(pv, pvs.map(values)), (va, attachments.map(values)), (node, nodes.map(values))] {
+        match read {
+            Ok(items) => {
+                lists.read.push(ar.plural.clone());
+                lists.objects.insert((ar.group, ar.kind), items);
+            }
+            Err(e) => {
+                let why =
+                    if k8s::api_status(&e) == Some(404) { "not served".into() } else { k8s::lists::load_error(&e) };
+                lists.errors.push(format!("{}: {why}", ar.plural));
+            }
+        }
+    }
+    lists.read.sort();
+    lists.errors.sort();
+    lists
+}
+
 async fn read_lists(client: Client, kind: Kind, obj: Value, kinds: Vec<Kind>) -> Lists {
+    if kind.is("", "Node") {
+        return node_lists(client).await;
+    }
     let mut lists = Lists::default();
     let Some(ns) = text(&obj, "/metadata/namespace").map(String::from) else { return lists };
     let reads = wants(&kind, &obj, &kinds).into_iter().map(|w| {
@@ -604,6 +727,8 @@ async fn read_lists(client: Client, kind: Kind, obj: Value, kinds: Vec<Kind>) ->
 pub struct Known {
     /// The pods the page lists (a Service's, a node's, a ServiceAccount's…).
     pub pods: Vec<Item>,
+    /// The claims a node's pods mount (`claims_of`).
+    pub claims: Vec<Item>,
     /// The namespace's Services, by name and selector (a pod's or workload's page).
     pub services: Vec<Value>,
     /// A CronJob's Jobs.
@@ -641,6 +766,9 @@ impl Known {
             known.pods = related.pods.iter().filter_map(|p| Item::of("", "Pod", p)).collect();
             failed("pods", "pods", &mut errors);
         }
+        if kind.is("", "Node") {
+            known.claims = claims_of(&related.pods);
+        }
         if has_tree(kind) {
             known.services = related
                 .services
@@ -665,6 +793,28 @@ impl Known {
         known.errors = errors;
         known
     }
+}
+
+/// The claims pods mount, once each: their `persistentVolumeClaim` volumes, and their
+/// ephemeral volumes, whose claim is `<pod>-<volume>` (noted "ephemeral").
+fn claims_of(pods: &[Value]) -> Vec<Item> {
+    let mut claims: BTreeMap<(Option<String>, String), Item> = BTreeMap::new();
+    for pod in pods {
+        let (ns, Some(pod_name)) = (text(pod, "/metadata/namespace"), text(pod, "/metadata/name")) else { continue };
+        for v in arr(pod, "/spec/volumes") {
+            let item = if let Some(claim) = text(v, "/persistentVolumeClaim/claimName") {
+                Item::new("", "PersistentVolumeClaim", ns, claim)
+            } else if v.get("ephemeral").is_some_and(|e| !e.is_null())
+                && let Some(volume) = text(v, "/name")
+            {
+                Item::new("", "PersistentVolumeClaim", ns, &format!("{pod_name}-{volume}")).with_note("ephemeral")
+            } else {
+                continue;
+            };
+            claims.entry((item.namespace.clone(), item.name.clone())).or_insert(item);
+        }
+    }
+    claims.into_values().collect()
 }
 
 /// The relations, grouped and in `Rel` order, each object once (under its first relation),
@@ -955,7 +1105,10 @@ pub fn sections(kind: &Kind, obj: &Value, known: &Known, lists: &Lists, kinds: &
             }
         }
         ("policy", "PodDisruptionBudget") | ("networking.k8s.io", "NetworkPolicy") => pods(Rel::Selects, &mut add),
-        ("", "Node") => pods(Rel::Runs, &mut add),
+        ("", "Node") => {
+            pods(Rel::Runs, &mut add);
+            node_volumes(obj, known, lists, &mut add);
+        }
         ("rbac.authorization.k8s.io", "RoleBinding" | "ClusterRoleBinding") => {
             if let (Some(k), Some(n)) = (text(obj, "/roleRef/kind"), text(obj, "/roleRef/name")) {
                 let role_ns = if k == "Role" { ns } else { None };
@@ -991,6 +1144,87 @@ pub fn sections(kind: &Kind, obj: &Value, known: &Known, lists: &Lists, kinds: &
         _ => {}
     }
     sections_of(found)
+}
+
+/// A PersistentVolume listed for a node's Map, with its size.
+fn volume(pv: &Value) -> Option<Item> {
+    let mut item = Item::new("", "PersistentVolume", None, text(pv, "/metadata/name")?);
+    item.note = text(pv, "/spec/capacity/storage").map(String::from);
+    Some(item)
+}
+
+/// A volume's claim (`spec.claimRef`).
+fn claim_of(pv: &Value) -> Option<Item> {
+    Some(Item::new("", "PersistentVolumeClaim", text(pv, "/spec/claimRef/namespace"), text(pv, "/spec/claimRef/name")?))
+}
+
+/// A node's volumes, each object once, a claim with its volume under it and a volume with its
+/// claim: the claims its pods mount (`Known::claims`, with their volume when the volumes were
+/// read), the volumes pinned to it by their node affinity (`node_affinity::pinned`, against the
+/// other nodes when they were read) and the volumes attached to it (`VolumeAttachments`), when
+/// not shown already.
+fn node_volumes(node: &Value, known: &Known, lists: &Lists, add: &mut dyn FnMut(Rel, Item)) {
+    let me = Node::of(node);
+    let pvs = lists.of("", "PersistentVolume");
+    let by_claim: HashMap<(Option<&str>, &str), &Value> = pvs
+        .iter()
+        .filter_map(|pv| Some(((text(pv, "/spec/claimRef/namespace"), text(pv, "/spec/claimRef/name")?), pv)))
+        .collect();
+    let by_name: HashMap<&str, &Value> = pvs.iter().filter_map(|pv| Some((text(pv, "/metadata/name")?, pv))).collect();
+    // The other nodes, when they were read (the list has this one).
+    let nodes = lists.of("", "Node");
+    let others: Option<Vec<Node>> =
+        (!nodes.is_empty()).then(|| nodes.iter().map(Node::of).filter(|n| n.name != me.name).collect());
+    let pinned = |pv: &Value| node_affinity::pinned(pv, &me, others.as_deref());
+    let mut shown: BTreeSet<(String, Option<String>, String)> = BTreeSet::new();
+    let mut show = |item: &Item| shown.insert((item.kind.clone(), item.namespace.clone(), item.name.clone()));
+
+    for claim in &known.claims {
+        if !show(claim) {
+            continue;
+        }
+        let mut item = claim.clone();
+        if let Some(pv) = by_claim.get(&(claim.namespace.as_deref(), claim.name.as_str()))
+            && let Some(mut v) = volume(pv)
+            && show(&v)
+        {
+            if pinned(pv) {
+                v.note = Some(v.note.map_or_else(|| "on this node".into(), |size| format!("{size}, on this node")));
+            }
+            item.under.push(v);
+        }
+        add(Rel::Mounts, item);
+    }
+    // A volume with its claim under it, unless the claim is shown already.
+    let mut with_claim = |rel: Rel, mut item: Item, pv: Option<&Value>, add: &mut dyn FnMut(Rel, Item)| {
+        if !show(&item) {
+            return;
+        }
+        if let Some(c) = pv.and_then(claim_of)
+            && show(&c)
+        {
+            item.under.push(c);
+        }
+        add(rel, item);
+    };
+    for pv in pvs.iter().filter(|pv| pinned(pv)) {
+        if let Some(item) = volume(pv) {
+            with_claim(Rel::Stores, item, Some(pv), add);
+        }
+    }
+    let attached = lists
+        .of("storage.k8s.io", "VolumeAttachment")
+        .iter()
+        .filter(|va| text(va, "/spec/nodeName") == Some(me.name) && !me.name.is_empty());
+    for va in attached {
+        let Some(name) = text(va, "/spec/source/persistentVolumeName") else { continue };
+        let pv = by_name.get(name).copied();
+        let mut item = pv.and_then(volume).unwrap_or_else(|| Item::new("", "PersistentVolume", None, name));
+        if va.pointer("/status/attached").and_then(Value::as_bool) != Some(true) {
+            item.note = Some(item.note.map_or_else(|| "attaching".into(), |size| format!("{size}, attaching")));
+        }
+        with_claim(Rel::HasAttached, item, pv, add);
+    }
 }
 
 /// An Ingress's or `HTTPRoute`'s backend Service, with its pods when they were read.

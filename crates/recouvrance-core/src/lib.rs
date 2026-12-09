@@ -9,6 +9,7 @@ pub mod gate;
 pub mod glob;
 pub mod identity;
 pub mod kubeconfig;
+pub mod node_affinity;
 pub mod paths;
 pub mod pod_selection;
 pub mod podspec;

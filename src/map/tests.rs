@@ -516,6 +516,142 @@ fn a_claim_and_its_volume() {
     assert_eq!(names(&map, Rel::Uses), ["StorageClass fast"]);
 }
 
+/// An object as its lean list keeps it, for the lists a node's Map reads.
+fn lean<T: serde::de::DeserializeOwned + Serialize>(obj: Value) -> Value {
+    serde_json::to_value(serde_json::from_value::<T>(obj).unwrap()).unwrap()
+}
+
+fn node(name: &str, labels: Value) -> Value {
+    json!({ "metadata": { "name": name, "uid": format!("uid-{name}"), "labels": labels } })
+}
+
+/// A volume of `size` bound to `claim` in `ns`, on the nodes `affinity` selects (None: any).
+fn pv(name: &str, claim: Option<(&str, &str)>, affinity: Option<(&str, &str)>) -> Value {
+    let mut spec = json!({ "capacity": { "storage": "10Gi" }, "storageClassName": "fast", "csi": { "driver": "d" } });
+    if let Some((ns, claim)) = claim {
+        spec["claimRef"] = json!({ "kind": "PersistentVolumeClaim", "namespace": ns, "name": claim, "uid": "x" });
+    }
+    if let Some((key, value)) = affinity {
+        spec["nodeAffinity"] = json!({ "required": { "nodeSelectorTerms": [
+            { "matchExpressions": [{ "key": key, "operator": "In", "values": [value] }] }] } });
+    }
+    lean::<LeanPv>(json!({ "metadata": { "name": name, "uid": "u", "annotations": { "a": "b" } }, "spec": spec,
+        "status": { "phase": "Bound" } }))
+}
+
+fn attachment(node: &str, pv: &str, attached: bool) -> Value {
+    lean::<LeanVa>(json!({ "metadata": { "name": format!("csi-{pv}") },
+        "spec": { "attacher": "d", "nodeName": node, "source": { "persistentVolumeName": pv } },
+        "status": { "attached": attached } }))
+}
+
+/// The objects of a relation, each with what is under it: "Kind name (note) > Kind name (note)".
+fn with_under(sections: &[Section], rel: Rel) -> Vec<String> {
+    let one = |i: &Item| match &i.note {
+        Some(n) => format!("{} {} ({n})", i.kind, i.name),
+        None => format!("{} {}", i.kind, i.name),
+    };
+    let section = sections.iter().find(|s| s.rel == rel);
+    section.map_or_default(|s| {
+        s.items
+            .iter()
+            .map(|i| std::iter::once(one(i)).chain(i.under.iter().map(one)).collect::<Vec<_>>().join(" > "))
+            .collect()
+    })
+}
+
+/// A node's Map: the claims its pods mount (ephemeral ones too) with their volume, the volumes
+/// pinned to it with their claim, and the volumes attached to it; each object once.
+#[test]
+fn a_node_s_volumes() {
+    let host = |h: &str, zone: &str| json!({ "kubernetes.io/hostname": h, "topology.topolvm.io/node": h, "topology.kubernetes.io/zone": zone });
+    let n1 = node("n1", host("n1", "a"));
+    let related = Related {
+        pods: std::sync::Arc::new(vec![
+            json!({ "metadata": meta("db", "pg-0"), "status": { "phase": "Running" }, "spec": { "volumes": [
+                { "name": "data", "persistentVolumeClaim": { "claimName": "data-pg-0" } },
+                { "name": "scratch", "ephemeral": { "volumeClaimTemplate": { "spec": {} } } },
+                { "name": "conf", "configMap": { "name": "pg" } },
+            ] } }),
+            // Two pods mounting one claim: shown once.
+            json!({ "metadata": meta("db", "pg-1"), "spec": { "volumes": [
+                { "name": "data", "persistentVolumeClaim": { "claimName": "data-pg-0" } }] } }),
+        ]),
+        ..Default::default()
+    };
+    let lists = none()
+        .with(
+            "",
+            "PersistentVolume",
+            vec![
+                // Mounted and pinned here: under its claim, not again under Stores.
+                pv("pv-data", Some(("db", "data-pg-0")), Some(("topology.topolvm.io/node", "n1"))),
+                pv("pv-scratch", Some(("db", "pg-0-scratch")), None),
+                // Pinned here, no pod uses it.
+                pv("pv-idle", Some(("cache", "old")), Some(("kubernetes.io/hostname", "n1"))),
+                // Pinned to another node, or on a zone two nodes share: not this node's.
+                pv("pv-other", Some(("cache", "other")), Some(("kubernetes.io/hostname", "n2"))),
+                pv("pv-zonal", Some(("cache", "zonal")), Some(("topology.kubernetes.io/zone", "a"))),
+                // A network volume attached here.
+                pv("pv-block", Some(("web", "uploads")), None),
+            ],
+        )
+        .with("", "Node", vec![lean::<LeanNode>(n1.clone()), lean::<LeanNode>(node("n2", host("n2", "a")))])
+        .with(
+            "storage.k8s.io",
+            "VolumeAttachment",
+            vec![
+                attachment("n1", "pv-block", false),
+                // Already shown under its claim, or on another node.
+                attachment("n1", "pv-data", true),
+                attachment("n2", "pv-other", true),
+                // A volume not listed.
+                attachment("n1", "pv-gone", true),
+            ],
+        );
+    let map = map_of(&kind("", "Node"), &n1, &related, &lists);
+    assert_eq!(
+        with_under(&map, Rel::Mounts),
+        [
+            "PersistentVolumeClaim data-pg-0 > PersistentVolume pv-data (10Gi, on this node)",
+            "PersistentVolumeClaim pg-0-scratch (ephemeral) > PersistentVolume pv-scratch (10Gi)",
+        ]
+    );
+    assert_eq!(with_under(&map, Rel::Stores), ["PersistentVolume pv-idle (10Gi) > PersistentVolumeClaim old"]);
+    assert_eq!(
+        with_under(&map, Rel::HasAttached),
+        ["PersistentVolume pv-block (10Gi, attaching) > PersistentVolumeClaim uploads", "PersistentVolume pv-gone",]
+    );
+    assert_eq!(names(&map, Rel::Runs), ["Pod pg-0 (Running)", "Pod pg-1"]);
+    let order: Vec<Rel> = map.iter().map(|s| s.rel).collect();
+    assert_eq!(order, [Rel::Mounts, Rel::Stores, Rel::HasAttached, Rel::Runs]);
+    // The claim keeps its namespace, the volume has none.
+    let claim = &map[0].items[0];
+    assert_eq!((claim.namespace.as_deref(), claim.under[0].namespace.as_deref()), (Some("db"), None));
+}
+
+/// Without the volumes (forbidden), the claims the pods mount still show, alone; without the
+/// other nodes, a volume is pinned here only when its affinity names this node.
+#[test]
+fn a_node_s_volumes_when_a_list_is_missing() {
+    let n1 = node("n1", json!({ "kubernetes.io/hostname": "n1", "zone": "a" }));
+    let related = Related {
+        pods: std::sync::Arc::new(vec![json!({ "metadata": meta("db", "pg-0"), "spec": { "volumes": [
+            { "name": "data", "persistentVolumeClaim": { "claimName": "data-pg-0" } }] } })]),
+        ..Default::default()
+    };
+    let map = map_of(&kind("", "Node"), &n1, &related, &none());
+    assert_eq!(with_under(&map, Rel::Mounts), ["PersistentVolumeClaim data-pg-0"]);
+    assert!(map.iter().all(|s| s.rel != Rel::Stores && s.rel != Rel::HasAttached));
+    let lists = none().with(
+        "",
+        "PersistentVolume",
+        vec![pv("pv-local", None, Some(("kubernetes.io/hostname", "n1"))), pv("pv-zonal", None, Some(("zone", "a")))],
+    );
+    let map = map_of(&kind("", "Node"), &n1, &Related::default(), &lists);
+    assert_eq!(with_under(&map, Rel::Stores), ["PersistentVolume pv-local (10Gi)"]);
+}
+
 /// A binding uses its role (a ClusterRole without a namespace) and binds its ServiceAccounts,
 /// each in its own namespace; users and groups aren't objects.
 #[test]
@@ -624,4 +760,47 @@ async fn a_failed_list_is_said_a_missing_kind_skipped() {
     let lists = load(client, kind("", "Service"), svc, vec![kind(refs::GATEWAY, "HTTPRoute")]).await;
     assert_eq!(lists.errors, ["ingresses: forbidden"]);
     assert!(lists.read.is_empty(), "{:?}", lists.read);
+}
+
+/// An API server that refuses `PersistentVolumes`, doesn't serve `VolumeAttachments`, and lists
+/// one node, for a node's `load`.
+#[derive(Clone)]
+struct NodeReads;
+
+impl tower::Service<http::Request<kube::client::Body>> for NodeReads {
+    type Response = http::Response<http_body_util::Full<bytes::Bytes>>;
+    type Error = std::convert::Infallible;
+    type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, req: http::Request<kube::client::Body>) -> Self::Future {
+        let path = req.uri().path();
+        let (code, body) = if path.ends_with("/nodes") {
+            (
+                200,
+                json!({ "kind": "NodeList", "apiVersion": "v1", "metadata": { "resourceVersion": "1" },
+                "items": [{ "metadata": { "name": "n1", "labels": { "zone": "a" } }, "status": { "capacity": {} } }] }),
+            )
+        } else {
+            let code = if path.ends_with("/persistentvolumes") { 403 } else { 404 };
+            (code, json!({ "kind": "Status", "apiVersion": "v1", "status": "Failure", "code": code }))
+        };
+        let response = http::Response::builder().status(code).body(body.to_string().into_bytes().into()).unwrap();
+        std::future::ready(Ok(response))
+    }
+}
+
+/// A node's Map reads the cluster's volumes, attachments and nodes; what it can't read, or
+/// isn't served, is said, and the rest is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_s_reads_say_what_failed() {
+    let client = Client::new(NodeReads, "default");
+    let lists = load(client, kind("", "Node"), node("n1", json!({})), Vec::new()).await;
+    assert_eq!(lists.errors, ["persistentvolumes: forbidden", "volumeattachments: not served"]);
+    assert_eq!(lists.read, ["nodes"]);
+    assert_eq!(lists.of("", "Node")[0].pointer("/metadata/labels/zone"), Some(&json!("a")));
+    assert!(lists.of("", "Node")[0].get("status").is_none());
 }
