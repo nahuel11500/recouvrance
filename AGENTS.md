@@ -24,10 +24,12 @@
   again. Never skip it with `--no-verify`; `PRE_PUSH_QUICK=1` (only the checks that don't
   compile) is for a push that changes no code, such as docs.
 - **Use at most half the machine's cores.** Set the job count on every cargo command
-  that compiles (build, run, test, clippy, check, doc):
+  that compiles (build, run, test, clippy, check, doc), and the test threads on every test run
+  (`cargo test` and `cargo mutants` otherwise run one test thread per core):
 
   ```bash
   CARGO_BUILD_JOBS=$(( $(nproc) / 2 )) cargo build --release --features dev
+  CARGO_BUILD_JOBS=$(( $(nproc) / 2 )) RUST_TEST_THREADS=$(( $(nproc) / 2 )) cargo test
   ```
 
   A release build links with thin LTO in one codegen unit and takes several minutes;
@@ -170,7 +172,7 @@ copy; if one doesn't fit, extend it.
   Building apply; `--in-place` reuses the target dir instead of copying the tree):
 
   ```bash
-  CARGO_BUILD_JOBS=$(( $(nproc) / 2 )) cargo mutants --in-place --workspace -f crates/recouvrance-core/src/podspec.rs
+  CARGO_BUILD_JOBS=$(( $(nproc) / 2 )) RUST_TEST_THREADS=$(( $(nproc) / 2 )) cargo mutants --in-place --workspace -f crates/recouvrance-core/src/podspec.rs
   ```
 
   The mutants no test caught are in `mutants.out/missed.txt`: add a test that fails on each
