@@ -4,6 +4,7 @@ use crate::ui::selectable::selectable;
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::assets::IconNamed;
 use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -315,7 +316,7 @@ impl AppView {
             .border_color(cx.theme().sidebar_border)
             .child(self.sidebar_header(cx))
             .child(div().px_2().pt_3().pb_1().child(filter))
-            .child(v_flex().id("kinds").flex_1().min_h_0().overflow_y_scroll().px_2().pb_4().children(children))
+            .child(kinds_list(children))
             .child(self.render_forwards(cx))
     }
 
@@ -802,12 +803,21 @@ fn kind_row(
                     cx.stop_propagation();
                     favs.update(cx, |f, cx| f.toggle_kind(star_key.clone(), cx));
                 })
-                .child(if starred {
-                    Icon::new(IconName::StarFill).size_3().text_color(yellow())
-                } else {
-                    Icon::new(Lucide::Star).size_3()
-                }),
+                .child(if starred { glyph(IconName::StarFill, yellow()) } else { glyph(Lucide::Star, colors.fg) }),
         )
+}
+
+/// The pages, favorites and types under the filter, scrolling together. A block, not a flex
+/// column: its rows stack the same, and a block's layout costs less on every frame (#1250).
+fn kinds_list(rows: Vec<AnyElement>) -> Stateful<Div> {
+    div().id("kinds").flex_1().min_h_0().overflow_y_scroll().px_2().pb_4().children(rows)
+}
+
+/// An icon drawn at 12 px in `color`, as `Icon::new(name).size_3()` draws it, as a plain
+/// `svg` element: `Icon` is a component, which costs an id and a render of its own on every
+/// frame, and the sidebar draws one per row (#1250).
+fn glyph(name: impl IconNamed, color: Hsla) -> Svg {
+    svg().path(name.path()).flex_shrink_0().size_3().text_color(color)
 }
 
 /// A saved view or a favorite object: its name over a detail line, and a cross (on
@@ -868,5 +878,123 @@ pub(super) fn section_icon(section: &str) -> Lucide {
         "Delivery" => Lucide::GitBranch,
         "Cloud" => Lucide::Cloud,
         _ => Lucide::Puzzle,
+    }
+}
+
+#[cfg(all(test, feature = "dev"))]
+mod tests {
+    use gpui_kit::assets::IconName as Lucide;
+    use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+    // Not `gpui_kit::*`: its `test` macro would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+    use gpui_kit::{
+        AnyElement, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+        StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, div, px, rgb, yellow,
+    };
+
+    use gpui_kit::prelude::FluentBuilder as _;
+
+    use super::{Colors, glyph, kinds_list, section_header};
+
+    /// Rows as the sidebar lists them: a section's header (its top margin), then types (a
+    /// label beside a star), a second section; `block` in the sidebar's list, else in the
+    /// flex column it was before.
+    struct List {
+        block: bool,
+    }
+
+    fn colors() -> Colors {
+        let c: gpui_kit::Hsla = rgb(0x00dd_eeff).into();
+        Colors { fits: 30, fg: c, muted: c, active_bg: c, brass: c }
+    }
+
+    fn rows() -> Vec<AnyElement> {
+        let row = |i: usize, label: &'static str| {
+            h_flex()
+                .debug_selector(move || format!("row-{i}"))
+                .px_2()
+                .py(px(3.))
+                .text_sm()
+                .border_l_2()
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+                .child(div().child(glyph(Lucide::Star, colors().fg)))
+                .into_any_element()
+        };
+        let header = |i: usize, name: &'static str| {
+            section_header(name.into(), Lucide::Server, colors())
+                .debug_selector(move || format!("row-{i}"))
+                .into_any_element()
+        };
+        vec![
+            header(0, "Cluster"),
+            row(1, "Nodes"),
+            row(2, "Namespaces with a name longer than the sidebar is wide, cut short"),
+            header(3, "Workloads"),
+            row(4, "Pods"),
+        ]
+    }
+
+    impl Render for List {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let list = if self.block {
+                kinds_list(rows())
+            } else {
+                v_flex().id("kinds").flex_1().min_h_0().overflow_y_scroll().px_2().pb_4().children(rows())
+            };
+            v_flex().w(px(260.)).h(px(400.)).child(list)
+        }
+    }
+
+    fn drawn(cx: &mut TestAppContext, block: bool) -> Vec<Bounds<Pixels>> {
+        let (_, cx) = cx.add_window_view(|_, _| List { block });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        ["row-0", "row-1", "row-2", "row-3", "row-4"]
+            .into_iter()
+            .map(|name| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is drawn")))
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn the_types_list_lays_its_rows_out_as_the_flex_column_did(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (block, column) = (drawn(cx, true), drawn(cx, false));
+        assert_eq!(block, column);
+        // And they stack: each row below the one before, the list's width.
+        for pair in block.windows(2) {
+            assert!(pair[1].top() >= pair[0].bottom(), "{pair:?}");
+            assert_eq!(pair[0].size.width, pair[1].size.width);
+        }
+    }
+
+    struct Stars {
+        plain: bool,
+    }
+
+    impl Render for Stars {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let fg = colors().fg;
+            let star = |i: usize, e: AnyElement| div().debug_selector(move || format!("star-{i}")).child(e);
+            h_flex().text_sm().text_color(fg).map(|d| {
+                if self.plain {
+                    d.child(star(0, glyph(Lucide::Star, fg).into_any_element()))
+                        .child(star(1, glyph(IconName::StarFill, yellow()).into_any_element()))
+                } else {
+                    d.child(star(0, Icon::new(Lucide::Star).size_3().into_any_element()))
+                        .child(star(1, Icon::new(IconName::StarFill).size_3().text_color(yellow()).into_any_element()))
+                }
+            })
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_rows_star_takes_the_place_the_icon_took(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut at = |plain| {
+            let (_, cx) = cx.add_window_view(|_, _| Stars { plain });
+            cx.update(|window, cx| drop(window.draw(cx)));
+            ["star-0", "star-1"].map(|name| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is drawn")))
+        };
+        let (plain, icon) = (at(true), at(false));
+        assert_eq!(plain, icon);
+        assert_eq!(plain[0].size.width, px(12.));
     }
 }
