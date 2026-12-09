@@ -766,6 +766,7 @@ pub(super) fn credentials() -> Credentials {
 /// `path` opened (made, readable only by the user) and locked whole, waiting for another
 /// process's lock; None when it can't be.
 fn lock_file(path: &std::path::Path) -> Option<std::fs::File> {
+    may_write(path).ok()?;
     if let Some(dir) = path.parent() {
         crate::private_files::create_dir(dir).ok()?;
     }
@@ -779,6 +780,7 @@ fn lock_file(path: &std::path::Path) -> Option<std::fs::File> {
 /// Keep what renews the login to `base` (None: forget it), readable only by the user, under
 /// the credentials lock (`credentials`). A file that doesn't read is kept aside first.
 pub(super) fn save_refresh_locked(base: &str, refresh: Option<Refresh>) -> std::io::Result<()> {
+    may_write(&refresh_path())?;
     let mut all = read_refresh().unwrap_or_else(|_| {
         crate::settings::keep_aside(&refresh_path());
         Default::default()
@@ -969,8 +971,97 @@ pub fn login_works(base: &str) {
     }
 }
 
-/// The argocd CLI, also where installers put it when PATH misses it (desktop launchers).
+// MARK: Read-only login (dev)
+
+/// The developer tools' switch (`--features dev` only): a test instance reading a real Argo
+/// CD with the developer's own argocd CLI login never renews, rotates or rewrites it.
+pub const READ_ONLY_LOGIN: &str = "RECOUVRANCE_ARGO_READ_ONLY_LOGIN";
+/// Why a renewal by the argocd CLI is not run while `read_only_login`.
+const READ_ONLY_NOTE: &str = "the argocd CLI is not run to renew it (RECOUVRANCE_ARGO_READ_ONLY_LOGIN is set): run \
+                              `argocd login` yourself";
+
+/// Whether `RECOUVRANCE_ARGO_READ_ONLY_LOGIN=1` is set in a `dev` build: the argocd CLI is never
+/// run (`account get-user-info` renews an expired session with the CLI's refresh token, which
+/// the provider rotates, and rewrites the CLI's config: the developer's own CLI and app are
+/// then logged out), and nothing is written under the CLI's config folder. The CLI's token is
+/// used as it is: expired or refused, the page says to log in again, and nothing more. A
+/// release build ignores it. In tests, `test_cli::read_only` sets it for the test's thread.
+pub fn read_only_login() -> bool {
+    #[cfg(test)]
+    {
+        test_cli::READ_ONLY.get()
+    }
+    #[cfg(all(feature = "dev", not(test)))]
+    {
+        static ON: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| switch_on(std::env::var_os(READ_ONLY_LOGIN).as_deref()));
+        *ON
+    }
+    #[cfg(all(not(feature = "dev"), not(test)))]
+    {
+        false
+    }
+}
+
+/// Whether the switch's value turns it on: `1` only.
+#[cfg(any(test, feature = "dev"))]
+fn switch_on(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
+
+/// Refuse a write to `path` when it is under the argocd CLI's config folder while
+/// `read_only_login`: the app's own files are elsewhere (`paths::config_dir`), this keeps it so
+/// whatever `ARGOCD_CONFIG_DIR` says.
+pub(super) fn may_write(path: &std::path::Path) -> std::io::Result<()> {
+    let cli = super::server::cli_config_path();
+    let dir = cli.parent().unwrap_or(&cli);
+    if read_only_login() && path.starts_with(dir) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{} is the argocd CLI's: not written while {READ_ONLY_LOGIN} is set", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// What the tests set for their own thread: the switch, and the argocd CLI found (a fake:
+/// a test never runs the developer's CLI).
+#[cfg(test)]
+pub(crate) mod test_cli {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        pub(super) static READ_ONLY: Cell<bool> = const { Cell::new(false) };
+        pub(super) static BINARY: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    }
+
+    pub fn read_only(on: bool) {
+        READ_ONLY.set(on);
+    }
+
+    pub fn binary(path: Option<std::path::PathBuf>) {
+        BINARY.set(path);
+    }
+}
+
+/// The argocd CLI, also where installers put it when PATH misses it (desktop launchers). None
+/// while `read_only_login`: it is never run then. In tests, only the fake one a test set.
 pub fn argocd_binary() -> Option<std::path::PathBuf> {
+    if read_only_login() {
+        return None;
+    }
+    #[cfg(test)]
+    {
+        test_cli::BINARY.with_borrow(Clone::clone)
+    }
+    #[cfg(not(test))]
+    {
+        found_binary()
+    }
+}
+
+#[cfg(not(test))]
+fn found_binary() -> Option<std::path::PathBuf> {
     let home = crate::paths::home();
     std::env::var_os("PATH")
         .map_or_default(|p| std::env::split_paths(&p).collect::<Vec<_>>())
@@ -987,6 +1078,9 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(60);
 /// (`account get-user-info`), which renews an expired session with the CLI's own refresh
 /// token and rewrites its config. No secret is passed: the CLI reads its config.
 async fn run_cli(args: &super::api::CliArgs) -> Result<(), Failed> {
+    if read_only_login() {
+        return Err(Failed::fatal(READ_ONLY_NOTE));
+    }
     let relogin = format!("run `argocd login {} --sso` again", args.server);
     let bin = argocd_binary().ok_or_else(|| Failed::fatal(format!("the argocd CLI isn't found: {relogin}")))?;
     let mut cmd = crate::process::tokio_command(bin);
@@ -1059,6 +1153,9 @@ fn cli_message(stderr: &str) -> String {
 /// rotated the refresh token, which must then be kept. The pages read the servers again
 /// (without listing anything again).
 pub async fn renew(base: String, how: Renewer) -> Result<(), Failed> {
+    if matches!(how, Renewer::Cli(_)) && read_only_login() {
+        return Err(Failed::fatal(READ_ONLY_NOTE));
+    }
     {
         let mut all = renewals();
         match all.get(&base) {
@@ -1590,5 +1687,72 @@ mod tests {
             "The login to a has expired, and renewing it failed: the argocd CLI couldn't renew it (invalid session: \
              token is expired), x; Reconnect"
         );
+    }
+
+    /// With the read-only login switch on (#1247), nothing starts the argocd CLI or writes
+    /// under its config folder: not finding the CLI (`endpoints` then says the login expired),
+    /// a server's renewer, running it, a renewal, the token and refresh-token files. The same
+    /// fake CLI runs with the switch off, so the test sees it when it does.
+    #[tokio::test]
+    async fn the_read_only_login_never_runs_the_cli_nor_writes_its_config() {
+        use super::{Renewer, argocd_binary, may_write, refresh_path, renew, run_cli, switch_on, test_cli};
+        use crate::k8s::argo::api::{CliArgs, Endpoint};
+        use crate::k8s::argo::server::{Server, cli_config_path};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!("recouvrance-argocd-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ran = dir.join("ran");
+        let bin = dir.join("argocd");
+        std::fs::write(&bin, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        test_cli::binary(Some(bin.clone()));
+        let args = CliArgs { server: "127.0.0.1:9".into(), plaintext: true, ..CliArgs::default() };
+        let endpoint = Endpoint {
+            server: Server::parse("http://127.0.0.1:9/read-only-login-test").unwrap(),
+            cli_context: Some("lab".into()),
+            in_settings: false,
+            insecure: false,
+            login: Err("expired".into()),
+            on: true,
+            settings_token: false,
+            renewable: false,
+            cli: Some(args.clone()),
+            cli_renews: true,
+        };
+        let cli_file = cli_config_path();
+
+        // Off: the fake CLI is found and runs.
+        test_cli::read_only(false);
+        assert_eq!(argocd_binary(), Some(bin));
+        assert_eq!(endpoint.renewer(), Some(Renewer::Cli(args.clone())));
+        run_cli(&args).await.unwrap();
+        assert!(ran.exists(), "the fake argocd CLI didn't run: the test can't see it");
+        std::fs::remove_file(&ran).unwrap();
+        assert!(may_write(&cli_file).is_ok());
+
+        // On: none of them runs it or writes under its config folder.
+        test_cli::read_only(true);
+        assert_eq!(argocd_binary(), None, "the CLI is found to renew the login");
+        assert_eq!(endpoint.renewer(), None, "the login is renewed by running the CLI");
+        assert!(!endpoint.renews_itself());
+        let refused = run_cli(&args).await.unwrap_err();
+        assert!(refused.fatal && refused.why.contains("RECOUVRANCE_ARGO_READ_ONLY_LOGIN"), "{refused:?}");
+        let refused = renew(endpoint.server.base.clone(), Renewer::Cli(args.clone())).await.unwrap_err();
+        assert!(refused.fatal, "{refused:?}");
+        for path in [cli_file.clone(), cli_file.with_file_name("tokens"), cli_file.parent().unwrap().to_path_buf()] {
+            let e = may_write(&path).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{}", path.display());
+        }
+        // The app's own files are not the CLI's: they are still written.
+        assert!(may_write(&refresh_path()).is_ok());
+        assert!(!ran.exists(), "the argocd CLI ran with the read-only login on");
+
+        test_cli::read_only(false);
+        test_cli::binary(None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Only `1` turns the switch on.
+        assert!(switch_on(Some("1".as_ref())));
+        assert!(!switch_on(Some("0".as_ref())) && !switch_on(Some("".as_ref())) && !switch_on(None));
     }
 }
