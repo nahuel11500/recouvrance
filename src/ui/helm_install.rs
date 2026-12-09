@@ -1,11 +1,11 @@
 //! Install a Helm chart from the repositories configured in your `helm` CLI:
 //! search, pick a version, edit values, server dry run, install.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -165,7 +165,10 @@ impl HelmInstall {
                 let text = values.unwrap_or_else(|e| format!("# could not read the chart's values: {e}"));
                 this.values.update(cx, |s, cx| s.set_value(text, window, cx));
             } else if let Err(e) = values {
-                window.push_notification(Notification::error(format!("Could not read the chart's values: {e}")), cx);
+                window.push_notification(
+                    crate::ui::selectable::error(format!("Could not read the chart's values: {e}")),
+                    cx,
+                );
             }
             cx.notify();
         });
@@ -198,7 +201,7 @@ impl HelmInstall {
 
     fn run(&mut self, dry_run: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.args(cx, dry_run, "").is_none() {
-            window.push_notification(Notification::error("Pick a chart, a release name and a namespace"), cx);
+            window.push_notification(crate::ui::selectable::error("Pick a chart, a release name and a namespace"), cx);
             return;
         }
         // A fresh private directory, removed once helm is done: the values may hold secrets.
@@ -208,7 +211,7 @@ impl HelmInstall {
         {
             Ok(written) => written,
             Err(e) => {
-                window.push_notification(Notification::error(format!("Could not write values: {e}")), cx);
+                window.push_notification(crate::ui::selectable::error(format!("Could not write values: {e}")), cx);
                 return;
             }
         };
@@ -227,8 +230,8 @@ impl HelmInstall {
                     // Another chart is picked: only an install is worth telling about.
                     if !dry_run {
                         let note = match r {
-                            Ok(_) => Notification::success(format!("Release {release} installed")),
-                            Err(e) => Notification::error(format!("Release {release} not installed: {e:#}")),
+                            Ok(_) => crate::ui::selectable::success(format!("Release {release} installed")),
+                            Err(e) => crate::ui::selectable::error(format!("Release {release} not installed: {e:#}")),
                         };
                         window.push_notification(note, cx);
                     }
@@ -241,7 +244,7 @@ impl HelmInstall {
                         let summary: String =
                             if dry_run { out.split("\nMANIFEST:").next().unwrap_or(&out).to_string() } else { out };
                         if !dry_run {
-                            window.push_notification(Notification::success("Chart installed"), cx);
+                            window.push_notification(crate::ui::selectable::success("Chart installed"), cx);
                         }
                         this.output = Some((true, summary));
                     }
@@ -266,8 +269,8 @@ impl HelmInstall {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (guard, view) = (guard.clone(), view.clone());
             alert
-                .title("Install this chart?")
-                .description("Helm creates every object of the chart in the cluster.")
+                .title(selectable("Install this chart?"))
+                .description(selectable("Helm creates every object of the chart in the cluster."))
                 .child(crate::details::confirm_extras(&cmd, guard.as_ref(), cx))
                 .confirm_buttons("Install", false, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -322,12 +325,14 @@ impl Render for HelmInstall {
                 .p_2()
                 .text_sm()
                 .text_color(muted)
-                .child("Type a name and press Enter. Charts come from `helm repo list`.")
+                .child(selectable("Type a name and press Enter. Charts come from `helm repo list`."))
                 .into_any_element(),
-            None => div().p_2().text_sm().text_color(muted).child("Searching…").into_any_element(),
-            Some(Err(e)) => div().p_2().text_sm().text_color(theme.danger).child(e.clone()).into_any_element(),
+            None => div().p_2().text_sm().text_color(muted).child(selectable("Searching…")).into_any_element(),
+            Some(Err(e)) => {
+                div().p_2().text_sm().text_color(theme.danger).child(selectable(e.clone())).into_any_element()
+            }
             Some(Ok(charts)) if charts.is_empty() => {
-                div().p_2().text_sm().text_color(muted).child("No chart found").into_any_element()
+                div().p_2().text_sm().text_color(muted).child(selectable("No chart found")).into_any_element()
             }
             Some(Ok(charts)) => v_flex()
                 .id("charts")
@@ -349,12 +354,14 @@ impl Render for HelmInstall {
                         .child(
                             h_flex()
                                 .gap_2()
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(c.name.clone()))
+                                .child(
+                                    div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(c.name.clone())),
+                                )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(muted)
-                                        .child(format!("{} · app {}", c.version, c.app_version)),
+                                        .child(selectable(format!("{} · app {}", c.version, c.app_version))),
                                 ),
                         )
                         .child(
@@ -364,17 +371,17 @@ impl Render for HelmInstall {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .child(c.description.clone()),
+                                .child(selectable(c.description.clone())),
                         )
                 }))
                 .into_any_element(),
         };
         let form: AnyElement = match &self.chart {
-            None => div().p_6().text_color(muted).child("Pick a chart on the left.").into_any_element(),
+            None => div().p_6().text_color(muted).child(selectable("Pick a chart on the left.")).into_any_element(),
             Some(chart) => v_flex()
                 .size_full()
                 .gap_2()
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(chart.name.clone()))
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable(chart.name.clone())))
                 .child(
                     h_flex()
                         .gap_2()
@@ -382,21 +389,21 @@ impl Render for HelmInstall {
                             v_flex()
                                 .w(px(220.))
                                 .gap_0p5()
-                                .child(div().text_xs().text_color(muted).child("Release name"))
+                                .child(div().text_xs().text_color(muted).child(selectable("Release name")))
                                 .child(Input::new(&self.release).small()),
                         )
                         .child(
                             v_flex()
                                 .w(px(200.))
                                 .gap_0p5()
-                                .child(div().text_xs().text_color(muted).child("Namespace"))
+                                .child(div().text_xs().text_color(muted).child(selectable("Namespace")))
                                 .child(Input::new(&self.namespace).small()),
                         )
                         .child(
                             v_flex()
                                 .w(px(140.))
                                 .gap_0p5()
-                                .child(div().text_xs().text_color(muted).child("Version"))
+                                .child(div().text_xs().text_color(muted).child(selectable("Version")))
                                 .child(Input::new(&self.version).small()),
                         )
                         .child(div().pt_4().child(
@@ -409,9 +416,14 @@ impl Render for HelmInstall {
                         )),
                 )
                 .when(!self.versions.is_empty(), |d| {
-                    d.child(div().text_xs().text_color(muted).child(format!("Versions: {}", self.versions.join(", "))))
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(selectable(format!("Versions: {}", self.versions.join(", ")))),
+                    )
                 })
-                .child(div().text_xs().text_color(muted).child("Values (edit before installing)"))
+                .child(div().text_xs().text_color(muted).child(selectable("Values (edit before installing)")))
                 .child(
                     div()
                         .flex_1()
@@ -432,7 +444,7 @@ impl Render for HelmInstall {
                             .bg(if ok { theme.success.opacity(0.08) } else { theme.danger.opacity(0.08) })
                             .font_family(theme.mono_font_family.clone())
                             .text_xs()
-                            .child(text),
+                            .child(selectable(text)),
                     )
                 })
                 .child(

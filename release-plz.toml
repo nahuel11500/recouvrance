@@ -40,6 +40,8 @@ commit_preprocessors = [
   { pattern = '^refactor[^\n]*\(#724\)', replace = "fix(agents): usage_history works on nodes (#724)" },
   { pattern = '^refactor[^\n]*\(#726\)', replace = "fix(certs): expiry said as \"Expires in N days\" and \"Expired less than a day ago\" (#726)" },
   { pattern = '^refactor[^\n]*\(#740\)', replace = "fix(pods): ready containers counted as kubectl does, sidecars included (#740)" },
+  # 0.17.0: a chore, but users on Windows must be told.
+  { pattern = '^chore: drop Windows support \(#1170\)', replace = "chore: Windows is no longer supported: no Windows build, installer or updater; on Windows, run the Linux build under WSL2 (#1170)" },
 ]
 # The first parser that matches wins. Fixes for issues labelled `security` go under Security, at
 # the top of the release notes (the HTML comment sorts the group first; the body strips it): before
@@ -52,6 +54,8 @@ commit_parsers = [
   { message = '^docs: quote a doc comment so cargo doc builds again \(#155\)', skip = true },
   # 0.6.0: refactors with nothing new for users.
   { message = '^refactor[^\n]*\(#(710|712|714|716|720|722|730|732|734|738)\)', skip = true },
+  # A platform dropped, first in the release notes after Security.
+  { message = '^chore: Windows is no longer supported', group = "<!-- 1 -->removed" },
   { message = "^feat", group = "added" },
   { message = "^fix", group = "fixed" },
   { message = "^perf", group = "performance" },

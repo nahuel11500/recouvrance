@@ -56,7 +56,9 @@ impl DetailPanel {
                     .into_any_element()
             }
             (None, Some(err)) => error_box(err.clone(), cx).into_any_element(),
-            (None, None) => div().text_color(cx.theme().muted_foreground).child("Loading…").into_any_element(),
+            (None, None) => {
+                div().text_color(cx.theme().muted_foreground).child(selectable("Loading…")).into_any_element()
+            }
         }
     }
 
@@ -103,7 +105,7 @@ impl DetailPanel {
                 h_flex()
                     .gap_2()
                     .px_2()
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Files"))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(selectable("Files")))
                     .child(
                         Button::new("file-down")
                             .xsmall()
@@ -140,11 +142,11 @@ impl DetailPanel {
                 .px_2()
                 .text_xs()
                 .text_color(muted)
-                .child(if self.related.pods.is_empty() {
+                .child(selectable(if self.related.pods.is_empty() {
                     "Port forward: no pods behind this Service"
                 } else {
                     "Port forward: no ready pod"
-                })
+                }))
                 .into_any_element();
         };
         let pod_name = pod.pointer("/metadata/name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
@@ -256,8 +258,10 @@ impl DetailPanel {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let panel = panel.clone();
             alert
-                .title("Discard your YAML edits?")
-                .description("The YAML editor is reloaded to show this, which loses the changes you have not saved.")
+                .title(selectable("Discard your YAML edits?"))
+                .description(selectable(
+                    "The YAML editor is reloaded to show this, which loses the changes you have not saved.",
+                ))
                 .show_cancel(true)
                 .ok_text("Discard edits")
                 .ok_variant(component::button::ButtonVariant::Danger)
@@ -308,7 +312,7 @@ impl DetailPanel {
                         .gap_2()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Write mode: edit the YAML, then")
+                        .child(selectable("Write mode: edit the YAML, then"))
                         .child(
                             Button::new("apply-yaml")
                                 .xsmall()
@@ -346,7 +350,7 @@ impl DetailPanel {
     pub(super) fn render_events(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         match &self.events {
-            None => div().text_color(muted).child("Loading…").into_any_element(),
+            None => div().text_color(muted).child(selectable("Loading…")).into_any_element(),
             Some(Err(e)) => error_box(e.clone(), cx).into_any_element(),
             Some(Ok(events)) if events.is_empty() => v_flex()
                 .size_full()
@@ -390,7 +394,7 @@ impl DetailPanel {
             .gap_2()
             .px_2()
             .text_sm()
-            .child(div().text_color(muted).child(crate::plural::count(total, "event")))
+            .child(div().text_color(muted).child(selectable(crate::plural::count(total, "event"))))
             .when(warnings > 0, |d| {
                 d.child(
                     h_flex()
@@ -405,14 +409,14 @@ impl DetailPanel {
                         .border_color(if only { warning } else { warning.opacity(0.) })
                         .hover(|s| s.bg(warning.opacity(0.2)))
                         .child(Icon::new(Lucide::TriangleAlert).size_3p5().text_color(warning))
-                        .child(crate::plural::count(warnings, "warning"))
+                        .child(selectable(crate::plural::count(warnings, "warning")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.warnings_only = !this.warnings_only;
                             cx.notify();
                         })),
                 )
             })
-            .when(only, |d| d.child(div().text_color(muted).child("shown alone")))
+            .when(only, |d| d.child(div().text_color(muted).child(selectable("shown alone"))))
     }
 }
 
@@ -422,7 +426,14 @@ fn is_warning(e: &k8s::EventLine) -> bool {
 
 /// A tab's count: a small number on a tint of its color.
 fn count_badge(n: usize, color: Hsla) -> impl IntoElement {
-    div().ml_1p5().px_1p5().rounded_full().text_xs().bg(color.opacity(0.15)).text_color(color).child(n.to_string())
+    div()
+        .ml_1p5()
+        .px_1p5()
+        .rounded_full()
+        .text_xs()
+        .bg(color.opacity(0.15))
+        .text_color(color)
+        .child(selectable(n.to_string()))
 }
 
 /// One event: what happened and who said so, the message, then when and how often.
@@ -648,7 +659,11 @@ impl Render for DetailPanel {
                                 // Sidecars, init and debug containers say what they are.
                                 match kind.and_then(k8s::ContainerKind::tag) {
                                     Some(tag) => tab.suffix(
-                                        div().ml_1p5().text_xs().text_color(cx.theme().muted_foreground).child(tag),
+                                        div()
+                                            .ml_1p5()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(selectable(tag)),
                                     ),
                                     None => tab,
                                 }
@@ -725,7 +740,7 @@ pub(crate) fn heading_path(context: &str, kind: &str, cx: &App) -> Div {
         .text_xs()
         .text_color(theme.muted_foreground)
         .child(selectable(context.to_string()))
-        .child("·")
+        .child(selectable("·"))
         .child(div().text_color(theme.blue).child(selectable(kind.to_string())))
 }
 

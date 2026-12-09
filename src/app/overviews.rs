@@ -3,7 +3,6 @@
 //! opener and one builder for all of them, used by the sidebar, the palette and F5 alike.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{AppView, Route};
@@ -195,7 +194,7 @@ impl AppView {
                 self.apply_route(cx);
             }
         }
-        window.push_notification(Notification::info("Refreshed"), cx);
+        window.push_notification(crate::ui::selectable::info("Refreshed"), cx);
     }
 }
 

@@ -1,6 +1,7 @@
 //! The cluster overview's Upgrade check tab: for each cluster, what needs action before it
 //! moves to a newer minor version (`crate::upgrade`), most urgent first.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -111,12 +112,21 @@ impl UpgradeView {
                 h_flex()
                     .gap_2()
                     .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(color))
-                    .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).child(f.title.clone()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(f.area.label())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(selectable(f.title.clone())),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(f.area.label()))),
             )
-            .child(div().pl_4().text_sm().child(f.action.clone()))
+            .child(div().pl_4().text_sm().child(selectable(f.action.clone())))
             .children(
-                f.details.iter().map(|d| div().pl_4().text_xs().text_color(theme.muted_foreground).child(d.clone())),
+                f.details
+                    .iter()
+                    .map(|d| div().pl_4().text_xs().text_color(theme.muted_foreground).child(selectable(d.clone()))),
             )
             .children(f.objects.iter().take(SHOWN_OBJECTS).enumerate().map(|(oi, o)| {
                 let ev = OpenObject {
@@ -131,7 +141,14 @@ impl UpgradeView {
                     .pl_4()
                     .gap_2()
                     .text_sm()
-                    .child(div().w(px(200.)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(kind))
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(selectable(kind)),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("upgrade-object-{ci}-{fi}-{oi}")))
@@ -140,7 +157,7 @@ impl UpgradeView {
                             .cursor_pointer()
                             .hover(Styled::underline)
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ev.clone())))
-                            .child(o.path()),
+                            .child(selectable(o.path())),
                     )
                     .child(
                         div()
@@ -151,11 +168,17 @@ impl UpgradeView {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .child(o.note.clone()),
+                            .child(selectable(o.note.clone())),
                     )
             }))
             .when(more > 0, |d| {
-                d.child(div().pl_4().text_xs().text_color(theme.muted_foreground).child(format!("+{more} more")))
+                d.child(
+                    div()
+                        .pl_4()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(selectable(format!("+{more} more"))),
+                )
             })
     }
 
@@ -169,8 +192,8 @@ impl UpgradeView {
         let header = h_flex()
             .gap_2()
             .items_center()
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(check.context.clone()))
-            .child(div().text_sm().text_color(theme.muted_foreground).child(current))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable(check.context.clone())))
+            .child(div().text_sm().text_color(theme.muted_foreground).child(selectable(current)))
             .child(
                 Button::new(("upgrade-older", ci))
                     .xsmall()
@@ -180,7 +203,7 @@ impl UpgradeView {
                     .disabled(at_lowest || !idle)
                     .on_click(cx.listener(move |this, _, _, cx| this.step_target(ci, -1, cx))),
             )
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(target))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(target)))
             .child(
                 Button::new(("upgrade-newer", ci))
                     .xsmall()
@@ -204,9 +227,11 @@ impl UpgradeView {
             None => div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Checking API versions in use, Helm releases, node versions, disruption budgets and add-ons…")
+                .child(selectable(
+                    "Checking API versions in use, Helm releases, node versions, disruption budgets and add-ons…",
+                ))
                 .into_any_element(),
-            Some(Err(e)) => div().text_sm().text_color(theme.danger).child(e.clone()).into_any_element(),
+            Some(Err(e)) => div().text_sm().text_color(theme.danger).child(selectable(e.clone())).into_any_element(),
             Some(Ok(report)) => {
                 let count = |s: Severity| report.findings.iter().filter(|f| f.severity == s).count();
                 let pill = |n: usize, label: &str, color: Hsla| {
@@ -216,8 +241,8 @@ impl UpgradeView {
                         .py_1()
                         .rounded_md()
                         .bg(color.opacity(0.1))
-                        .child(div().font_weight(FontWeight::BOLD).text_color(color).child(n.to_string()))
-                        .child(div().text_sm().child(label.to_string()))
+                        .child(div().font_weight(FontWeight::BOLD).text_color(color).child(selectable(n.to_string())))
+                        .child(div().text_sm().child(selectable(label.to_string())))
                 };
                 v_flex()
                     .gap_2()
@@ -228,7 +253,12 @@ impl UpgradeView {
                             .child(pill(count(Severity::Warning), "warnings", theme.warning))
                             .child(pill(count(Severity::Info), "to check", theme.muted_foreground)),
                     )
-                    .children(report.skipped.iter().map(|s| div().text_sm().text_color(theme.danger).child(s.clone())))
+                    .children(
+                        report
+                            .skipped
+                            .iter()
+                            .map(|s| div().text_sm().text_color(theme.danger).child(selectable(s.clone()))),
+                    )
                     .when(report.findings.is_empty(), |d| {
                         if report.skipped.is_empty() {
                             d.child(
@@ -236,14 +266,14 @@ impl UpgradeView {
                                     .gap_2()
                                     .text_color(theme.success)
                                     .child(Icon::new(Lucide::CircleCheck))
-                                    .child(format!("Nothing to do found for 1.{}.", report.target)),
+                                    .child(selectable(format!("Nothing to do found for 1.{}.", report.target))),
                             )
                         } else {
                             d.child(
                                 div()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
-                                    .child("Nothing to do found in what could be read."),
+                                    .child(selectable("Nothing to do found in what could be read.")),
                             )
                         }
                     })

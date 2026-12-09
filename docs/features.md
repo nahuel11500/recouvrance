@@ -103,7 +103,8 @@
   cert-manager Certificate); a ServiceAccount's Secrets, pods and workloads; a PVC's volume,
   StorageClass and pods; an Ingress's or HTTPRoute's Services with the pods behind them, TLS
   Secrets, class or Gateways; an HPA's or VPA's target; a binding's role and ServiceAccounts; a
-  node's pods. An operator's custom resource also shows the operator's other resources naming it
+  node's pods (counted as `kubectl describe node` does, without the finished ones, which are
+  folded under the table). An operator's custom resource also shows the operator's other resources naming it
   in their spec (a CloudNativePG Cluster's Backups, ScheduledBackups, Poolers and Databases by
   known rules; a generic rule for `cluster`, `clusterName` and `…Ref` fields, where the field
   says the kind: `clusterRef` a `…Cluster`, `issuerRef` an Issuer, a written `kind` first) and,
@@ -339,8 +340,7 @@
   the same), production first; per
   project, the version each type runs of the product's images (the tag most of its
   environments run, `prod 1.4.2 · preprod 1.5.0-rc.1 · staging main-77b324b`) and the
-  environments on another tag, named (components on the same tags everywhere on one line), each
-  tag's commit title beside it when the git host says it (see *Versions* below); and
+  environments on another tag, named (components on the same tags everywhere on one line); and
   the last operation of each environment (when, the Application, the
   result, who started it, the revision). Review environments of other people (the type
   `review` whose name doesn't hold the login of the Argo CD token as a word) are left out
@@ -439,13 +439,12 @@
   what it shares with its project. The version is the tag's date-or-semver-looking prefix
   (`v26-11-31-<sha>-chrome` reads `v26.11.31`), else a branch's build and its commit
   (`master-<sha>` reads `master-1a2b3c4d`); the whole references on hover, copied by a click.
-  On the environment types Settings → Argo CD says (the production ones by default), each
-  image's tags are read from its registry (`/v2/<repository>/tags/list`, with the credentials
-  of the Docker config, `~/.docker/config.json` and its credential helpers, and the registry's
-  token flow; no credentials, no check), compared as numbers (`v26.11.9` < `v26.11.32`): when
-  a newer release tag exists the chip turns red, `api v26.11.22 → v26.11.23`, its tooltip
-  saying when it was published. Each answer is kept 5 minutes; when the registry can't be
-  read, the last answer stays and the tooltip says so. One line under the chips: who released
+  When git asks for another version than the one running (the target state Argo CD renders of
+  its managed resources), the chip says it: `● Out of sync`, `git asks for v26.11.23`. The
+  card, like the rest of the Argo CD pages, reads only Argo CD's API (its Applications,
+  resource tree, managed resources, history, revision metadata and manifests at a revision):
+  no image registry, Docker login or git host is asked, so a newer tag that git doesn't ask
+  for yet isn't shown. One line under the chips: who released
   it and when, and the previous release (`previous: api v26.11.21`): the last deployment of
   the history whose product versions differ, read from the images its sources pin, else from
   the manifests Argo CD renders at its revision (a sync of unrelated git changes, with the same
@@ -466,12 +465,16 @@
   the tree holds only live objects); each row its status, its name whole (a click opens it on the
   context that reaches its cluster), its kind, its pods in trouble and for how long on one line,
   its *why* on hover; the first 6, then *+N more ↗* (every one in a dialog). Its foot counts the
-  pods and those in trouble, and *all pods ↗* lists them in a dialog (the worst first, with *Open
-  the namespace* on the context that reaches it). *Ask the assistant*
-  (the header's, for them all, or a row's, for one) opens the assistant on a question naming the
-  environment, the Application, its destination cluster and namespace, the context that reaches
-  it and each problem with its why, asking for the cause, the evidence and the fix without
-  changing anything; with no assistant set up the button is off and says so. One line *Nothing
+  pods and those in trouble, and *all pods ↗* lists them in a dialog (the worst first, a click on
+  one opening its pod page, its events and logs there, and *Open the namespace*, on the context
+  that reaches its cluster). *Ask the Assistant*
+  (the Problems header's, the Sync card's when an Application of the environment is Degraded,
+  OutOfSync or Missing, its last sync failed or a sync is stuck past 10 minutes, or a problem
+  row's, that one first) opens the assistant as a pod's *Investigate* does, on a question naming
+  the environment, the Application shown, its destination cluster and namespace, the context that
+  reaches it, each Application with its health, sync and last operation's phase and message, and
+  each problem with its why, asking for the cause, the evidence and the fix without changing
+  anything; with no assistant set up the button is off and says so. One line *Nothing
   wrong.* is said only from the tree or of a Healthy Application; from a status without
   health per resource (Argo CD 3) it says *Problems unknown* and why.
   *Last sync*: phase, message, duration, who, when and its steps (each resource's result and a

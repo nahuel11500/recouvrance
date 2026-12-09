@@ -7,7 +7,6 @@
 //! context that isn't connected adds that context to those connected, then picks it.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{AppView, Route};
@@ -105,7 +104,7 @@ impl AppView {
     ) {
         let title = favorite.title();
         let warn = |text: String, window: &mut Window, cx: &mut Context<Self>| {
-            window.push_notification(Notification::warning(text), cx);
+            window.push_notification(crate::ui::selectable::warning(text), cx);
         };
         let standing = self.favorite_standings(std::slice::from_ref(&favorite), cx)[0];
         if let Favorite::Application(app) = favorite {
@@ -202,14 +201,14 @@ impl AppView {
             match on.as_slice() {
                 [one] => open(this, one.clone(), &app, window, cx),
                 [] => window.push_notification(
-                    Notification::warning(format!(
+                    crate::ui::selectable::warning(format!(
                         "{}: not found on a connected Argo CD (Settings → Argo CD); the favorite is kept",
                         app.name
                     )),
                     cx,
                 ),
                 _ => window.push_notification(
-                    Notification::warning(format!(
+                    crate::ui::selectable::warning(format!(
                         "{}: several connected Argo CD servers have it; open it from the Argo CD page",
                         app.name
                     )),
@@ -232,7 +231,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.push_notification(Notification::info(format!("Connecting to {context}…")), cx);
+        window.push_notification(crate::ui::selectable::info(format!("Connecting to {context}…")), cx);
         let asker = self.route().page();
         let on = context.clone();
         let work = async move {
@@ -257,7 +256,7 @@ impl AppView {
         self.context_open.spawn_in(window, cx, work, move |this, opened, window, cx| match opened {
             Ok((client, obj)) if this.route().page() == asker => this.show_detail_on(context, client, obj, window, cx),
             Ok(_) => {}
-            Err(e) => window.push_notification(Notification::error(e), cx),
+            Err(e) => window.push_notification(crate::ui::selectable::error(e), cx),
         });
     }
 
@@ -285,7 +284,7 @@ impl AppView {
             let what = favorite.title();
             self.favorites.update(cx, |f, cx| f.toggle(favorite, cx));
             let text = if on { format!("{what} added to favorites") } else { format!("{what} removed from favorites") };
-            window.push_notification(Notification::info(text), cx);
+            window.push_notification(crate::ui::selectable::info(text), cx);
             return;
         }
         let Some(ns) = self.namespace.clone().filter(|_| on_list) else {
@@ -294,7 +293,7 @@ impl AppView {
             } else {
                 "Nothing to star here: open an object, or star a row with its star"
             };
-            window.push_notification(Notification::info(text), cx);
+            window.push_notification(crate::ui::selectable::info(text), cx);
             return;
         };
         let contexts = self.ns_picker.read(cx).contexts.clone();
@@ -304,7 +303,7 @@ impl AppView {
             .any(|context| favorites.has(&Favorite::Namespace(FavNamespace { context, namespace: ns.clone() })));
         self.ns_picker.update(cx, |p, cx| p.toggle_favorite(&ns, cx));
         let text = if on { format!("{ns} added to favorites") } else { format!("{ns} removed from favorites") };
-        window.push_notification(Notification::info(text), cx);
+        window.push_notification(crate::ui::selectable::info(text), cx);
     }
 
     /// The selected row of the list as a favorite.

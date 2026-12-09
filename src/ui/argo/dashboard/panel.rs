@@ -138,7 +138,7 @@ impl ArgoView {
             window.open_dialog(cx, move |dialog, _, cx| {
                 let body = view.update(cx, |this, cx| this.panel_body(cx)).unwrap_or_else(|_| div().into_any_element());
                 let close = view.clone();
-                dialog.title("Events & logs").w(px(WIDTH)).child(body).on_close(move |_, _, cx| {
+                dialog.title(selectable("Events & logs")).w(px(WIDTH)).child(body).on_close(move |_, _, cx| {
                     let _ = close.update(cx, Self::close_panel);
                 })
             });
@@ -147,9 +147,11 @@ impl ArgoView {
         window.open_sheet(cx, move |sheet, _, cx| {
             let body = view.update(cx, |this, cx| this.panel_body(cx)).unwrap_or_else(|_| div().into_any_element());
             let close = view.clone();
-            sheet.size(px(WIDTH)).overlay(false).title("Events & logs").child(body).on_close(move |_, _, cx| {
-                let _ = close.update(cx, Self::close_panel);
-            })
+            sheet.size(px(WIDTH)).overlay(false).title(selectable("Events & logs")).child(body).on_close(
+                move |_, _, cx| {
+                    let _ = close.update(cx, Self::close_panel);
+                },
+            )
         });
     }
 
@@ -170,9 +172,14 @@ impl ArgoView {
             return div().into_any_element();
         };
         let heading = |text: &str| {
-            div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(text.to_uppercase())
+            div()
+                .pt_2()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(muted)
+                .child(selectable(text.to_uppercase()))
         };
-        let note = |text: String| div().text_sm().text_color(muted).child(text);
+        let note = |text: String| div().text_sm().text_color(muted).child(selectable(text));
         let problems = v_flex().gap_1().children(p.problems.iter().map(|(status, tone, why)| {
             let color = tone.color(cx);
             v_flex()
@@ -187,7 +194,7 @@ impl ArgoView {
                             Icon::new(if *tone == Tone::Bad { Lucide::CircleX } else { Lucide::TriangleAlert })
                                 .size_3p5(),
                         )
-                        .child(status.clone()),
+                        .child(selectable(status.clone())),
                 )
                 .children(why.clone().map(|w| div().text_xs().text_color(color).child(selectable(w))))
         }));
@@ -213,11 +220,11 @@ impl ArgoView {
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if warn { theme.warning } else { theme.foreground })
-                                .child(e.reason.clone()),
+                                .child(selectable(e.reason.clone())),
                         )
                         .child(div().flex_1().min_w_0().child(selectable(e.message.clone())))
-                        .child(div().flex_none().text_color(muted).child(format!("×{}", e.count.max(1))))
-                        .child(div().w(px(60.)).flex_none().text_color(muted).child(e.age.clone()))
+                        .child(div().flex_none().text_color(muted).child(selectable(format!("×{}", e.count.max(1)))))
+                        .child(div().w(px(60.)).flex_none().text_color(muted).child(selectable(e.age.clone())))
                 }))
                 .into_any_element(),
         };
@@ -245,7 +252,12 @@ impl ArgoView {
             .gap_2()
             .child(
                 v_flex()
-                    .child(div().text_xs().text_color(muted).child(format!("{} · {}", p.res.kind, p.res.namespace)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(selectable(format!("{} · {}", p.res.kind, p.res.namespace))),
+                    )
                     .child(div().text_lg().font_weight(FontWeight::BOLD).child(selectable(p.res.name.clone()))),
             )
             .when(!p.problems.is_empty(), |v| v.child(problems))

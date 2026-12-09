@@ -15,13 +15,13 @@
 //! palette. While a dialog is open, their buttons are also drawn above it (its backdrop
 //! would otherwise take their clicks): an open dialog doesn't keep a request from an answer.
 
+use crate::ui::selectable::selectable;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -235,7 +235,7 @@ impl ApprovalStrip {
             && self.hub.approval_pending(a.id)
             && let Err(e) = self.hub.update_agent(&a.agent_id, |agent| agent.policy.rules.push(rule))
         {
-            window.push_notification(Notification::error(format!("Rule not saved: {e:#}")), cx);
+            window.push_notification(crate::ui::selectable::error(format!("Rule not saved: {e:#}")), cx);
         }
         (self.answer)(&self.hub, a.id, choice != Choice::Deny);
     }
@@ -282,11 +282,11 @@ impl Render for ApprovalStrip {
                             .whitespace_nowrap()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(if waiting {
+                            .child(selectable(if waiting {
                                 super::chrome::refused_in(a.time_left(Instant::now()))
                             } else {
                                 "no longer waiting".into()
-                            }),
+                            })),
                     )
                     .child(button("deny", "Deny", Choice::Deny))
                     .child(button("approve", "Approve", Choice::Approve));
@@ -337,7 +337,7 @@ impl Render for ApprovalStrip {
                             .flex_1()
                             .min_w_0()
                             .text_sm()
-                            .child(format!("{} wants to run {}: ", a.agent, a.tool))
+                            .child(selectable(format!("{} wants to run {}: ", a.agent, a.tool)))
                             // Patches and manifests are shown whole: what is approved is what runs.
                             // What the call will change comes right under the request, a
                             // manifest's YAML after.
@@ -350,7 +350,7 @@ impl Render for ApprovalStrip {
                                     .gap_1()
                                     .font_family(theme.mono_font_family.clone())
                                     .text_xs()
-                                    .child(a.summary.clone())
+                                    .child(selectable(a.summary.clone()))
                                     .when_some(a.preview.as_ref(), |d, p| d.child(crate::details::preview_block(p, cx)))
                                     .when_some(a.detail.clone(), ParentElement::child),
                             ),

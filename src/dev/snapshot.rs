@@ -207,7 +207,7 @@ pub fn run(path: &str, wait: Duration) -> Result<()> {
         cx.update_window(window.into(), |_, window, cx| app_view.update(cx, |a, cx| a.demo_act(act, window, cx)))?;
         pump(&mut cx, Duration::from_secs(2));
     }
-    // RECOUVRANCE_INPUT="click:x,y;dblclick:x,y;drag:x1,y1,x2,y2;selected:;scroll:x,y,dy;key:down;key:enter;wait;shot:f.png" drives real input events.
+    // RECOUVRANCE_INPUT="click:x,y;dblclick:x,y;move:x,y;drag:x1,y1,x2,y2;selected:;scroll:x,y,dy;key:down;key:enter;wait;shot:f.png" drives real input events.
     if let Ok(script) = std::env::var("RECOUVRANCE_INPUT") {
         for step in script.split(';') {
             let input = match step.split_once(':') {
@@ -245,6 +245,15 @@ pub fn run(path: &str, wait: Duration) -> Result<()> {
                         position: point(px(x), px(y)),
                         delta: ScrollDelta::Pixels(point(px(0.), px(-dy))),
                         ..Default::default()
+                    })]
+                }
+                // `move:x,y`: the pointer goes there, no button down (a tooltip shows).
+                Some(("move", at)) => {
+                    let (x, y) = at.split_once(',').unwrap_or(("0", "0"));
+                    vec![PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(x.parse().unwrap_or(0.)), px(y.parse().unwrap_or(0.))),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
                     })]
                 }
                 Some(("drag", at)) => {

@@ -239,8 +239,8 @@ impl ArgoView {
                     .label("Back")
                     .on_click(cx.listener(|this, _, _, cx| this.close_journal(cx))),
             )
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Sync journal"))
-            .child(div().text_sm().text_color(muted).child(count))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable("Sync journal")))
+            .child(div().text_sm().text_color(muted).child(selectable(count)))
             .child(div().flex_1())
             .child(
                 Button::new("argo-journal-again")
@@ -282,35 +282,35 @@ impl ArgoView {
         let more = kept.len().saturating_sub(SHOWN);
         let body = v_flex()
             .gap_1()
-            .child(div().text_xs().text_color(muted).child(format!(
+            .child(div().text_xs().text_color(muted).child(selectable(format!(
                 "Every Argo CD operation the app has seen, kept on this machine for {} days (50 MB at most): its steps \
                  stay here after Argo CD's own history has dropped them.",
                 journal::KEEP_DAYS
-            )))
+            ))))
             .children(error.map(|e| div().text_sm().text_color(theme.danger).child(selectable(e))))
             .when(loaded.bad > 0, |v| {
-                v.child(div().text_xs().text_color(theme.warning).child(format!(
+                v.child(div().text_xs().text_color(theme.warning).child(selectable(format!(
                     "{} of the journal could not be read and {} skipped.",
                     crate::plural::count(loaded.bad, "line"),
                     crate::plural::pick(loaded.bad, "was", "were")
-                )))
+                ))))
             })
-            .when(j.loaded.is_none(), |v| v.child(div().text_sm().text_color(muted).child("Reading the journal…")))
+            .when(j.loaded.is_none(), |v| {
+                v.child(div().text_sm().text_color(muted).child(selectable("Reading the journal…")))
+            })
             .when(j.loaded.is_some() && kept.is_empty(), |v| {
-                v.child(div().text_sm().text_color(muted).child(if loaded.ops.is_empty() {
+                v.child(div().text_sm().text_color(muted).child(selectable(if loaded.ops.is_empty() {
                     "No operation seen yet."
                 } else {
                     "No operation matches the filters."
-                }))
+                })))
             })
             .children(kept.iter().take(SHOWN).enumerate().map(|(i, op)| self.journal_row(j, i, op, now, cx)))
             .when(more > 0, |v| {
-                v.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!("… {} more: narrow the filters", crate::plural::count(more, "operation"))),
-                )
+                v.child(div().text_xs().text_color(muted).child(selectable(format!(
+                    "… {} more: narrow the filters",
+                    crate::plural::count(more, "operation")
+                ))))
             });
         v_flex()
             .size_full()
@@ -357,10 +357,14 @@ impl ArgoView {
                     .gap_2()
                     .cursor_pointer()
                     .on_click(toggle)
-                    .child(div().text_xs().text_color(muted).child(if summary.is_some() { "▾" } else { "▸" }))
+                    .child(div().text_xs().text_color(muted).child(selectable(if summary.is_some() {
+                        "▾"
+                    } else {
+                        "▸"
+                    })))
                     .child(div().size(px(7.)).flex_none().rounded_full().bg(tone.color(cx)))
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(r.name.clone()))
-                    .child(div().text_sm().text_color(tone.color(cx)).child(r.phase.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(r.name.clone())))
+                    .child(div().text_sm().text_color(tone.color(cx)).child(selectable(r.phase.clone())))
                     .child(
                         div()
                             .flex_1()
@@ -370,7 +374,7 @@ impl ArgoView {
                             .whitespace_nowrap()
                             .text_xs()
                             .text_color(muted)
-                            .child(facts(op, now).join(" · ")),
+                            .child(selectable(facts(op, now).join(" · "))),
                     ),
             )
             .when_some(summary, |v, summary| {
@@ -405,7 +409,7 @@ impl ArgoView {
                             v.child(div().text_sm().text_color(tone.color(cx)).child(selectable(r.message.clone())))
                         })
                         .when(r.resources.is_empty(), |v| {
-                            v.child(div().text_xs().text_color(muted).child("No step recorded."))
+                            v.child(div().text_xs().text_color(muted).child(selectable("No step recorded.")))
                         })
                         .when(!r.resources.is_empty(), |v| v.child(self.steps_view(&of, steps_toggle, now, cx))),
                 )
@@ -426,7 +430,12 @@ impl ArgoView {
         let muted = theme.muted_foreground;
         let sum = o.summary;
         let heading = |phase: &str| {
-            div().pt_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(phase.to_string())
+            div()
+                .pt_1()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
+                .child(selectable(phase.to_string()))
         };
         let more = |n: usize| {
             (n > 0).then(|| {
@@ -434,7 +443,7 @@ impl ArgoView {
                     .pl_2()
                     .text_xs()
                     .text_color(muted)
-                    .child(format!("… {} more: filter the steps", crate::plural::count(n, "step")))
+                    .child(selectable(format!("… {} more: filter the steps", crate::plural::count(n, "step"))))
             })
         };
         if !o.query.trim().is_empty() {
@@ -442,12 +451,10 @@ impl ArgoView {
             let kept: usize = groups.iter().map(|g| g.steps.len()).sum();
             return v_flex()
                 .gap_0p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!("{kept} of {} match the filter", crate::plural::count(sum.total, "step"))),
-                )
+                .child(div().text_xs().text_color(muted).child(selectable(format!(
+                    "{kept} of {} match the filter",
+                    crate::plural::count(sum.total, "step")
+                ))))
                 .children(groups.into_iter().map(|g| {
                     v_flex()
                         .when(sum.phased, |v| v.child(heading(&g.phase)))
@@ -468,7 +475,7 @@ impl ArgoView {
                 .cursor_pointer()
                 .hover(Styled::underline)
                 .on_click(cx.listener(move |this, _, _, cx| t(this, what.clone(), cx)))
-                .child(format!("{} {}", if open { "▾" } else { "▸" }, f.line()));
+                .child(selectable(format!("{} {}", if open { "▾" } else { "▸" }, f.line())));
             let kinds = open.then(|| {
                 v_flex().pl_3().children(f.kinds.iter().map(|k| {
                     let key = format!("{}:{}", f.what, k.kind);
@@ -483,11 +490,11 @@ impl ArgoView {
                                 .cursor_pointer()
                                 .hover(Styled::underline)
                                 .on_click(cx.listener(move |this, _, _, cx| t(this, key.clone(), cx)))
-                                .child(format!(
+                                .child(selectable(format!(
                                     "{} {}",
                                     if open { "▾" } else { "▸" },
                                     steps::kind_count(k.steps.len(), &k.kind)
-                                )),
+                                ))),
                         )
                         .when(open, |v| {
                             v.children(k.steps.iter().take(STEPS_SHOWN).map(|&i| self.step_line(o, i, false, now, cx)))
@@ -501,7 +508,7 @@ impl ArgoView {
         let single = sum.cause.len() == 1 && !sum.phased;
         v_flex()
             .gap_0p5()
-            .children(progress.map(|p| div().text_xs().text_color(theme.warning).child(p)))
+            .children(progress.map(|p| div().text_xs().text_color(theme.warning).child(selectable(p))))
             .children(sum.cause.iter().map(|g| {
                 v_flex()
                     .gap_0p5()
@@ -537,7 +544,9 @@ impl ArgoView {
                     .text_xs()
                     .child(chip(steps::result_text(s), steps::tone(s), cx))
                     .child(div().min_w_0().overflow_hidden().child(selectable(s.label())))
-                    .when(!tags.is_empty(), |h| h.child(div().flex_none().text_color(muted).child(tags.join(" · "))))
+                    .when(!tags.is_empty(), |h| {
+                        h.child(div().flex_none().text_color(muted).child(selectable(tags.join(" · "))))
+                    })
                     .when_some(message.clone().filter(|_| !whole), |h, m| {
                         h.child(
                             div()
@@ -547,7 +556,7 @@ impl ArgoView {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_color(muted)
-                                .child(m),
+                                .child(selectable(m)),
                         )
                     }),
             )

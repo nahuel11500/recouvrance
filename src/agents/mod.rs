@@ -2,6 +2,7 @@
 //! RBAC-like rules (effect × verbs × resources × namespaces × contexts × names),
 //! a tester for those rules, and what each agent did.
 
+use crate::ui::selectable::selectable;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -16,16 +17,18 @@ use gpui_kit::*;
 use crate::assistant::ClaudeCodeEntry;
 use crate::k8s;
 use crate::latest::Latest;
-use crate::mcp::{Agent, Hub, Mode, Policy, Rule, Verb, any_glob, grants_write, is_protected_selector};
+use crate::mcp::{Agent, Hub, Mode, Policy, Rule, Verb, grants_write};
 
 mod activity;
 mod clients;
 mod code;
 mod detail;
+mod matches;
 mod rules;
 
 use activity::Activity;
 use clients::Client;
+use matches::{Lookups, RulePreview};
 
 pub struct AgentsView {
     /// Show every agent's activity instead of one agent's settings.
@@ -40,6 +43,11 @@ pub struct AgentsView {
     /// Where Argo CD itself is: its servers' names and the contexts it was read on (hubs).
     /// A rule on Argo CD's Applications naming one decides nothing now: it is flagged.
     argo_homes: Vec<String>,
+    /// What the rule editor's previews match against, besides the contexts: each context's
+    /// namespaces and kinds as the app has them, and the ones read here once.
+    lookups: Lookups,
+    /// The rule previews shown whole: (rule, which).
+    expanded_previews: std::collections::HashSet<(usize, rules::Which)>,
     selected: Option<String>,
     /// The last token made (a new agent, or "New token") and its agent's id. Tokens are kept
     /// hashed, so besides the main agent's (saved for the assistant) it is the only one a
@@ -86,6 +94,8 @@ struct Editor {
     shown: Vec<Rule>,
     /// An edit was refused: the inputs show text that isn't in force, so they are rebuilt.
     stale: bool,
+    /// Each rule's preview, worked out when it or what it is matched against changed.
+    previews: Vec<RulePreview>,
     max_lines: Entity<InputState>,
     max_rows: Entity<InputState>,
     exec_timeout: Entity<InputState>,
@@ -193,6 +203,8 @@ impl AgentsView {
             protected: Vec::new(),
             contexts_error: None,
             argo_homes: Vec::new(),
+            lookups: Lookups::default(),
+            expanded_previews: Default::default(),
             selected: None,
             fresh_token: None,
             connect_client: None,
@@ -204,6 +216,7 @@ impl AgentsView {
             _subs: subs,
         };
         this.refresh_contexts();
+        this.follow_namespace_feeds(cx);
         if let Some(id) = selected {
             this.select(id, window, cx);
         }
@@ -333,17 +346,20 @@ impl AgentsView {
         limit(&max_rows, |p, n| p.max_rows = n, &mut subs, window, cx);
         limit(&exec_timeout, |p, n| p.exec_timeout = n, &mut subs, window, cx);
         limit(&rate, |p, n| p.max_calls_per_minute = n, &mut subs, window, cx);
-        self.editor = Some(Editor {
+        let editor = Some(Editor {
             agent_id: agent.id.clone(),
             rules,
             shown: p.rules.clone(),
             stale: false,
+            previews: Vec::new(),
             max_lines,
             max_rows,
             exec_timeout,
             rate,
             _subs: subs,
         });
+        self.editor = editor;
+        self.refresh_previews();
     }
 
     fn update(&mut self, f: impl FnOnce(&mut Agent), cx: &mut Context<Self>) {
@@ -356,6 +372,7 @@ impl AgentsView {
                 e.stale |= !saved;
             }
         }
+        self.refresh_previews();
         cx.notify();
     }
 
@@ -395,18 +412,15 @@ impl AgentsView {
             Err(e) => self.contexts_error = Some(format!("{e:#}")),
         }
         self.argo_homes = argo_homes();
+        // Accessible namespaces may have been set in Settings since.
+        self.lookups.version += 1;
+        self.refresh_previews();
     }
 
     /// Contexts in kubeconfig a rule covers: those its patterns match, and the protected ones
     /// for `@protected` in an Ask or Deny rule.
     fn matched_contexts(&self, rule: &Rule) -> Vec<String> {
-        let protected = rule.effect != Mode::Allow && rule.contexts.iter().any(|p| is_protected_selector(p));
-        let globs: Vec<String> = rule.contexts.iter().filter(|p| !is_protected_selector(p)).cloned().collect();
-        self.contexts
-            .iter()
-            .filter(|c| any_glob(&globs, c) || (protected && self.protected.contains(*c)))
-            .cloned()
-            .collect()
+        recouvrance_rules::preview::contexts(rule, &self.contexts, &self.protected).into_iter().cloned().collect()
     }
 
     /// The rules as they decide an agent's calls now: `@protected` resolved with the
@@ -497,14 +511,14 @@ impl AgentsView {
             .gap_3()
             .border_b_1()
             .border_color(theme.border)
-            .child(div().text_lg().font_weight(FontWeight::BOLD).child("Agents"))
+            .child(div().text_lg().font_weight(FontWeight::BOLD).child(selectable("Agents")))
             .child(
                 h_flex()
                     .gap_1p5()
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(div().size_2().rounded_full().bg(status_color))
-                    .child(status_text),
+                    .child(selectable(status_text)),
             )
             .child(div().flex_1())
             .child({
@@ -522,27 +536,27 @@ impl AgentsView {
                     .tooltip("Register Recouvrance's MCP server in Claude Code again, with the token Recouvrance keeps for it")
                     .on_click(cx.listener(|this, _, _, cx| this.connect_claude(cx)));
                 match &self.claude_connected {
-                    _ if !installed => div().text_sm().text_color(theme.muted_foreground).child("Claude Code not found").into_any_element(),
-                    None => div().text_sm().text_color(theme.muted_foreground).child("Checking Claude Code…").into_any_element(),
+                    _ if !installed => div().text_sm().text_color(theme.muted_foreground).child(selectable("Claude Code not found")).into_any_element(),
+                    None => div().text_sm().text_color(theme.muted_foreground).child(selectable("Checking Claude Code…")).into_any_element(),
                     Some(ClaudeCodeEntry::Connected) => h_flex()
                         .gap_1()
                         .child(Icon::new(Lucide::CircleCheck).size_4().text_color(theme.success))
-                        .child(div().text_sm().child("Connected to Claude Code"))
+                        .child(div().text_sm().child(selectable("Connected to Claude Code")))
                         .child(reconnect)
                         .into_any_element(),
                     // What `claude mcp get` printed can't be judged (a masked token...).
                     Some(ClaudeCodeEntry::Unknown) => h_flex()
                         .gap_1()
-                        .child(div().text_sm().text_color(theme.muted_foreground).child("Registered in Claude Code"))
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(selectable("Registered in Claude Code")))
                         .child(reconnect)
                         .into_any_element(),
                     // An entry that would not reach this server: say why, and offer to update it.
                     Some(ClaudeCodeEntry::Stale(why)) => h_flex()
                         .gap_1()
                         .child(Icon::new(Lucide::TriangleAlert).size_4().text_color(theme.warning))
-                        .child(div().text_sm().child(why.clone()))
+                        .child(div().text_sm().child(selectable(why.clone())))
                         .when_some(restart_to, |d, port| {
-                            d.child(div().text_sm().text_color(theme.muted_foreground).child(format!("Restart Recouvrance to use port {port}")))
+                            d.child(div().text_sm().text_color(theme.muted_foreground).child(selectable(format!("Restart Recouvrance to use port {port}"))))
                         })
                         .when(restart_to.is_none(), |d| d.child(
                             Button::new("cc-update")
@@ -636,7 +650,7 @@ impl AgentsView {
                         cx.notify();
                     }))
                     .child(Icon::new(Lucide::Activity).size_4())
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("All activity")),
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable("All activity"))),
             )
             .child(
                 v_flex()
@@ -647,7 +661,7 @@ impl AgentsView {
                     .px_2()
                     .gap_0p5()
                     .when(agents.is_empty(), |d| {
-                        d.child(div().p_2().text_sm().text_color(muted).child("No agents yet."))
+                        d.child(div().p_2().text_sm().text_color(muted).child(selectable("No agents yet.")))
                     })
                     .children(agents.into_iter().map(|a| {
                         let is_selected = !self.all_activity && self.selected.as_deref() == Some(a.id.as_str());
@@ -674,8 +688,13 @@ impl AgentsView {
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(a.name.clone()))
-                                    .child(div().text_xs().text_color(muted).child(format!(
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(selectable(a.name.clone())),
+                                    )
+                                    .child(div().text_xs().text_color(muted).child(selectable(format!(
                                         "{}{} · {}",
                                         crate::plural::count(a.policy.rules.len(), "rule"),
                                         if writes { " · can write" } else { "" },
@@ -683,7 +702,7 @@ impl AgentsView {
                                             Some(t) => format!("seen {} ago", k8s::age(t)),
                                             None => "never connected".into(),
                                         }
-                                    ))),
+                                    )))),
                             )
                             .when(online, |d| d.child(div().size_2().rounded_full().bg(success)))
                     })),
@@ -707,7 +726,7 @@ impl Render for AgentsView {
             .size_full()
             .bg(cx.theme().background)
             .child(self.render_header(cx))
-            .when_some(self.error.clone(), |d, e| d.child(div().px_4().py_1().text_sm().text_color(cx.theme().danger).child(e)))
+            .when_some(self.error.clone(), |d, e| d.child(div().px_4().py_1().text_sm().text_color(cx.theme().danger).child(selectable(e))))
             .child(
                 h_flex()
                     .flex_1()
@@ -724,19 +743,19 @@ impl Render for AgentsView {
                                 h_flex()
                                     .gap_3()
                                     .items_start()
-                                    .child(div().size(px(26.)).flex_shrink_0().rounded_full().bg(theme.blue.opacity(0.12)).text_color(theme.blue).flex().items_center().justify_center().text_sm().font_weight(FontWeight::BOLD).child(n.to_string()))
-                                    .child(v_flex().gap_0p5().child(div().font_weight(FontWeight::MEDIUM).child(title.to_string())).child(div().text_sm().text_color(muted).child(text.to_string())))
+                                    .child(div().size(px(26.)).flex_shrink_0().rounded_full().bg(theme.blue.opacity(0.12)).text_color(theme.blue).flex().items_center().justify_center().text_sm().font_weight(FontWeight::BOLD).child(selectable(n.to_string())))
+                                    .child(v_flex().gap_0p5().child(div().font_weight(FontWeight::MEDIUM).child(selectable(title.to_string()))).child(div().text_sm().text_color(muted).child(selectable(text.to_string()))))
                             };
                             v_flex()
                                 .flex_1()
                                 .p_8()
                                 .gap_5()
                                 .max_w(px(720.))
-                                .child(h_flex().gap_3().child(Icon::new(Lucide::Bot).size_8().text_color(theme.blue)).child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Let AI agents work on your clusters, on your terms")))
-                                .child(div().text_color(muted).child(
+                                .child(h_flex().gap_3().child(Icon::new(Lucide::Bot).size_8().text_color(theme.blue)).child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(selectable("Let AI agents work on your clusters, on your terms"))))
+                                .child(div().text_color(muted).child(selectable(
                                     "Recouvrance serves MCP locally. Each agent gets its own token and kubectl-grained rules: which verbs, resources, namespaces, contexts and names it may touch, \
                                      what needs your approval, and what is never allowed. Every call is logged.",
-                                ))
+                                )))
                                 .child(step("1", "Create an agent", "Name it on the left (e.g. claude-code). It starts read-only on the contexts you pick, never Secrets."))
                                 .child(step("2", "Connect your tool", "Copy its config from the agent's page: Claude Code, Codex, Cursor, VS Code, Gemini CLI or Zed, or the token alone for any MCP client."))
                                 .child(step("3", "Tune its rules", "Allow, ask me, or deny per verb, resource, namespace, context and name. Approvals pop up here, with \"allow for 1h\" or \"always\"."))

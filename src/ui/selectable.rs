@@ -17,6 +17,8 @@ use gpui_kit::base::{
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 
 pub struct SelectableLine {
@@ -152,15 +154,157 @@ pub fn copy_menu(menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMen
     )
 }
 
+/// A tooltip of `text` that a drag selects and Ctrl+C copies, for `hoverable_tooltip`: the
+/// tooltip stays open while the pointer is over it.
+pub fn text_tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
+    let text = text.into();
+    Tooltip::element(move |_, _| selectable(text.clone())).build(window, cx)
+}
+
+/// A notification whose message a drag selects and Ctrl+C copies (an error to paste into an
+/// issue, a path just saved): `Notification::info` and the others draw theirs as plain text.
+fn note(kind: NotificationType, message: impl Into<SharedString>) -> Notification {
+    let message = message.into();
+    Notification::new()
+        .with_type(kind)
+        .content(move |_, _, _| div().text_sm().child(selectable(message.clone())).into_any_element())
+}
+
+/// `Notification::info`, its message selectable.
+pub fn info(message: impl Into<SharedString>) -> Notification {
+    note(NotificationType::Info, message)
+}
+
+/// `Notification::success`, its message selectable.
+pub fn success(message: impl Into<SharedString>) -> Notification {
+    note(NotificationType::Success, message)
+}
+
+/// `Notification::warning`, its message selectable.
+pub fn warning(message: impl Into<SharedString>) -> Notification {
+    note(NotificationType::Warning, message)
+}
+
+/// `Notification::error`, its message selectable.
+pub fn error(message: impl Into<SharedString>) -> Notification {
+    note(NotificationType::Error, message)
+}
+
 /// Whether a click on something that holds selectable text (a link) ended a drag that
 /// selected text: then it is not a click.
 pub fn dragged(event: &ClickEvent) -> bool {
     match event {
-        ClickEvent::Mouse(click) => {
-            let (down, up) = (click.down.position, click.up.position);
-            (up.x - down.x).abs() > px(3.) || (up.y - down.y).abs() > px(3.)
-        }
+        ClickEvent::Mouse(click) => moved(click.down.position, click.up.position),
         _ => false,
+    }
+}
+
+/// Keeps a drag that selects text from also clicking what the text is in: a table row, a
+/// card, a chip, a link. Mount one per window, painted after everything else (`deferred`, at
+/// the highest priority), so that its handlers run after every other one in the capture
+/// phase.
+///
+/// When the left button comes up away from where it went down (more than 3 px) and the drag
+/// selected text, the release ends the selection and goes no further: no click fires. The
+/// selection layer then never saw the release, so the next press clears the selection
+/// itself, as the layer would have.
+pub struct ClickGuard;
+
+/// Where the left button went down in each window, and whether the last release was kept
+/// from the rest of the window.
+#[derive(Default)]
+struct Presses(HashMap<WindowId, Press>);
+
+#[derive(Default, Clone, Copy)]
+struct Press {
+    down: Option<Point<Pixels>>,
+    swallowed: bool,
+}
+
+impl Global for Presses {}
+
+/// Whether a release at `up` ends a drag from `down`, not a click (more than 3 px away).
+pub fn moved(down: Point<Pixels>, up: Point<Pixels>) -> bool {
+    (up.x - down.x).abs() > px(3.) || (up.y - down.y).abs() > px(3.)
+}
+
+impl IntoElement for ClickGuard {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for ClickGuard {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (window.request_layout(Style::default(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let id = window.window_handle().window_id();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if !phase.capture() || event.button != MouseButton::Left {
+                return;
+            }
+            let press = cx.default_global::<Presses>().0.entry(id).or_default();
+            let swallowed = std::mem::take(&mut press.swallowed);
+            press.down = Some(event.position);
+            if swallowed {
+                TextSelection::clear(window, cx);
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if !phase.capture() || event.button != MouseButton::Left {
+                return;
+            }
+            let down = cx.default_global::<Presses>().0.get_mut(&id).and_then(|p| p.down.take());
+            let dragged = down.is_some_and(|down| moved(down, event.position));
+            if !dragged || cx.has_active_drag() || TextSelection::selected_text(window, cx).trim().is_empty() {
+                return;
+            }
+            TextSelection::end(window, cx);
+            cx.default_global::<Presses>().0.entry(id).or_default().swallowed = true;
+            window.refresh();
+            cx.stop_propagation();
+        });
     }
 }
 
@@ -265,9 +409,18 @@ pub struct Placed {
 
 impl Placed {
     fn register(&self, window: &mut Window, cx: &mut App) {
-        let registration = TextSelectionRegistration::new(self.hitbox.clone(), self.bounds)
+        // Tied to the element: a frame replayed from a view gpui did not draw again keeps it,
+        // and the selection it holds (a table's rows are, while a drag goes over them).
+        // A drag scrolls the clip its anchor is drawn in when it nears that clip's top or
+        // bottom (16 px in). A clip a line or two tall (a table cell, a chip cut short) is
+        // not what scrolls: going by it scrolled the table on every drag over a cell, which
+        // lost the selection. Then the window's edges are the ones that scroll.
+        let mut hitbox = self.hitbox.clone();
+        hitbox.content_mask.bounds = drag_scroll_clip(hitbox.content_mask.bounds, window.viewport_size());
+        let registration = TextSelectionRegistration::new(hitbox, self.bounds)
             .with_document_order(self.order)
-            .with_text_bounds(vec![self.bounds]);
+            .with_text_bounds(vec![self.bounds])
+            .with_rendered_element(&self.participant.handle, window, cx);
         self.participant.handle.register(registration, window, cx);
     }
 }
@@ -353,6 +506,15 @@ struct Frame {
     band: Option<(Pixels, Pixels)>,
 }
 
+/// The smallest clip a drag scrolls (see `Placed::register`).
+const MIN_SCROLL_CLIP: Pixels = px(64.);
+
+/// The clip whose top and bottom edges scroll a drag that started in text drawn in `clip`:
+/// `clip`, or the window when `clip` is too short to be a list or a page (a table cell).
+fn drag_scroll_clip(clip: Bounds<Pixels>, viewport: Size<Pixels>) -> Bounds<Pixels> {
+    if clip.size.height < MIN_SCROLL_CLIP { Bounds::new(point(px(0.), px(0.)), viewport) } else { clip }
+}
+
 /// How far around the lines a selection spans text stays ready to join it.
 const BAND_MARGIN: Pixels = px(48.);
 
@@ -395,9 +557,25 @@ fn selection_band(id: WindowId, cx: &mut App) -> Option<(Pixels, Pixels)> {
 /// dropped, and so are the windows that closed.
 fn end_frame(id: WindowId, cx: &mut App) {
     let open: HashSet<WindowId> = cx.windows().iter().map(AnyWindowHandle::window_id).collect();
+    // A text the frame did not draw (it replayed the last one's) keeps its participants while
+    // one of them holds the selection: dropping them would clear the selection.
+    let kept: Vec<SharedString> = cx.try_global::<Texts>().and_then(|t| t.0.get(&id)).map_or_default(|frame| {
+        frame
+            .last
+            .iter()
+            .filter(|(text, _)| !frame.this.contains_key(*text))
+            .filter(|(_, ps)| ps.iter().any(|p| p.handle.snapshot(cx).is_some()))
+            .map(|(text, _)| text.clone())
+            .collect()
+    });
     let texts = cx.default_global::<Texts>();
     texts.0.retain(|window, _| open.contains(window));
     if let Some(frame) = texts.0.get_mut(&id) {
+        for text in kept {
+            if let Some(ps) = frame.last.remove(&text) {
+                frame.this.insert(text, ps);
+            }
+        }
         frame.last = std::mem::take(&mut frame.this);
         frame.order = 0;
         frame.open = false;
@@ -431,11 +609,11 @@ mod tests {
     use gpui_kit::base::{TextSelection, TextSelectionLayer};
     use gpui_kit::{
         AppContext as _, ClickEvent, Context, FocusHandle, HighlightStyle, InteractiveElement as _, IntoElement,
-        Modifiers, MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent, ParentElement as _, Render, Styled as _,
-        TestAppContext, VisualTestContext, Window, div, point, px, red,
+        Modifiers, MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent, ParentElement as _, Render,
+        StatefulInteractiveElement as _, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, red,
     };
 
-    use super::{SelectableLine, dragged, selectable};
+    use super::{ClickGuard, SelectableLine, dragged, selectable};
 
     struct Lines;
 
@@ -565,5 +743,162 @@ mod tests {
         assert!(!dragged(&click(10., 10.)));
         assert!(!dragged(&click(10., 12.)));
         assert!(dragged(&click(10., 40.)));
+    }
+
+    /// A clickable row holding text, as a table or a list draws one, with the app's guard.
+    struct Row {
+        focus: FocusHandle,
+        clicks: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div()
+                .track_focus(&self.focus)
+                .size_full()
+                .child(
+                    div()
+                        .id("row")
+                        .w(px(300.))
+                        .h(px(20.))
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                        .child(selectable("argocd-server-7d9f")),
+                )
+                .child(gpui_kit::deferred(ClickGuard).with_priority(usize::MAX))
+        }
+    }
+
+    fn row(cx: &mut TestAppContext) -> (&mut VisualTestContext, std::rc::Rc<std::cell::Cell<usize>>) {
+        cx.update(gpui_kit::init);
+        let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut view = None;
+        let counted = clicks.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let row = cx.new(|cx| Row { focus: cx.focus_handle(), clicks: counted });
+            view = Some(row.clone());
+            gpui_kit::base::Root::new(row, window, cx)
+        });
+        let view = view.expect("the window was built");
+        cx.update(|window, cx| {
+            let focus = view.read(cx).focus.clone();
+            focus.focus(window, cx);
+            drop(window.draw(cx));
+        });
+        (cx, clicks)
+    }
+
+    /// A press, a move drawn as a real one is, and a release.
+    fn press_move_release(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) -> String {
+        let (from, to) = (point(px(from.0), px(from.1)), point(px(to.0), px(to.1)));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| {
+            drop(window.draw(cx));
+            TextSelection::selected_text(window, cx)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_that_selects_text_in_a_row_does_not_click_it(cx: &mut TestAppContext) {
+        let (cx, clicks) = row(cx);
+        assert_eq!(press_move_release(cx, (1., 10.), (290., 10.)), "argocd-server-7d9f");
+        assert_eq!(clicks.get(), 0);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("argocd-server-7d9f"));
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_text_in_a_row_still_clicks_it(cx: &mut TestAppContext) {
+        let (cx, clicks) = row(cx);
+        assert_eq!(press_move_release(cx, (20., 10.), (20., 10.)), "");
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn after_a_drag_the_next_click_clears_the_selection_and_clicks(cx: &mut TestAppContext) {
+        let (cx, clicks) = row(cx);
+        press_move_release(cx, (1., 10.), (290., 10.));
+        assert_eq!(press_move_release(cx, (20., 10.), (20., 10.)), "");
+        assert_eq!(clicks.get(), 1);
+        // And a drag after that selects again.
+        assert_eq!(press_move_release(cx, (1., 10.), (290., 10.)), "argocd-server-7d9f");
+        assert_eq!(clicks.get(), 1);
+    }
+
+    struct Pods;
+
+    impl gpui_kit::component::table::TableDelegate for Pods {
+        fn columns_count(&self, _: &gpui_kit::App) -> usize {
+            2
+        }
+        fn rows_count(&self, _: &gpui_kit::App) -> usize {
+            3
+        }
+        fn column(&self, ix: usize, _: &gpui_kit::App) -> gpui_kit::component::table::Column {
+            gpui_kit::component::table::Column::new(if ix == 0 { "name" } else { "ns" }, "Name").width(px(200.))
+        }
+        fn render_td(
+            &mut self,
+            row: usize,
+            col: usize,
+            _: &mut Window,
+            _: &mut Context<gpui_kit::component::table::TableState<Self>>,
+        ) -> impl IntoElement {
+            div().child(selectable(format!("pod-{row}-{col}")))
+        }
+    }
+
+    struct PodTable(gpui_kit::Entity<gpui_kit::component::table::TableState<Pods>>, FocusHandle);
+
+    impl Render for PodTable {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .track_focus(&self.1)
+                .size_full()
+                .child(gpui_kit::component::table::DataTable::new(&self.0))
+                .child(gpui_kit::deferred(ClickGuard).with_priority(usize::MAX))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_over_a_table_cell_selects_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| gpui_kit::component::table::TableState::new(Pods, window, cx));
+            let view = cx.new(|cx| PodTable(table, cx.focus_handle()));
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let mut found = None;
+        // The first row, under the header.
+        for y in (0..120).step_by(4) {
+            let s = press_move_release(cx, (8., y as f32), (190., y as f32));
+            if !s.is_empty() {
+                found = Some((y, s));
+                break;
+            }
+        }
+        let (y, text) = found.expect("the first row's cell");
+        assert_eq!(text, "pod-0-0");
+        // Over two rows, a drag selects every cell between its ends, row by row.
+        assert_eq!(
+            press_move_release(cx, (8., y as f32), (300., y as f32 + 40.)),
+            "pod-0-0\npod-0-1\npod-1-0\npod-1-1"
+        );
+    }
+
+    #[test]
+    fn a_drag_scrolls_a_list_not_a_cell() {
+        use gpui_kit::{Bounds, size};
+        let window = size(px(1500.), px(920.));
+        let cell = Bounds::new(point(px(400.), px(107.)), size(px(140.), px(30.)));
+        let list = Bounds::new(point(px(260.), px(100.)), size(px(1200.), px(800.)));
+        assert_eq!(super::drag_scroll_clip(cell, window), Bounds::new(point(px(0.), px(0.)), window));
+        assert_eq!(super::drag_scroll_clip(list, window), list);
+        let edge = Bounds::new(point(px(0.), px(0.)), size(px(100.), super::MIN_SCROLL_CLIP));
+        assert_eq!(super::drag_scroll_clip(edge, window), edge);
     }
 }

@@ -1,8 +1,9 @@
 //! Drawing the table: columns, cells (status dots, usage bars, links) and the row menu.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::ColumnSort;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
@@ -92,15 +93,14 @@ impl TableDelegate for ResourceTable {
             .id(("th", col_ix))
             .size_full()
             .when_some(usage, |this, table| {
-                this.tooltip(move |w, cx| {
+                this.hoverable_tooltip(move |w, cx| {
                     let text = table.upgrade().and_then(|t| t.read(cx).delegate().usage_age());
-                    component::tooltip::Tooltip::new(text.unwrap_or_else(|| "usage from metrics-server".into()))
-                        .build(w, cx)
+                    crate::ui::selectable::text_tip(text.unwrap_or_else(|| "usage from metrics-server".into()), w, cx)
                 })
             })
             .gap_1()
             .justify_between()
-            .child(div().overflow_hidden().text_ellipsis().child(self.header(col).to_string()))
+            .child(div().overflow_hidden().text_ellipsis().child(selectable(self.header(col).to_string())))
             .when_some(sort, |this, s| {
                 let icon = if s == ColumnSort::Ascending { Lucide::SortAscending } else { Lucide::SortDescending };
                 this.child(Icon::new(icon).size_3().flex_none().text_color(cx.theme().secondary_foreground))
@@ -235,11 +235,18 @@ impl TableDelegate for ResourceTable {
             let id = format!("{}-{ctx}-{}", if col == Col::Cpu { "node-cpu" } else { "node-mem" }, row.uid);
             return div()
                 .id(SharedString::from(id))
-                .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx))
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().min_w(px(56.)).flex_shrink_0().whitespace_nowrap().text_right().child(short))
+                        .child(
+                            div()
+                                .min_w(px(56.))
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .text_right()
+                                .child(selectable(short)),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -254,7 +261,7 @@ impl TableDelegate for ResourceTable {
                                 .flex_shrink_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("{:.0}%", pct * 100.0)),
+                                .child(selectable(format!("{:.0}%", pct * 100.0))),
                         ),
                 )
                 .into_any_element();
@@ -279,13 +286,15 @@ impl TableDelegate for ResourceTable {
                 .cursor_pointer()
                 .hover(Styled::underline)
                 .when(row.deleting, |d| d.opacity(0.5))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |t, _, _, cx| {
-                    t.delegate_mut().pending_namespace = Some(ns.clone());
+                    let d = t.delegate_mut();
+                    // The press was not on the row itself: a selection by arrow key right after must not open it.
+                    d.row_pressed = None;
+                    d.pending_namespace = Some(ns.clone());
                     cx.stop_propagation();
                     cx.notify();
                 }))
-                .child(text)
+                .child(selectable(text))
                 .into_any_element();
         }
         // An Ingress's hosts open the site, https when it serves 443 (kubectl's Ports column).
@@ -309,18 +318,16 @@ impl TableDelegate for ResourceTable {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .when_some(url, |d, url| {
-                                        d.text_color(theme.blue)
-                                            .cursor_pointer()
-                                            .hover(Styled::underline)
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                            .on_click(move |_, window, cx| {
+                                        d.text_color(theme.blue).cursor_pointer().hover(Styled::underline).on_click(
+                                            move |_, window, cx| {
                                                 crate::forwards::open_url(&url, window, cx);
                                                 cx.stop_propagation();
-                                            })
+                                            },
+                                        )
                                     })
-                                    .child(host),
+                                    .child(selectable(host)),
                             )
-                            .child(format!("{sep}{more}"))
+                            .child(selectable(format!("{sep}{more}")))
                     }))
                     .into_any_element();
             }
@@ -338,13 +345,14 @@ impl TableDelegate for ResourceTable {
                 .cursor_pointer()
                 .hover(Styled::underline)
                 .when(row.deleting, |d| d.opacity(0.5))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |t, _, _, cx| {
-                    t.delegate_mut().pending_open = Some((ctx, kind.to_string(), target.clone(), ns.clone()));
+                    let d = t.delegate_mut();
+                    d.row_pressed = None;
+                    d.pending_open = Some((ctx, kind.to_string(), target.clone(), ns.clone()));
                     cx.stop_propagation();
                     cx.notify();
                 }))
-                .child(text)
+                .child(selectable(text))
                 .into_any_element();
         }
         let header = self.header(col);
@@ -377,7 +385,7 @@ impl TableDelegate for ResourceTable {
                     };
                     div().size(px(8.)).rounded_sm().bg(c)
                 }))
-                .child(div().pl_1().text_xs().text_color(theme.muted_foreground).child(cell.into_owned()))
+                .child(div().pl_1().text_xs().text_color(theme.muted_foreground).child(selectable(cell.into_owned())))
                 .into_any_element();
         }
         if col == Col::Context {
@@ -390,11 +398,11 @@ impl TableDelegate for ResourceTable {
                 .gap_2()
                 .overflow_hidden()
                 .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot))
-                .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(short));
+                .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(selectable(short)));
             return match full {
                 Some(full) => drawn
                     .id(SharedString::from(format!("cx-{ctx}-{}-{col_ix}", row.uid)))
-                    .tooltip(move |w, cx| component::tooltip::Tooltip::new(full.clone()).build(w, cx))
+                    .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(full.clone(), w, cx))
                     .into_any_element(),
                 None => drawn.into_any_element(),
             };
@@ -446,12 +454,12 @@ impl TableDelegate for ResourceTable {
                     .whitespace_nowrap()
                     .when_some(color, Styled::text_color)
                     .when_some(weight, Styled::font_weight)
-                    .child(text),
+                    .child(selectable(text)),
             );
         match tip {
             Some(tip) => drawn
                 .id(SharedString::from(format!("st-{ctx}-{}-{col_ix}", row.uid)))
-                .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx))
                 .into_any_element(),
             None => drawn.into_any_element(),
         }
@@ -461,8 +469,8 @@ impl TableDelegate for ResourceTable {
         &mut self,
         _row_ix: usize,
         menu: PopupMenu,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         use crate::app::{
             RowCopyName, RowDelete, RowEvents, RowFavorite, RowLogs, RowOpen, RowOpenTab, RowRestart, RowRun, RowScale,
@@ -472,7 +480,17 @@ impl TableDelegate for ResourceTable {
             Some(f) => menu.action_context(f.clone()),
             None => menu,
         };
+        // Text selected in the rows first: what a right-click on it is most likely for.
+        let selected = base::TextSelection::selected_text(window, cx).trim().to_string();
         let menu = menu
+            .when(!selected.is_empty(), |m| {
+                m.item(
+                    PopupMenuItem::new("Copy")
+                        .icon(Lucide::Copy)
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(selected.clone()))),
+                )
+                .separator()
+            })
             .menu_with_icon("Open", Lucide::PanelRightOpen, Box::new(RowOpen))
             .menu_with_icon("Open in new tab", Lucide::SquarePlus, Box::new(RowOpenTab))
             .when(self.pods, |m| {
@@ -505,7 +523,13 @@ impl TableDelegate for ResourceTable {
         } else {
             "No matches"
         };
-        div().size_full().flex().items_center().justify_center().text_color(cx.theme().muted_foreground).child(msg)
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(cx.theme().muted_foreground)
+            .child(selectable(msg))
     }
 }
 
@@ -612,7 +636,7 @@ fn usage_bar(
     let (request, limit) = res.map_or_default(|r| if cpu { r.cpu } else { r.mem });
     // Short figures keep the bars lined up; never clipped if one is wider. Exact ones on hover.
     let short = if cpu { k8s::short_cpu(value) } else { k8s::short_bytes(value) };
-    let figure = div().min_w(px(52.)).flex_shrink_0().whitespace_nowrap().text_right().child(short);
+    let figure = div().min_w(px(52.)).flex_shrink_0().whitespace_nowrap().text_right().child(selectable(short));
     if request.is_none() && limit.is_none() {
         // Nothing to measure it against: a bar would only show the scale.
         let note = if res.is_some() { "no request" } else { "" };
@@ -620,7 +644,7 @@ fn usage_bar(
             .size_full()
             .gap_2()
             .child(figure)
-            .child(div().text_xs().text_color(theme.muted_foreground).whitespace_nowrap().child(note))
+            .child(div().text_xs().text_color(theme.muted_foreground).whitespace_nowrap().child(selectable(note)))
             .into_any_element();
     }
     // The scale leaves room past the furthest mark, so none sits on the edge.
@@ -646,7 +670,7 @@ fn usage_bar(
         .id(SharedString::from(format!("{}-{uid}", if cpu { "cpu" } else { "mem" })))
         .size_full()
         .gap_2()
-        .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+        .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx))
         .child(figure)
         .child(
             div()

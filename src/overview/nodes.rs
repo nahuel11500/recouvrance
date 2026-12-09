@@ -43,7 +43,7 @@ pub(super) fn node(obj: &Value, cx: &App) -> Div {
                         .text_color(
                             crate::status::node_tone(&status).map_or(cx.theme().muted_foreground, |t| t.color(cx)),
                         )
-                        .child(status),
+                        .child(selectable(status)),
                     cx,
                 ))
                 .child(field("Kubelet", info("kubeletVersion"), cx))

@@ -2,6 +2,7 @@
 //! or create one from a form (Secret types: Opaque, docker registry, TLS, basic auth).
 //! Saving validates with a server dry run first.
 
+use crate::ui::selectable::selectable;
 use base64::Engine as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -339,8 +340,8 @@ impl DataEditor {
                         run_as.clone(),
                     );
                     alert
-                        .title(title.clone())
-                        .description(description.clone())
+                        .title(selectable(title.clone()))
+                        .description(selectable(description.clone()))
                         .child(crate::details::confirm_with(&cmd, guard.as_ref(), &run_as, cx))
                         .confirm_buttons(if creating { "Create" } else { "Save" }, false, guard.as_ref())
                         .on_ok(move |_, window, cx| {
@@ -374,7 +375,7 @@ impl DataEditor {
                 this.busy = false;
                 match r {
                     Ok(msg) => {
-                        window.push_notification(component::notification::Notification::success(msg.clone()), cx);
+                        window.push_notification(crate::ui::selectable::success(msg.clone()), cx);
                         cx.emit(DataSaved(msg));
                     }
                     Err(e) => this.status = Some((false, format!("{e:#}"))),
@@ -426,32 +427,30 @@ impl Render for DataEditor {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if creating {
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable(if creating {
                         format!("New {}", self.kind.ar.kind)
                     } else {
                         "Edit values".to_string()
-                    }))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(if secret {
+                    })))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(if secret {
                         "Values are plain text (existing ones masked until revealed); base64-encoded when saved."
                     } else {
                         ""
-                    })),
+                    }))),
             )
             .when(creating, |d| {
                 d.child(
                     h_flex()
                         .gap_2()
-                        .child(div().w(px(90.)).text_sm().child("Name"))
+                        .child(div().w(px(90.)).text_sm().child(selectable("Name")))
                         .child(div().w(px(320.)).child(Input::new(&self.name).small()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!("in {}", self.namespace.clone().unwrap_or_else(|| "default".into()))),
-                        ),
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(format!(
+                            "in {}",
+                            self.namespace.clone().unwrap_or_else(|| "default".into())
+                        )))),
                 )
                 .when(secret, |d| {
-                    d.child(h_flex().gap_2().child(div().w(px(90.)).text_sm().child("Type")).children(
+                    d.child(h_flex().gap_2().child(div().w(px(90.)).text_sm().child(selectable("Type"))).children(
                         SECRET_TYPES.iter().enumerate().map(|(i, (t, desc))| {
                             Button::new(("stype", i))
                                 .xsmall()
@@ -469,7 +468,7 @@ impl Render for DataEditor {
                     |(label, input)| {
                         h_flex()
                             .gap_2()
-                            .child(div().w(px(90.)).text_sm().child(label))
+                            .child(div().w(px(90.)).text_sm().child(selectable(label)))
                             .child(div().w(px(320.)).child(Input::new(input).small()))
                     },
                 ))
@@ -485,9 +484,11 @@ impl Render for DataEditor {
                                 .flex_1()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child(format!("{label} (kept as it is)")),
+                                .child(selectable(format!("{label} (kept as it is)"))),
                             None if p.revealed => div().flex_1().child(Textarea::new(&p.value).small()),
-                            None => div().flex_1().text_sm().text_color(theme.muted_foreground).child("••••••"),
+                            None => {
+                                div().flex_1().text_sm().text_color(theme.muted_foreground).child(selectable("••••••"))
+                            }
                         })
                         .when(secret && p.kept.is_none(), |d| {
                             d.child(
@@ -534,16 +535,18 @@ impl Render for DataEditor {
                 )
             })
             .when(binary > 0, |d| {
-                d.child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+                d.child(div().text_xs().text_color(theme.muted_foreground).child(selectable(format!(
                     "{} {} kept as {} {}.",
                     crate::plural::count(binary, "binary key"),
                     crate::plural::pick(binary, "is", "are"),
                     crate::plural::pick(binary, "it", "they"),
                     crate::plural::pick(binary, "is", "are")
-                )))
+                ))))
             })
             .when_some(self.status.clone(), |d, (ok, msg)| {
-                d.child(div().text_sm().text_color(if ok { theme.success } else { theme.danger }).child(msg))
+                d.child(
+                    div().text_sm().text_color(if ok { theme.success } else { theme.danger }).child(selectable(msg)),
+                )
             })
             .child(
                 h_flex().gap_2().child(

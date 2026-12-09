@@ -1,5 +1,6 @@
 //! Access actions: bind a role, add or remove subjects, a ServiceAccount's kubeconfig.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -65,7 +66,7 @@ impl DetailPanel {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (panel, guard, binding, run_as) = (panel.clone(), guard.clone(), binding.clone(), run_as.clone());
             let (k, n, ns, scope_in) = (kind_input.clone(), name_input.clone(), ns_input.clone(), scope_input.clone());
-            let label = |text: &'static str| div().text_xs().text_color(cx.theme().muted_foreground).child(text);
+            let label = |text: &'static str| div().text_xs().text_color(cx.theme().muted_foreground).child(selectable(text));
             // The kubectl equivalent of what is typed so far.
             let typed = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
             let (skind, sname, sns) = (typed(&kind_input), typed(&name_input), typed(&ns_input));
@@ -100,14 +101,14 @@ impl DetailPanel {
                 }
             };
             alert
-                .title(title.clone())
-                .description(if is_binding {
+                .title(selectable(title.clone()))
+                .description(selectable(if is_binding {
                     "The subject gets what this binding grants."
                 } else if scope_input.is_some() {
                     "Creates a RoleBinding in the namespace given (or a ClusterRoleBinding when it is empty), checked with a server dry run first."
                 } else {
                     "Creates a RoleBinding in the role's namespace, checked with a server dry run first."
-                })
+                }))
                 .child(
                     v_flex()
                         .gap_1()
@@ -199,8 +200,8 @@ impl DetailPanel {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (panel, guard, patch, run_as) = (panel.clone(), guard.clone(), patch.clone(), run_as.clone());
             alert
-                .title(title.clone())
-                .description("It loses what this binding grants.")
+                .title(selectable(title.clone()))
+                .description(selectable("It loses what this binding grants."))
                 .child(confirm_with(&cmd, guard.as_ref(), &run_as, cx))
                 .confirm_buttons("Remove", false, guard.as_ref())
                 .on_ok(move |_, window, cx| {
@@ -252,14 +253,14 @@ impl DetailPanel {
                 &format!("create token {} --duration={}h", shell_word(&name), parsed.as_ref().map_or("…".to_string(), ToString::to_string)),
             );
             alert
-                .title("Kubeconfig for this ServiceAccount")
-                .description(format!(
+                .title(selectable("Kubeconfig for this ServiceAccount"))
+                .description(selectable(format!(
                     "Requests a short-lived token (TokenRequest API) and saves a kubeconfig that uses it to ~/Downloads (readable only by you). Token lifetime in hours (1 to {}):",
                     k8s::MAX_TOKEN_HOURS
-                ))
+                )))
                 .child(Input::new(&hours))
                 .when_some(parsed.as_ref().err(), |a, e| {
-                    a.child(div().text_sm().text_color(cx.theme().danger).child(e.clone()))
+                    a.child(div().text_sm().text_color(cx.theme().danger).child(selectable(e.clone())))
                 })
                 .child(confirm_extras(&cmd, guard.as_ref(), cx))
                 .confirm_buttons("Save kubeconfig", false, guard.as_ref())

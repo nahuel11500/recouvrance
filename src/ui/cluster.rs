@@ -1,6 +1,7 @@
 //! Cluster overview: capacity, usage, node health and top namespaces, per cluster; and the
 //! Upgrade check tab.
 
+use crate::ui::selectable::selectable;
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -511,9 +512,9 @@ impl ClusterOverview {
             .rounded_md()
             .border_1()
             .border_color(cx.theme().border)
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label.to_string()))
-            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(value))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(sub))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(selectable(label.to_string())))
+            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(selectable(value)))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(selectable(sub)))
     }
 
     /// A tile for a number that could not be read.
@@ -543,7 +544,11 @@ impl ClusterOverview {
             .min_w(px(320.))
             .gap_1()
             .child(
-                h_flex().gap_1().text_sm().child(Icon::new(icon).size_4().text_color(color)).child(label.to_string()),
+                h_flex()
+                    .gap_1()
+                    .text_sm()
+                    .child(Icon::new(icon).size_4().text_color(color))
+                    .child(selectable(label.to_string())),
             )
             .child(
                 div()
@@ -581,9 +586,9 @@ impl ClusterOverview {
                     .gap_4()
                     .text_xs()
                     .text_color(t.muted_foreground)
-                    .child(part("Used", used))
-                    .child(part("Requested", req))
-                    .child(format!("Allocatable {}", fmt(alloc))),
+                    .child(selectable(part("Used", used)))
+                    .child(selectable(part("Requested", req)))
+                    .child(selectable(format!("Allocatable {}", fmt(alloc)))),
             )
     }
 }
@@ -616,15 +621,15 @@ impl ClusterOverview {
             return div()
                 .p_4()
                 .text_color(theme.muted_foreground)
-                .child("Loading cluster overview…")
+                .child(selectable("Loading cluster overview…"))
                 .into_any_element();
         };
         let sections = summaries.iter().enumerate().map(|(si, s)| {
             if let Some(e) = &s.error {
                 return v_flex()
                     .gap_1()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(s.context.clone()))
-                    .child(div().text_sm().text_color(theme.danger).child(e.clone()))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable(s.context.clone())))
+                    .child(div().text_sm().text_color(theme.danger).child(selectable(e.clone())))
                     .into_any_element();
             }
             let versions = s.kubelet_versions.iter().map(|(v, n)| format!("{v} ×{n}")).collect::<Vec<_>>().join(", ");
@@ -638,17 +643,19 @@ impl ClusterOverview {
                     h_flex()
                         .gap_2()
                         .items_baseline()
-                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(s.context.clone()))
+                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable(s.context.clone())))
                         .when_some(s.version.as_ref(), |d, version| {
                             d.child(
                                 div()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
-                                    .child(format!("Kubernetes {version}")),
+                                    .child(selectable(format!("Kubernetes {version}"))),
                             )
                         }),
                 )
-                .children(s.errors.iter().map(|e| div().text_sm().text_color(theme.danger).child(e.clone())))
+                .children(
+                    s.errors.iter().map(|e| div().text_sm().text_color(theme.danger).child(selectable(e.clone()))),
+                )
                 .child(
                     h_flex()
                         .flex_wrap()
@@ -701,7 +708,7 @@ impl ClusterOverview {
                 })
                 .when_some(unscheduled_note(s), |d, (note, warn)| {
                     let color = if warn { theme.warning } else { theme.muted_foreground };
-                    d.child(div().text_sm().text_color(color).child(note))
+                    d.child(div().text_sm().text_color(color).child(selectable(note)))
                 })
                 .when_some(s.history.as_ref(), |d, (cpu, mem)| {
                     use crate::overview::{ChartSpec, usage_chart};
@@ -734,21 +741,21 @@ impl ClusterOverview {
                                 .gap_1()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child("Over this range, workloads used on average")
+                                .child(selectable("Over this range, workloads used on average"))
                                 .child(
                                     div()
                                         .text_color(tone(cpu_eff))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(format!("{cpu_eff:.0}% of the CPU")),
+                                        .child(selectable(format!("{cpu_eff:.0}% of the CPU"))),
                                 )
-                                .child("and")
+                                .child(selectable("and"))
                                 .child(
                                     div()
                                         .text_color(tone(mem_eff))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(format!("{mem_eff:.0}% of the memory")),
+                                        .child(selectable(format!("{mem_eff:.0}% of the memory"))),
                                 )
-                                .child("they request."),
+                                .child(selectable("they request.")),
                         )
                     })
                     .child(
@@ -821,12 +828,12 @@ impl ClusterOverview {
                                 cx,
                             ));
                     }
-                    d.child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                    d.child(div().text_sm().text_color(theme.muted_foreground).child(selectable(format!(
                         "GPUs: {:.0} requested of {:.0} allocatable{}",
                         s.gpus.1,
                         s.gpus.0,
                         if s.gpu.is_none() { " · install NVIDIA's DCGM exporter for GPU usage" } else { "" }
-                    )))
+                    ))))
                     .child(row)
                 })
                 .child(
@@ -837,15 +844,15 @@ impl ClusterOverview {
                             v_flex()
                                 .w(px(420.))
                                 .gap_1()
-                                .child(div().text_base().child("Nodes with issues"))
+                                .child(div().text_base().child(selectable("Nodes with issues")))
                                 .when(s.node_issues.is_empty(), |d| {
-                                    d.child(div().text_sm().text_color(theme.muted_foreground).child(
+                                    d.child(div().text_sm().text_color(theme.muted_foreground).child(selectable(
                                         if s.nodes_known {
                                             "None — every node is Ready and healthy."
                                         } else {
                                             "Unavailable."
                                         },
-                                    ))
+                                    )))
                                 })
                                 .children(s.node_issues.iter().enumerate().map(|(i, (node, issues))| {
                                     let node_name = node.clone();
@@ -866,18 +873,23 @@ impl ClusterOverview {
                                                         context: Some(ctx_name.clone()),
                                                     });
                                                 }))
-                                                .child(node.clone()),
+                                                .child(selectable(node.clone())),
                                         )
-                                        .child(div().text_color(theme.warning).child(issues.join(", ")))
+                                        .child(div().text_color(theme.warning).child(selectable(issues.join(", "))))
                                 })),
                         )
                         .child(
                             v_flex()
                                 .flex_1()
                                 .gap_1()
-                                .child(div().text_base().child("Top namespaces by memory"))
+                                .child(div().text_base().child(selectable("Top namespaces by memory")))
                                 .when(s.top_ns.is_empty(), |d| {
-                                    d.child(div().text_sm().text_color(theme.muted_foreground).child("Unavailable."))
+                                    d.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .child(selectable("Unavailable.")),
+                                    )
                                 })
                                 .children(s.top_ns.iter().map(|(ns, cpu, mem)| {
                                     h_flex()
@@ -889,10 +901,10 @@ impl ClusterOverview {
                                                 .overflow_hidden()
                                                 .text_ellipsis()
                                                 .whitespace_nowrap()
-                                                .child(ns.clone()),
+                                                .child(selectable(ns.clone())),
                                         )
-                                        .child(div().w(px(70.)).child(k8s::format_cpu(*cpu)))
-                                        .child(div().w(px(80.)).child(k8s::format_bytes(*mem)))
+                                        .child(div().w(px(70.)).child(selectable(k8s::format_cpu(*cpu))))
+                                        .child(div().w(px(80.)).child(selectable(k8s::format_bytes(*mem))))
                                         .child(
                                             div().flex_1().h(px(6.)).rounded_full().bg(theme.secondary).child(
                                                 div()

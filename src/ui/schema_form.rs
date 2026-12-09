@@ -4,6 +4,7 @@
 //! again by apiVersion, kind and name; comments in it are lost). Lists of strings or
 //! integers are edited one item per line; strings with line breaks get several lines.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, Input, InputState, Textarea, TextareaState};
@@ -450,12 +451,12 @@ impl Render for SchemaForm {
         }
         let header = h_flex().flex_wrap().gap_1().text_xs().children(crumbs.into_iter().enumerate().map(
             |(i, (label, path))| {
-                h_flex().gap_1().when(i > 0, |d| d.child(div().text_color(muted).child("›"))).child(
+                h_flex().gap_1().when(i > 0, |d| d.child(div().text_color(muted).child(selectable("›")))).child(
                     div()
                         .id(("crumb", i))
                         .text_color(theme.blue)
                         .cursor_pointer()
-                        .child(label)
+                        .child(selectable(label))
                         .on_click(cx.listener(move |this, _, w, cx| this.open(path.clone(), w, cx))),
                 )
             },
@@ -464,10 +465,10 @@ impl Render for SchemaForm {
             None if self.kind.is_none() => div()
                 .text_sm()
                 .text_color(muted)
-                .child("Put the cursor in a document with apiVersion and kind, then Reload.")
+                .child(selectable("Put the cursor in a document with apiVersion and kind, then Reload."))
                 .into_any_element(),
-            None => div().text_sm().text_color(muted).child("Loading the schema…").into_any_element(),
-            Some(Err(e)) => div().text_sm().text_color(theme.danger).child(e.clone()).into_any_element(),
+            None => div().text_sm().text_color(muted).child(selectable("Loading the schema…")).into_any_element(),
+            Some(Err(e)) => div().text_sm().text_color(theme.danger).child(selectable(e.clone())).into_any_element(),
             Some(Ok(_)) => v_flex()
                 .gap_1()
                 .children(self.rows.iter().enumerate().map(|(i, row)| {
@@ -477,8 +478,8 @@ impl Render for SchemaForm {
                             .flex_shrink_0()
                             .gap_1()
                             .text_sm()
-                            .child(div().overflow_hidden().text_ellipsis().child(f.name.clone()))
-                            .when(f.required, |d| d.child(div().text_color(theme.danger).child("*")))
+                            .child(div().overflow_hidden().text_ellipsis().child(selectable(f.name.clone())))
+                            .when(f.required, |d| d.child(div().text_color(theme.danger).child(selectable("*"))))
                     };
                     match row {
                         Row::Scalar(f, input, _) => h_flex()
@@ -493,7 +494,12 @@ impl Render for SchemaForm {
                         Row::Fixed(f) => h_flex()
                             .gap_2()
                             .child(label(f))
-                            .child(div().text_sm().text_color(muted).child("Items with line breaks: edit in the YAML"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(selectable("Items with line breaks: edit in the YAML")),
+                            )
                             .into_any_element(),
                         Row::Object(f) => {
                             let mut path = self.path.clone();
@@ -508,7 +514,11 @@ impl Render for SchemaForm {
                                         .text_sm()
                                         .text_color(theme.blue)
                                         .cursor_pointer()
-                                        .child(format!("{} {}", f.type_name, if set { "›" } else { "(not set) ›" }))
+                                        .child(selectable(format!(
+                                            "{} {}",
+                                            f.type_name,
+                                            if set { "›" } else { "(not set) ›" }
+                                        )))
                                         .on_click(cx.listener(move |this, _, w, cx| this.open(path.clone(), w, cx))),
                                 )
                                 .into_any_element()
@@ -535,7 +545,7 @@ impl Render for SchemaForm {
                                         .rounded_sm()
                                         .bg(theme.secondary)
                                         .cursor_pointer()
-                                        .child(format!("{title} ›"))
+                                        .child(selectable(format!("{title} ›")))
                                         .on_click(cx.listener(move |this, _, w, cx| this.open(path.clone(), w, cx)))
                                 }))
                                 .child(
@@ -566,7 +576,7 @@ impl Render for SchemaForm {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_xs().text_color(muted).child("FORM · from the schema"))
+                    .child(div().text_xs().text_color(muted).child(selectable("FORM · from the schema")))
                     .child(div().flex_1())
                     .child(
                         Button::new("form-reload")
@@ -588,7 +598,7 @@ impl Render for SchemaForm {
             )
             .child(header)
             .when_some(self.status.clone(), |d, (ok, m)| {
-                d.child(div().text_xs().text_color(if ok { theme.success } else { theme.danger }).child(m))
+                d.child(div().text_xs().text_color(if ok { theme.success } else { theme.danger }).child(selectable(m)))
             })
             .child(body)
     }

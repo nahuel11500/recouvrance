@@ -1,7 +1,6 @@
 //! Opening pages: objects, workloads, cluster, problems, Helm, Argo CD, assistant, terminal, apply, plugins.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{AppView, Route};
@@ -152,13 +151,7 @@ impl AppView {
                 &ev.name,
                 &ev.findings,
             );
-            // Beside the page when the assistant is there, else on its own page.
-            if this.docked_assistant().is_none() {
-                this.open_assistant(window, cx);
-            }
-            if let Some(page) = this.assistant_page() {
-                page.update(cx, |a, cx| a.start_over(q, cx));
-            }
+            this.ask_assistant(q, window, cx);
         })
         .detach();
         // Released with the page.
@@ -218,7 +211,7 @@ impl AppView {
             None => own.filter(|(c, _)| *c == context).map(|(_, client)| client),
         };
         if client.is_none() {
-            window.push_notification(Notification::info(format!("Connecting to {context}…")), cx);
+            window.push_notification(crate::ui::selectable::info(format!("Connecting to {context}…")), cx);
         }
         let on = context.clone();
         let work = async move {
@@ -241,7 +234,7 @@ impl AppView {
                 this.show_detail_on(context, client, obj, window, cx);
             }
             Ok(_) => {}
-            Err(e) => window.push_notification(Notification::error(e), cx),
+            Err(e) => window.push_notification(crate::ui::selectable::error(e), cx),
         });
     }
 
@@ -285,17 +278,23 @@ impl AppView {
             this.open_on(ev.context.clone(), ev.res.clone(), None, page.entity_id(), window, cx);
         })
         .detach();
-        // Beside the page when the assistant is there, else on its own page (as the Diagnosis
-        // card's Investigate).
+        // As the Diagnosis card's Investigate.
         cx.subscribe_in(page, window, |this, _, ev: &crate::ui::argo::AskAssistant, window, cx| {
-            if this.docked_assistant().is_none() {
-                this.open_assistant(window, cx);
-            }
-            if let Some(page) = this.assistant_page() {
-                page.update(cx, |a, cx| a.start_over(ev.question.clone(), cx));
-            }
+            this.ask_assistant(ev.question.clone(), window, cx);
         })
         .detach();
+    }
+
+    /// Ask the assistant `question` in a new chat: beside the page when the assistant is
+    /// docked there, else on its own page. A pod's Investigate and the Argo CD page's Ask the
+    /// Assistant both open it this way.
+    fn ask_assistant(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.docked_assistant().is_none() {
+            self.open_assistant(window, cx);
+        }
+        if let Some(page) = self.assistant_page() {
+            page.update(cx, |a, cx| a.start_over(question, cx));
+        }
     }
 
     /// A plugin runs in a terminal page, or in the background with a notification.
@@ -329,15 +328,17 @@ impl AppView {
                     ev.env.clone(),
                     ev.plugin.name.clone(),
                 );
-                window.push_notification(Notification::info(format!("Running {name}…")), cx);
+                window.push_notification(crate::ui::selectable::info(format!("Running {name}…")), cx);
                 cx.spawn_in(window, async move |_, cx| {
                     let r = k8s::run_command(ctx, ns, cmd, env).await;
                     let _ = cx.update(|window, cx| match r {
                         Ok(out) => window.push_notification(
-                            Notification::success(format!("{name}: {}", out.lines().last().unwrap_or("done"))),
+                            crate::ui::selectable::success(format!("{name}: {}", out.lines().last().unwrap_or("done"))),
                             cx,
                         ),
-                        Err(e) => window.push_notification(Notification::error(format!("{name} failed: {e:#}")), cx),
+                        Err(e) => {
+                            window.push_notification(crate::ui::selectable::error(format!("{name} failed: {e:#}")), cx);
+                        }
                     });
                 })
                 .detach();

@@ -5,6 +5,42 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.0](https://github.com/nahuel11500/recouvrance/compare/v0.17.0...v0.18.0) - 2026-12-08
+
+### Added
+
+- *(argo)* Ask the Assistant on an environment that is degraded, out of sync or failing (#1230)
+
+### Fixed
+
+- *(nodes)* A node's pods leave out the finished ones, folded under the table (#1235)
+- *(argo)* The Syncing spinner turns while a sync runs (#1233)
+- *(argo)* The Sync dialog shows what Argo CD is doing from the first frame (#1232)
+- *(ui)* Select and copy text everywhere, the Argo CD pages first (#1231)
+- *(argo)* The Argo CD pages read only Argo CD, no registry, Docker login or git host (#1229)
+- *(argo)* A click on a pod in the Pods dialog opens its pod page; the events column goes (#1226)
+
+## [0.17.0](https://github.com/nahuel11500/recouvrance/compare/v0.16.0...v0.17.0) - 2026-12-07
+
+### Removed
+
+- Windows is no longer supported: no Windows build, installer or updater; on Windows, run the Linux build under WSL2 (#1170)
+
+### Added
+
+- *(argo)* Follow a sync wave by wave, and the rest of the environment page's redesign (#1206)
+
+### Fixed
+
+- *(welcome)* The welcome stays within the page beside the docked Assistant (#1214)
+- *(argo)* A workload's image bump and its other changes are one Sync diff line (#1213)
+- *(argo)* The Resources view counts in trouble what the Problems panel lists (#1212)
+- *(argo)* Images named after the project come before third-party ones whose tags drift (#1210)
+- *(nodes)* The usage figure no longer runs under its bar (#1205)
+- *(deps)* Serde_json 1.0.157, for RUSTSEC-2026-0649 (#1202)
+- *(assistant)* A long question wraps instead of being cut on the left (#1197)
+- *(argo)* Terminate and Delete send content-type: application/json (#1173)
+
 ## [0.16.0](https://github.com/nahuel11500/recouvrance/compare/v0.15.0...v0.16.0) - 2026-11-27
 
 ### Added

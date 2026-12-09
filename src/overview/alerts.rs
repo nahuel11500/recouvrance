@@ -114,7 +114,7 @@ fn alert_row(ctx: &Ctx, i: usize, a: &Alert, cx: &App) -> Div {
                         .cursor_pointer()
                         .hover(Styled::underline)
                         .on_click(move |_, window, cx| crate::forwards::open_url(&url, window, cx))
-                        .child("Runbook")
+                        .child(selectable("Runbook"))
                 }))
                 .child(
                     div().flex_shrink_0().child(

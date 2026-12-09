@@ -1,13 +1,12 @@
 //! The dashboard's Versions card: the product's images only, one chip per component with its
-//! release version (red, with the newer one, when its registry has a newer release tag), then
-//! one line, who released it and the previous release; and Roll back, to that previous release,
-//! its dialog saying what changes (see `k8s::argo::release`).
+//! release version (and the version git asks for, when Argo CD's target differs from what
+//! runs), then one line, who released it and the previous release; and Roll back, to that
+//! previous release, its dialog saying what changes (see `k8s::argo::release`).
 //!
 //! The previous release is the last deployment of the history whose product versions differ
 //! from those running. A deployment's versions come from the images its sources pin, else from
 //! the manifests Argo CD renders at its revision (read one deployment at a time, newest first,
-//! until one differs). The registry is read for the environment types Settings → Argo CD says
-//! (see `crate::registry`).
+//! until one differs). Everything comes from Argo CD's API: no registry, no git host.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -24,18 +23,17 @@ use jiff::Timestamp;
 use super::{ArgoView, Dashboard, Key, frame_toned};
 use crate::details::{ArgoAction, ArgoExtra};
 use crate::k8s;
-use crate::k8s::argo::dashboard::{Cards, split_image};
+use crate::k8s::argo::dashboard::Cards;
 use crate::k8s::argo::diagnosis::span_text;
 use crate::k8s::argo::release::{self, Change, Chip, Names, Pick, Release};
 use crate::k8s::argo::{api, environments, short_revision, sync_diff};
-use crate::registry::{self, Status};
 use crate::ui::selectable::selectable;
 
 /// Deployments looked through for the previous release, at most.
 const LOOK_BACK: usize = 10;
 
-/// What the Versions card reads besides the cards: the images of earlier deployments, and the
-/// registries' tags.
+/// What the Versions card reads besides the cards: the images of earlier deployments, rendered
+/// by Argo CD.
 #[derive(Default)]
 pub(super) struct State {
     /// The images each deployment ran, rendered at its revision: by Application, deployment id
@@ -44,9 +42,6 @@ pub(super) struct State {
     /// The deployment whose images are being read.
     reading: Option<(Key, i64, u64)>,
     load: crate::latest::Latest,
-    /// A check of the registries runs.
-    checking: bool,
-    registry: crate::latest::Latest,
 }
 
 #[cfg(feature = "dev")]
@@ -97,18 +92,6 @@ fn running(c: &Cards) -> Vec<String> {
                 .collect()
         }
     }
-}
-
-/// The image a chip's version was read from: (repository, tag), its own repository first.
-fn deployed(chip: &Chip) -> Option<(String, String)> {
-    let mut found: Vec<(String, String)> = chip
-        .refs
-        .iter()
-        .map(|r| split_image(r))
-        .filter(|(_, t)| release::version_of(t).text == chip.version.text)
-        .collect();
-    found.sort_by_key(|(r, _)| *r != chip.repo);
-    found.into_iter().next()
 }
 
 impl ArgoView {
@@ -187,7 +170,7 @@ impl ArgoView {
     }
 
     /// After a read of the tab shown: read the images of the next deployment the previous
-    /// release is looked for in, and check the registry of the chips not checked lately.
+    /// release is looked for in, from Argo CD (its manifests at that revision).
     pub(super) fn ask_versions(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.dashboard else { return };
         if d.example.is_some() {
@@ -199,17 +182,6 @@ impl ArgoView {
         }
         let (k, cards) = (k.clone(), cards.clone());
         let m = self.versions_model(d, &cards);
-        let check = crate::settings::with(|s| release::checks_tags(&s.argocd_tag_check_types, &d.kind));
-        let wanted: Vec<(String, String)> = if check && !d.versions.checking {
-            m.chips
-                .iter()
-                .filter(|c| c.version.numeric())
-                .filter_map(deployed)
-                .filter(|(r, t)| registry::known(r, t).1)
-                .collect()
-        } else {
-            Vec::new()
-        };
         let spec = cards.history.spec;
         let read = match m.previous {
             Previous::Reading(id) if d.versions.reading != Some((k.clone(), id, spec.hash)) => {
@@ -219,17 +191,8 @@ impl ArgoView {
             _ => None,
         };
         let found = self.find(&k).map(|a| (a.server.clone(), a.app.namespace.clone(), a.app.name.clone()));
-        let Some(d) = &mut self.dashboard else { return };
-        if !wanted.is_empty() {
-            d.versions.checking = true;
-            d.versions.registry.spawn(cx, registry::check(wanted), |this: &mut Self, (), cx| {
-                if let Some(d) = &mut this.dashboard {
-                    d.versions.checking = false;
-                }
-                cx.notify();
-            });
-        }
         let Some((id, entry)) = read else { return };
+        let Some(d) = &mut self.dashboard else { return };
         let key = (k, id, spec.hash);
         let fail = |why: String| -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>>>> {
             Box::pin(async move { Err(why) })
@@ -256,8 +219,8 @@ impl ArgoView {
     }
 
     /// As in the mockup: the title, then a column per component of the product (its name, its
-    /// version in big, what its registry says), a line (who released it, the previous
-    /// release), and at the card's foot what reached the cluster: the commit Argo CD deployed
+    /// version in big, the version git asks for when it differs), a line (who released it, the
+    /// previous release), and at the card's foot what reached the cluster: the commit Argo CD deployed
     /// last, its author and when, its sha. Each part across the card under a thin line. Roll
     /// back is the action bar's.
     pub(super) fn versions_card(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> Div {
@@ -266,9 +229,13 @@ impl ArgoView {
         let now = Timestamp::now();
         let ago = |t: Timestamp| format!("{} ago", span_text(now.as_second() - t.as_second()));
         let m = self.versions_model(d, c);
-        let check = crate::settings::with(|s| release::checks_tags(&s.argocd_tag_check_types, &d.kind));
-        let chips: Vec<Stateful<Div>> =
-            m.chips.iter().enumerate().map(|(i, chip)| version_chip(i, chip, check, cx)).collect();
+        let git = git_versions(&m, c);
+        let chips: Vec<Stateful<Div>> = m
+            .chips
+            .iter()
+            .enumerate()
+            .map(|(i, chip)| version_chip(i, chip, git.get(i).cloned().flatten(), cx))
+            .collect();
         let mut line = Vec::new();
         let dot = m.released.and_then(|id| c.history.dots.iter().find(|x| x.id == Some(id)));
         if let Some(dot) = dot {
@@ -341,7 +308,7 @@ impl ArgoView {
                         .flex_1()
                         .min_w_0()
                         .gap_1()
-                        .child(div().flex_none().text_color(muted).child("In cluster:"))
+                        .child(div().flex_none().text_color(muted).child(selectable("In cluster:")))
                         .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(selectable(subject)))
                         .children(said.map(|s| div().flex_none().text_color(muted).child(selectable(s)))),
                 )
@@ -370,9 +337,9 @@ impl ArgoView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted)
-                    .child("VERSIONS"),
+                    .child(selectable("VERSIONS")),
             )
-            .when(m.chips.is_empty(), |v| v.child(part().text_sm().text_color(muted).child(empty)))
+            .when(m.chips.is_empty(), |v| v.child(part().text_sm().text_color(muted).child(selectable(empty))))
             .when(!chips.is_empty(), |v| {
                 v.child(h_flex().items_stretch().border_t_1().border_color(theme.border).children(chips))
             })
@@ -595,49 +562,35 @@ impl ArgoView {
     }
 }
 
+/// The version git asks for of each chip (in the chips' order), as Argo CD renders the target
+/// state of its managed resources, when it differs from the one running: None for a chip git
+/// runs as is, or when the managed resources weren't read.
+fn git_versions(m: &Model, c: &Cards) -> Vec<Option<String>> {
+    let Some((_, target)) = &c.workloads else { return vec![None; m.chips.len()] };
+    let after = release::release_in(&m.chips, target);
+    release::changes(&m.chips, &m.current, &after)
+        .into_iter()
+        .map(|ch| if ch.changed() { ch.after } else { None })
+        .collect()
+}
+
 /// A component's column, as in the mockup: its name in small capitals, its release version in
-/// big, then what its registry says (`● Latest`, or `● Behind` and the newer version, when it
-/// was published), said on the card rather than on hover. A click copies the image references.
-fn version_chip(i: usize, chip: &Chip, check: bool, cx: &App) -> Stateful<Div> {
+/// big, then the version git asks for when Argo CD's target differs from what runs
+/// (`● Out of sync`, `git asks for v26.11.23`). A click copies the image references.
+fn version_chip(i: usize, chip: &Chip, git: Option<String>, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    let read = deployed(chip).filter(|_| check && chip.version.numeric()).map(|(r, t)| registry::known(&r, &t).0);
-    let now = Timestamp::now();
     // The level (a dot and a word in its color), and the words under it.
-    let (level, sub): (Option<(&str, Hsla)>, Option<AnyElement>) = match &read {
-        Some(Some(c)) => match &c.status {
-            Status::Newer { version, published, .. } => {
-                let when = published
-                    .map_or_default(|t| format!(", published {} ago", span_text(now.as_second() - t.as_second())));
-                (
-                    Some(("Behind", theme.danger)),
-                    Some(
-                        h_flex()
-                            .child(
-                                div().font_weight(FontWeight::SEMIBOLD).text_color(theme.danger).child(version.clone()),
-                            )
-                            .child(format!(" exists{when}"))
-                            .into_any_element(),
-                    ),
-                )
-            }
-            Status::Latest => {
-                (Some(("Latest", theme.success)), Some(format!("newest tag in {}", c.from).into_any_element()))
-            }
-            // Why it wasn't checked, said: what to fix is on the user's side.
-            Status::NoCredentials(host) => (
-                None,
-                Some(
-                    format!(
-                        "newer tags not checked: no Docker login for {host}, and no GitLab project for it with glab's"
-                    )
+    let (level, sub): (Option<(&str, Hsla)>, Option<AnyElement>) = match git {
+        Some(version) => (
+            Some(("Out of sync", theme.warning)),
+            Some(
+                h_flex()
+                    .child(selectable("git asks for "))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.warning).child(selectable(version)))
                     .into_any_element(),
-                ),
             ),
-            Status::Failed(why) => (None, Some(format!("newer tags not checked: {why}").into_any_element())),
-            Status::NotAVersion => (None, None),
-        },
-        Some(None) => (None, Some("checking the registry…".into_any_element())),
+        ),
         None => (None, None),
     };
     let copied = chip.refs.join("\n");
@@ -652,13 +605,19 @@ fn version_chip(i: usize, chip: &Chip, check: bool, cx: &App) -> Stateful<Div> {
         .py_2p5()
         .when(i > 0, |d| d.border_l_1().border_color(theme.border))
         .cursor_pointer()
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(chip.name.to_uppercase()))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(muted)
+                .child(selectable(chip.name.to_uppercase())),
+        )
         .child(
             div()
                 .text_xl()
                 .font_family(theme.mono_font_family.clone())
                 .font_weight(FontWeight::BOLD)
-                .child(chip.version.text.clone()),
+                .child(selectable(chip.version.text.clone())),
         )
         .children(level.map(|(word, color)| {
             h_flex()
@@ -668,10 +627,12 @@ fn version_chip(i: usize, chip: &Chip, check: bool, cx: &App) -> Stateful<Div> {
                 .font_weight(FontWeight::BOLD)
                 .text_color(color)
                 .child(div().size(px(8.)).rounded_full().bg(color))
-                .child(word)
+                .child(selectable(word))
         }))
         .children(sub.map(|s| div().text_sm().text_color(muted).line_clamp(3).child(s)))
-        .when(chip.several, |d| d.child(div().text_sm().text_color(muted).child("runs at several versions")))
+        .when(chip.several, |d| {
+            d.child(div().text_sm().text_color(muted).child(selectable("runs at several versions")))
+        })
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())))
 }
 
@@ -682,7 +643,7 @@ fn heading(text: &str, cx: &App) -> Div {
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
-        .child(text.to_uppercase())
+        .child(selectable(text.to_uppercase()))
 }
 
 /// Each chip's version before → after; those unchanged said so.
@@ -691,23 +652,24 @@ pub(in crate::ui::argo) fn changes_table(changes: &[Change], cx: &App) -> Div {
     let mono = theme.mono_font_family.clone();
     v_flex().gap_0p5().text_sm().children(changes.iter().map(|ch| {
         let side = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".into());
-        let row = h_flex()
-            .gap_2()
-            .min_w_0()
-            .child(div().w(px(130.)).flex_none().truncate().font_weight(FontWeight::MEDIUM).child(ch.name.clone()));
+        let row = h_flex().gap_2().min_w_0().child(
+            div().w(px(130.)).flex_none().truncate().font_weight(FontWeight::MEDIUM).child(selectable(ch.name.clone())),
+        );
         if ch.changed() {
-            row.child(div().font_family(mono.clone()).text_color(theme.muted_foreground).child(side(&ch.before)))
-                .child(div().text_color(theme.muted_foreground).child("→"))
-                .child(
-                    div()
-                        .font_family(mono.clone())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.warning)
-                        .child(side(&ch.after)),
-                )
+            row.child(
+                div().font_family(mono.clone()).text_color(theme.muted_foreground).child(selectable(side(&ch.before))),
+            )
+            .child(div().text_color(theme.muted_foreground).child(selectable("→")))
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.warning)
+                    .child(selectable(side(&ch.after))),
+            )
         } else {
-            row.child(div().font_family(mono.clone()).child(side(&ch.before)))
-                .child(div().text_xs().text_color(theme.muted_foreground).child("unchanged"))
+            row.child(div().font_family(mono.clone()).child(selectable(side(&ch.before))))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(selectable("unchanged")))
         }
     }))
 }
@@ -749,7 +711,7 @@ impl Picker {
                 .border_1()
                 .border_color(color)
                 .text_color(color)
-                .child(text.to_string())
+                .child(selectable(text.to_string()))
         };
         let open = self.open.get();
         let Some(t) = self.rows.iter().find(|r| r.id == self.target) else { return div().into_any_element() };
@@ -766,14 +728,14 @@ impl Picker {
             .border_color(theme.border)
             .cursor_pointer()
             .text_sm()
-            .child(div().font_weight(FontWeight::BOLD).child(format!("#{}", t.id)))
-            .child(format!("{} · {}", t.when, t.by))
+            .child(div().font_weight(FontWeight::BOLD).child(selectable(format!("#{}", t.id))))
+            .child(selectable(format!("{} · {}", t.when, t.by)))
             .child(
                 div()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(muted)
-                    .child(format!("git {}", t.sha)),
+                    .child(selectable(format!("git {}", t.sha))),
             )
             .when(t.previous, |h| h.child(tag("previous release", theme.blue)))
             .child(div().flex_1())
@@ -783,7 +745,7 @@ impl Picker {
                     .text_xs()
                     .text_color(muted)
                     .child(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).size_3p5())
-                    .child(if open { "Hide" } else { "Other deployments" }),
+                    .child(selectable(if open { "Hide" } else { "Other deployments" })),
             )
             .on_click(move |_, window, _| {
                 flag.set(!flag.get());
@@ -798,7 +760,7 @@ impl Picker {
                             div()
                                 .when(*differs, |d| d.font_weight(FontWeight::BOLD))
                                 .when(!*differs, |d| d.text_color(muted))
-                                .child(format!("{name} {version}"))
+                                .child(selectable(format!("{name} {version}")))
                         }))
                     });
                     let (id, view) = (r.id, self.view.clone());
@@ -815,8 +777,20 @@ impl Picker {
                             Radio::new(("argo-rollback-radio", r.id.unsigned_abs() as usize))
                                 .checked(r.id == self.target)
                         })))
-                        .child(div().w(px(48.)).flex_none().font_weight(FontWeight::BOLD).child(format!("#{}", r.id)))
-                        .child(div().w(px(170.)).flex_none().truncate().child(format!("{} · {}", r.when, r.by)))
+                        .child(
+                            div()
+                                .w(px(48.))
+                                .flex_none()
+                                .font_weight(FontWeight::BOLD)
+                                .child(selectable(format!("#{}", r.id))),
+                        )
+                        .child(
+                            div()
+                                .w(px(170.))
+                                .flex_none()
+                                .truncate()
+                                .child(selectable(format!("{} · {}", r.when, r.by))),
+                        )
                         .child(
                             div()
                                 .w(px(70.))
@@ -824,7 +798,7 @@ impl Picker {
                                 .font_family(theme.mono_font_family.clone())
                                 .text_xs()
                                 .text_color(muted)
-                                .child(r.sha.clone()),
+                                .child(selectable(r.sha.clone())),
                         )
                         .child(div().w(px(110.)).flex_none().children(if r.running {
                             Some(tag("running now", theme.success))
@@ -834,12 +808,9 @@ impl Picker {
                             None
                         }))
                         .child(div().flex_1().min_w_0().children(versions))
-                        .children(
-                            r.live
-                                .clone()
-                                .filter(|_| !r.running)
-                                .map(|l| div().flex_none().text_xs().text_color(muted).child(format!("live {l}"))),
-                        )
+                        .children(r.live.clone().filter(|_| !r.running).map(|l| {
+                            div().flex_none().text_xs().text_color(muted).child(selectable(format!("live {l}")))
+                        }))
                         .when(!r.running && r.id != self.target, |h| {
                             h.cursor_pointer().on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
@@ -848,12 +819,9 @@ impl Picker {
                         })
                 }))
                 .child(
-                    div()
-                        .pl_6()
-                        .pt_1()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Argo CD keeps the last 10 deployments; older ones can't be rolled back to."),
+                    div().pl_6().pt_1().text_xs().text_color(muted).child(selectable(
+                        "Argo CD keeps the last 10 deployments; older ones can't be rolled back to.",
+                    )),
                 )
         });
         v_flex().gap_1().child(heading("Back to", cx)).child(head).children(rows).into_any_element()
@@ -876,8 +844,8 @@ fn rollback_body(changes: &Result<Vec<Change>, String>, info: &RollbackInfo, cx:
     let muted = theme.muted_foreground;
     let what = match changes {
         Ok(c) if !c.is_empty() => changes_table(c, cx),
-        Ok(_) => div().text_sm().text_color(muted).child("No image of the product is known."),
-        Err(why) => div().text_sm().text_color(theme.warning).child(why.clone()),
+        Ok(_) => div().text_sm().text_color(muted).child(selectable("No image of the product is known.")),
+        Err(why) => div().text_sm().text_color(theme.warning).child(selectable(why.clone())),
     };
     let git = info.git.clone().unwrap_or_else(|| "its own versions".into());
     let point = |warn: bool, bold: String, rest: String| {
@@ -885,18 +853,18 @@ fn rollback_body(changes: &Result<Vec<Change>, String>, info: &RollbackInfo, cx:
             .gap_1p5()
             .items_start()
             .text_sm()
-            .child(div().flex_none().text_color(if warn { theme.warning } else { muted }).child(if warn {
+            .child(div().flex_none().text_color(if warn { theme.warning } else { muted }).child(selectable(if warn {
                 "⚠"
             } else {
                 "–"
-            }))
+            })))
             .child(
                 h_flex()
                     .min_w_0()
                     .flex_wrap()
                     .gap_1()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(bold))
-                    .child(div().child(rest)),
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable(bold)))
+                    .child(div().child(selectable(rest))),
             )
     };
     let hooks = if info.hooks.is_empty() {
@@ -935,7 +903,7 @@ fn rollback_body(changes: &Result<Vec<Change>, String>, info: &RollbackInfo, cx:
                 .pt_2()
                 .text_sm()
                 .text_color(muted)
-                .child(format!("To go forward again: a Sync deploys git's version ({git}).")),
+                .child(selectable(format!("To go forward again: a Sync deploys git's version ({git})."))),
         )
         .into_any_element()
 }

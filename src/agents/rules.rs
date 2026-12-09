@@ -1,5 +1,6 @@
 //! The rule editor: one rule's fields, presets and the access tester.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
@@ -7,6 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_fle
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::matches::Found;
 use super::{AgentsView, RuleInputs, rule_with};
 use crate::k8s;
 use crate::mcp::{Access, Agent, Mode, PROTECTED, Rule, Verb, argo_home_patterns, is_protected_selector};
@@ -30,8 +32,9 @@ impl AgentsView {
         // A rule that names `@protected` is meant for them: no warning.
         let any_protected = !names_protected && matched.iter().any(|c| self.protected.contains(c));
         let argo_homes = argo_home_patterns(rule, &self.argo_homes);
+        let preview = self.preview(ix, rule);
         let label = |text: &'static str| {
-            div().w(px(96.)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(text)
+            div().w(px(96.)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(selectable(text))
         };
 
         let effects = h_flex().gap_1().children(Mode::ALL.into_iter().map(|m| {
@@ -74,7 +77,7 @@ impl AgentsView {
                         cx,
                     );
                 }))
-                .child(label)
+                .child(selectable(label))
         }));
 
         v_flex()
@@ -87,7 +90,7 @@ impl AgentsView {
                 h_flex()
                     .gap_2()
                     .child(div().w(px(4.)).h(px(22.)).rounded_sm().bg(effect_color))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("#{}", ix + 1)))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(selectable(format!("#{}", ix + 1))))
                     .child(effects)
                     // Made by approving a request: unlike a plain Allow, it wins over Ask rules.
                     .when(rule.approved && rule.effect == Mode::Allow, |d| {
@@ -98,7 +101,7 @@ impl AgentsView {
                                 .text_xs()
                                 .bg(theme.success.opacity(0.14))
                                 .text_color(theme.success)
-                                .child("approved: wins over Ask"),
+                                .child(selectable("approved: wins over Ask")),
                         )
                     })
                     .child(div().flex_1().child(Input::new(&inputs.note).small()))
@@ -106,11 +109,11 @@ impl AgentsView {
                         Some(t) if rule.expired() => div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("expired {} ago", k8s::age(t))),
-                        Some(t) => div().text_xs().text_color(theme.warning).child(format!(
+                            .child(selectable(format!("expired {} ago", k8s::age(t)))),
+                        Some(t) => div().text_xs().text_color(theme.warning).child(selectable(format!(
                             "expires in {}",
                             k8s::age(jiff::Timestamp::now() - (t - jiff::Timestamp::now()))
-                        )),
+                        ))),
                         None => div(),
                     })
                     .child(
@@ -183,56 +186,150 @@ impl AgentsView {
                             .gap_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(if let Some(e) = &self.contexts_error {
+                            .child(selectable(if let Some(e) = &self.contexts_error {
                                 format!("can't read the kubeconfig: {e}")
                             } else if matched.is_empty() {
                                 "matches no context".to_string()
                             } else {
                                 format!("matches {}:", matched.len())
-                            })
+                            }))
                             .children(matched.iter().map(|c| {
                                 div()
                                     .px_1()
                                     .rounded_sm()
                                     .bg(theme.secondary)
                                     .when(self.protected.contains(c), |d| d.text_color(theme.warning))
-                                    .child(c.clone())
+                                    .child(selectable(c.clone()))
                             }))
                             .when(any_protected && rule.effect != Mode::Deny, |d| {
-                                d.child(div().text_color(theme.warning).child("· includes protected contexts"))
+                                d.child(
+                                    div().text_color(theme.warning).child(selectable("· includes protected contexts")),
+                                )
                             })
                             .when(!argo_homes.is_empty(), |d| {
-                                d.child(div().text_color(theme.warning).child(format!(
+                                d.child(div().text_color(theme.warning).child(selectable(format!(
                                     "· {} is where Argo CD runs: Argo CD actions are judged where each Application \
                                      deploys (its destination's context and namespace), so this rule decides none",
                                     argo_homes.join(", ")
-                                )))
+                                ))))
                             })
                             .when(names_protected && rule.effect == Mode::Allow, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(theme.warning)
-                                        .child("· @protected only works in Ask and Deny rules: it allows nothing"),
-                                )
+                                d.child(div().text_color(theme.warning).child(selectable(
+                                    "· @protected only works in Ask and Deny rules: it allows nothing",
+                                )))
                             }),
                     ),
                 ),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(label("Resources"))
-                    .child(div().flex_1().child(Input::new(&inputs.resources).small())),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(label("Namespaces"))
-                    .child(div().flex_1().child(Input::new(&inputs.namespaces).small())),
-            )
+            .child(h_flex().gap_2().items_start().child(label("Resources")).child(
+                v_flex().flex_1().gap_0p5().child(Input::new(&inputs.resources).small()).child(self.render_found(
+                    ix,
+                    Which::Kinds,
+                    &preview.kinds,
+                    cx,
+                )),
+            ))
+            .child(h_flex().gap_2().items_start().child(label("Namespaces")).child(
+                v_flex().flex_1().gap_0p5().child(Input::new(&inputs.namespaces).small()).child(self.render_found(
+                    ix,
+                    Which::Namespaces,
+                    &preview.namespaces,
+                    cx,
+                )),
+            ))
             .child(
                 h_flex().gap_2().child(label("Names")).child(div().flex_1().child(Input::new(&inputs.names).small())),
             )
+    }
+
+    /// What a rule's Resources or Namespaces match: how many, the first ones (all of them once
+    /// expanded), the contexts that couldn't be read or weren't, and a hint when none match.
+    fn render_found(&self, ix: usize, which: Which, found: &Found, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let (one, many) = match which {
+            Which::Namespaces => ("namespace", "namespaces"),
+            Which::Kinds => ("kind", "kinds"),
+        };
+        let expanded = self.expanded_previews.contains(&(ix, which));
+        let known = found.known > 0;
+        let summary = if !known {
+            None
+        } else if found.all.is_empty() {
+            Some(format!("matches no {one}"))
+        } else if which == Which::Namespaces && found.contexts > 1 {
+            Some(format!(
+                "matches {} on {}:",
+                crate::plural::count_as(found.all.len(), one, many),
+                crate::plural::count(found.contexts, "context")
+            ))
+        } else {
+            Some(format!("matches {}:", crate::plural::count_as(found.all.len(), one, many)))
+        };
+        let shown = if expanded { found.all.len() } else { found.all.len().min(PREVIEW_MAX) };
+        let more = found.all.len() - shown;
+        let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
+            if !this.expanded_previews.remove(&(ix, which)) {
+                this.expanded_previews.insert((ix, which));
+            }
+            cx.notify();
+        };
+        let id = ix * 2 + which as usize;
+        let unread = found.unread.clone();
+        h_flex()
+            .flex_wrap()
+            .gap_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .when_some(summary, |d, text| {
+                d.child(div().when(found.all.is_empty(), |d| d.text_color(theme.warning)).child(selectable(text)))
+            })
+            .children(
+                found
+                    .all
+                    .iter()
+                    .take(shown)
+                    .map(|m| div().px_1().rounded_sm().bg(theme.secondary).child(selectable(m.clone()))),
+            )
+            .when(more > 0, |d| {
+                d.child(
+                    div()
+                        .id(("preview-more", id))
+                        .cursor_pointer()
+                        .text_color(theme.blue)
+                        .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                        .child(format!("+{more} more")),
+                )
+            })
+            .when(expanded && found.all.len() > PREVIEW_MAX, |d| {
+                d.child(
+                    div()
+                        .id(("preview-less", id))
+                        .cursor_pointer()
+                        .text_color(theme.blue)
+                        .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                        .child("show fewer"),
+                )
+            })
+            .when_some(found.hint.clone(), |d, hint| {
+                d.child(div().text_color(theme.warning).child(selectable(format!("· {hint}"))))
+            })
+            .children(found.failed.iter().map(|(c, e)| {
+                div().text_color(theme.warning).child(selectable(format!("· couldn't read the {many} of {c}: {e}")))
+            }))
+            .when(found.reading > 0, |d| {
+                d.child(selectable(format!("· reading {}…", crate::plural::count(found.reading, "context"))))
+            })
+            .when(!unread.is_empty(), |d| {
+                let label = format!("Read the {many} of {}", crate::plural::count(unread.len(), "more context"));
+                d.child(selectable(if known { "·".to_string() } else { format!("{many} not read:") })).child(
+                    Button::new(("preview-read", id))
+                        .xsmall()
+                        .ghost()
+                        .label(label)
+                        .tooltip(unread.join(", "))
+                        .on_click(cx.listener(move |this, _, _, cx| this.read_contexts(unread.clone(), cx))),
+                )
+            })
     }
 
     pub(super) fn render_presets(&self, agent: &Agent, cx: &mut Context<Self>) -> impl IntoElement {
@@ -248,7 +345,7 @@ impl AgentsView {
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Presets:"))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(selectable("Presets:")))
             .children(presets.into_iter().enumerate().map(|(i, (name, rules))| {
                 Button::new(("preset", i)).xsmall().outline().label(name).on_click(cx.listener(
                     move |this, _, window, cx| {
@@ -306,17 +403,20 @@ impl AgentsView {
                 None => div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Fill in a context and a resource to test."),
+                    .child(selectable("Fill in a context and a resource to test.")),
                 Some(_) if read_only => div().child(
                     h_flex()
                         .gap_2()
                         .text_sm()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.danger).child("Denied"))
                         .child(
                             div()
-                                .text_color(theme.muted_foreground)
-                                .child("the context is read-only (Settings → Contexts), whatever the rules say"),
-                        ),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.danger)
+                                .child(selectable("Denied")),
+                        )
+                        .child(div().text_color(theme.muted_foreground).child(selectable(
+                            "the context is read-only (Settings → Contexts), whatever the rules say",
+                        ))),
                 ),
                 Some(v) => {
                     let (color, word) = match v.mode {
@@ -339,12 +439,22 @@ impl AgentsView {
                         h_flex()
                             .gap_2()
                             .text_sm()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(word))
-                            .child(div().text_color(theme.muted_foreground).child(why)),
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(selectable(word)))
+                            .child(div().text_color(theme.muted_foreground).child(selectable(why))),
                     )
                 }
             })
     }
+}
+
+/// How many matches a preview shows before "+N more".
+const PREVIEW_MAX: usize = 10;
+
+/// Which preview of a rule.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Which {
+    Kinds,
+    Namespaces,
 }
 
 /// Argo CD's Application, as rules name it (not another group's `applications`).

@@ -79,7 +79,7 @@ pub(super) fn block(lines: &[DiffLine], names: (&str, &str), cx: &App) -> Div {
             .px_2()
             .when_some(bg, Styled::bg)
             .text_color(fg)
-            .child(div().flex_none().w(px(14.)).child(sign))
+            .child(div().flex_none().w(px(14.)).child(selectable(sign)))
             .child(div().min_w_0().child(selectable(text.to_string())))
     };
     let heading = |text: &str| {
@@ -92,7 +92,7 @@ pub(super) fn block(lines: &[DiffLine], names: (&str, &str), cx: &App) -> Div {
             .truncate()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(muted)
-            .child(text.to_string())
+            .child(selectable(text.to_string()))
     };
     v_flex()
         .rounded_md()

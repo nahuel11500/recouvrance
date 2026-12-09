@@ -2,6 +2,7 @@
 //! across namespaces and clusters, merged in time order in one view with the log controls
 //! of an object's page.
 
+use crate::ui::selectable::selectable;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::time::Duration;
@@ -212,8 +213,10 @@ impl Render for LogsPage {
         let finding = !self.waiting.is_empty();
         let body = match (&self.logs, finding) {
             (Some(logs), _) => logs.clone().into_any_element(),
-            (None, true) => div().text_sm().text_color(muted).child("Finding their pods…").into_any_element(),
-            (None, false) => div().text_sm().text_color(muted).child("No pods found").into_any_element(),
+            (None, true) => {
+                div().text_sm().text_color(muted).child(selectable("Finding their pods…")).into_any_element()
+            }
+            (None, false) => div().text_sm().text_color(muted).child(selectable("No pods found")).into_any_element(),
         };
         v_flex()
             .size_full()
@@ -222,26 +225,28 @@ impl Render for LogsPage {
             .child(
                 v_flex()
                     .gap_0p5()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(self.title()))
-                    .child(div().text_xs().text_color(muted).child(self.scope()))
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(selectable(self.title())))
+                    .child(div().text_xs().text_color(muted).child(selectable(self.scope())))
                     .when(self.rows_left_out > 0, |d| {
-                        d.child(div().text_xs().text_color(muted).child(format!(
+                        d.child(div().text_xs().text_color(muted).child(selectable(format!(
                             "{} left out: the pods of {MAX_LOG_PODS} rows at most are read",
                             crate::plural::count(self.rows_left_out, "checked row")
-                        )))
+                        ))))
                     })
                     .when(finding && self.logs.is_some(), |d| {
                         let on = self.waiting.join(", ");
-                        d.child(div().text_xs().text_color(muted).child(format!("Finding pods on {on}…")))
+                        d.child(div().text_xs().text_color(muted).child(selectable(format!("Finding pods on {on}…"))))
                     })
                     .children(
                         self.errors
                             .iter()
                             .take(ERRORS_SHOWN)
-                            .map(|e| div().text_xs().text_color(danger).child(e.clone())),
+                            .map(|e| div().text_xs().text_color(danger).child(selectable(e.clone()))),
                     )
                     .when(extra > 0, |d| {
-                        d.child(div().text_xs().text_color(danger).child(format!("…and {extra} more errors")))
+                        d.child(
+                            div().text_xs().text_color(danger).child(selectable(format!("…and {extra} more errors"))),
+                        )
                     }),
             )
             .child(div().flex_1().min_h_0().child(body))

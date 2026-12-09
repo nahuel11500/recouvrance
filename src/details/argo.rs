@@ -5,12 +5,12 @@
 //! as a Kubernetes object is not acted on from its page: it opens on the Argo CD page, found
 //! by its uid.
 
+use crate::ui::selectable::selectable;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use serde_json::Value;
 
@@ -138,7 +138,10 @@ pub(crate) fn confirm_api_action_with(
             let _ = cx.update(|window, cx| match result {
                 Ok(app) => confirm_api(endpoint, ns, name, action, &app, extra, window, cx),
                 Err(e) => window.push_notification(
-                    Notification::error(format!("{} failed: the Application could not be read: {e}", action.label())),
+                    crate::ui::selectable::error(format!(
+                        "{} failed: the Application could not be read: {e}",
+                        action.label()
+                    )),
                     cx,
                 ),
             });
@@ -161,7 +164,7 @@ fn confirm_api(
 ) {
     let refused = |why: String, window: &mut Window, cx: &mut App| {
         let msg = format!("{} Application {name}: Argo CD would refuse it: {why}.", action.label());
-        window.push_notification(Notification::error(msg), cx);
+        window.push_notification(crate::ui::selectable::error(msg), cx);
     };
     let checked = action.op().map(|op| ops::refusal(app, &op).map_or_else(|| ops::pinned(app, &op), Err));
     let call = match (action, checked) {
@@ -220,7 +223,7 @@ fn confirm_api(
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let (endpoint, ns, name, call, guard) =
             (endpoint.clone(), ns.clone(), name.clone(), call.clone(), guard.clone());
-        let mut alert = alert.title(title.clone()).description(note.clone());
+        let mut alert = alert.title(selectable(title.clone())).description(selectable(note.clone()));
         if let Some(body) = &body {
             alert = alert.child(body(cx));
         }
@@ -245,8 +248,10 @@ fn confirm_api(
                 .spawn(cx, async move |cx| {
                     let result = write.await;
                     let _ = cx.update(|window, cx| match result {
-                        Ok(msg) => window.push_notification(Notification::success(msg), cx),
-                        Err(e) => window.push_notification(Notification::error(format!("{label} failed: {e}")), cx),
+                        Ok(msg) => window.push_notification(crate::ui::selectable::success(msg), cx),
+                        Err(e) => {
+                            window.push_notification(crate::ui::selectable::error(format!("{label} failed: {e}")), cx);
+                        }
                     });
                 })
                 .detach();
@@ -297,8 +302,8 @@ pub(crate) fn confirm_api_delete(
         let (endpoint, ns, name, call, guard) =
             (endpoint.clone(), ns.clone(), name.clone(), call.clone(), guard.clone());
         alert
-            .title(title.clone())
-            .description(note)
+            .title(selectable(title.clone()))
+            .description(selectable(note))
             .child(confirm_with(&cmd, Some(&guard), &RunAs::default(), cx))
             .confirm_buttons("Delete", true, Some(&guard))
             .on_ok(move |_, window, cx| {
@@ -313,8 +318,9 @@ pub(crate) fn confirm_api_delete(
                     .spawn(cx, async move |cx| {
                         let result = write.await;
                         let _ = cx.update(|window, cx| match result {
-                            Ok(msg) => window.push_notification(Notification::success(msg), cx),
-                            Err(e) => window.push_notification(Notification::error(format!("Delete failed: {e}")), cx),
+                            Ok(msg) => window.push_notification(crate::ui::selectable::success(msg), cx),
+                            Err(e) => window
+                                .push_notification(crate::ui::selectable::error(format!("Delete failed: {e}")), cx),
                         });
                     })
                     .detach();

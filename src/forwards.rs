@@ -93,11 +93,12 @@ pub fn is_web_link(url: &str) -> bool {
 /// Open a web link in the browser; anything else is refused, and the window says so.
 pub fn open_url(url: &str, window: &mut Window, cx: &mut App) {
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::component::notification::Notification;
     if !open_web_link(url, cx) {
         let shown: String = url.chars().take(80).collect();
-        window
-            .push_notification(Notification::warning(format!("Not opened: {shown} is not an http or https link")), cx);
+        window.push_notification(
+            crate::ui::selectable::warning(format!("Not opened: {shown} is not an http or https link")),
+            cx,
+        );
     }
 }
 

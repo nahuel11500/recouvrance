@@ -44,13 +44,14 @@ Useful variables: `RECOUVRANCE_PAGE` (`apply`, `settings`, `cluster`, `access`, 
 shows the Argo CD dashboard on a made-up example, no real data (`argo-example-expired`: after its
 login expired; `argo-example-view:resources`, or `sync`, `history`, `details`: one of its
 views; `argo-example-view:all`: its Overview with every part unfolded; `argo-example-sync:running`, `:failed`
-or `:done`: its Sync dialog, `:running-card` the Overview during that sync, `:running-stop` what Stop the sync says of it; `argo-example-dialog:diff`, or `problems`, `pods`, `jobs`, `jobs-failed`, `history`: one of
+or `:done`: its Sync dialog, `:opened` the sync running opened with no journal (times from Argo CD's data), `:presync`
+one opened while Argo CD deletes the last run of its PreSync hook, `:running-card` the Overview during that sync, `:running-stop` what Stop the sync says of it; `argo-example-dialog:diff`, or `problems`, `pods`, `jobs`, `jobs-failed`, `history`: one of
 its details in its dialog), `page:argo,argo-journal-example`
 its sync journal, `page:argo,argo-example-list` its list of environments,
 `page:argo,argo-example-overview` its overview, `page:argo,argo-example-diff` a grouped diff, and
 `page:argo,argo-sync-example-oos` (or `-example`, `-example-oos-armed`) its grouped sync, and
 `-example-running` or `-example-done` the same once sent, followed resource by resource), `RECOUVRANCE_INPUT`
-(`click:x,y;key:enter;wait:2`; `shot:name.png` saves a frame next to the snapshot, for
+(`click:x,y;key:enter;wait:2`, `move:x,y` to hover, `drag:x1,y1,x2,y2` and `selected:` to print the text a drag selected; `shot:name.png` saves a frame next to the snapshot, for
 recordings), `RECOUVRANCE_WRITES=1`, `RECOUVRANCE_DARK=1`, `RECOUVRANCE_ZOOM`,
 `RECOUVRANCE_SIZE=1000x800` (the window's size, 1500x920 by default), and `RECOUVRANCE_METER=1`, which prints at the end what the run cost: each cluster's API requests and
 bytes by kind, the heaviest requests, and the peak memory. Point `XDG_CONFIG_HOME` at a scratch

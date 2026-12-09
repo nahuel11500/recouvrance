@@ -118,7 +118,7 @@ pub fn container(ctx: &Ctx, name: &str, cx: &App) -> AnyElement {
     let obj = ctx.obj;
     let containers = k8s::spec_containers(&obj["spec"]);
     let Some(sc) = containers.iter().find(|c| c.name == name) else {
-        return div().child("Container not found").into_any_element();
+        return div().child(selectable("Container not found")).into_any_element();
     };
     let (c, st) = (sc.spec, sc.status(obj));
     let state = container_state(st);
@@ -349,7 +349,7 @@ fn container_env(ctx: &Ctx, c: &Value, cx: &App) -> Vec<AnyElement> {
                 .text_sm()
                 .text_color(cx.theme().blue)
                 .cursor_pointer()
-                .child(if hidden > 0 { format!("Show {hidden} more") } else { "Show less".to_string() })
+                .child(selectable(if hidden > 0 { format!("Show {hidden} more") } else { "Show less".to_string() }))
                 .on_click(move |_, _, cx| {
                     let _ = panel.update(cx, crate::details::DetailPanel::toggle_env);
                 }),
@@ -642,6 +642,33 @@ pub fn next_pod_order(current: PodOrder, col: PodSort) -> PodOrder {
 
 /// Sort the rows. CPU and memory sort on usage, pods without a reading last either way;
 /// ascending age is the newest first. Ties keep the load order.
+/// What item of a pods table a row is: a pod's row, the fold over a node's finished pods, or
+/// one of those under it once opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PodItem {
+    Row(usize),
+    Fold,
+    Finished(usize),
+}
+
+/// How many items a pods table has: its rows, then the fold when some pods finished, and
+/// those pods when it is open.
+pub fn pod_items(rows: usize, finished: usize, open: bool) -> usize {
+    match finished {
+        0 => rows,
+        n => rows + 1 + if open { n } else { 0 },
+    }
+}
+
+/// The item `i` of a pods table (`pod_items`).
+pub fn pod_item(i: usize, rows: usize, finished: usize) -> PodItem {
+    match i.checked_sub(rows) {
+        None => PodItem::Row(i),
+        Some(0) if finished > 0 => PodItem::Fold,
+        Some(j) => PodItem::Finished(j.saturating_sub(1)),
+    }
+}
+
 pub fn sort_pod_rows(rows: &mut [PodRow], order: PodOrder) {
     let Some((col, desc)) = order else {
         rows.sort_unstable_by_key(|r| r.order);
@@ -709,8 +736,12 @@ fn shrinks(title: &str) -> bool {
 /// The header of a pods table; its rows are items of the page's list (`pod_row`). A click
 /// on a column sorts on it.
 pub(super) fn pods_table(ctx: &Ctx, cx: &App) -> AnyElement {
-    if ctx.related.pod_rows.is_empty() {
-        return div().text_sm().text_color(cx.theme().muted_foreground).child("No pods.").into_any_element();
+    if ctx.related.pod_rows.is_empty() && ctx.related.finished_rows.is_empty() {
+        return div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(selectable("No pods."))
+            .into_any_element();
     }
     let muted = cx.theme().muted_foreground;
     h_flex()
@@ -730,7 +761,7 @@ pub(super) fn pods_table(ctx: &Ctx, cx: &App) -> AnyElement {
                 .gap_1()
                 .cursor_pointer()
                 .hover(|s| s.text_color(cx.theme().foreground))
-                .child(title)
+                .child(selectable(title))
                 .when_some(sorted, |d, desc| {
                     let icon = if desc { Lucide::SortDescending } else { Lucide::SortAscending };
                     d.child(Icon::new(icon).size_3())
@@ -739,6 +770,27 @@ pub(super) fn pods_table(ctx: &Ctx, cx: &App) -> AnyElement {
                     let _ = panel.update(cx, |p, cx| p.sort_pods(col, cx));
                 })
         }))
+        .into_any_element()
+}
+
+/// The fold over a node's finished pods, under its table: "▸ 1888 finished", closed by
+/// default; a click shows them under it.
+pub(super) fn finished_fold(ctx: &Ctx, cx: &App) -> AnyElement {
+    let panel = ctx.panel.clone();
+    let open = ctx.finished_open;
+    h_flex()
+        .id("finished-pods")
+        .gap_1()
+        .py_1()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .cursor_pointer()
+        .hover(|s| s.text_color(cx.theme().foreground))
+        .child(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).size_3())
+        .child(selectable(format!("{} finished", ctx.related.finished_rows.len())))
+        .on_click(move |_, _, cx| {
+            let _ = panel.update(cx, crate::details::DetailPanel::toggle_finished);
+        })
         .into_any_element()
 }
 
@@ -809,7 +861,7 @@ pub(super) fn pod_row(ctx: &Ctx, p: &PodRow, cx: &App) -> AnyElement {
         cell.child(
             h_flex()
                 .gap_2()
-                .child(div().w(px(64.)).flex_none().child(value.map_or_default(format)))
+                .child(div().w(px(64.)).flex_none().child(selectable(value.map_or_default(format))))
                 .child(div().flex_1().child(usage_bar(value, request, limit, color, cx))),
         )
     };
@@ -817,17 +869,21 @@ pub(super) fn pod_row(ctx: &Ctx, p: &PodRow, cx: &App) -> AnyElement {
     let cells = pod_columns(ctx.ns().is_some()).into_iter().map(|(title, width, _)| {
         let cell = pod_cell(title, width);
         match title {
-            "Namespace" => cell.text_color(theme.muted_foreground).child(p.namespace.clone().unwrap_or_default()),
+            "Namespace" => {
+                cell.text_color(theme.muted_foreground).child(selectable(p.namespace.clone().unwrap_or_default()))
+            }
             "Name" => cell.child(ctx.link_in(p.name.clone(), "pods", &p.name, p.namespace.clone(), cx)),
             "Ready" => cell
                 .text_color(if p.ready == p.total { theme.success } else { theme.warning })
-                .child(format!("{}/{}", p.ready, p.total)),
-            "Status" => cell.text_color(state_color(&p.phase, cx)).child(p.phase.clone()),
+                .child(selectable(format!("{}/{}", p.ready, p.total))),
+            "Status" => cell.text_color(state_color(&p.phase, cx)).child(selectable(p.phase.clone())),
             "CPU" => usage(cell, p.cpu, k8s::format_cpu, theme.blue),
             "Memory" => usage(cell, p.mem, k8s::format_bytes, theme.success),
-            "Restarts" => cell.when(p.restarts > 0, |d| d.text_color(theme.warning)).child(p.restarts.to_string()),
+            "Restarts" => {
+                cell.when(p.restarts > 0, |d| d.text_color(theme.warning)).child(selectable(p.restarts.to_string()))
+            }
             "Node" => cell.child(ctx.link(p.node.clone(), "nodes", &p.node, cx)),
-            _ => cell.text_color(theme.muted_foreground).child(p.created.map_or_default(k8s::age)),
+            _ => cell.text_color(theme.muted_foreground).child(selectable(p.created.map_or_default(k8s::age))),
         }
     });
     h_flex().gap_3().py_1().text_sm().border_b_1().border_color(theme.border).children(cells).into_any_element()

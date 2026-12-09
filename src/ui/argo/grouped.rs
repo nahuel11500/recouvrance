@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -261,9 +262,9 @@ impl ArgoView {
                     .disabled(self.kept == 0)
                     .on_click(cx.listener(|this, _, _, cx| this.pick_filtered(cx))),
             )
-            .when(n + hidden == 0, |h| h.child(div().text_xs().text_color(muted).child(pick_group_hint)))
+            .when(n + hidden == 0, |h| h.child(div().text_xs().text_color(muted).child(selectable(pick_group_hint))))
             .when(n + hidden > 0, |h| {
-                h.child(div().text_sm().child(picked))
+                h.child(div().text_sm().child(selectable(picked)))
                     .child(
                         Button::new("argo-pick-clear")
                             .small()
@@ -295,8 +296,14 @@ impl ArgoView {
                 Button::new("argo-sync-show")
                     .small()
                     .ghost()
-                    .icon(Lucide::LoaderCircle)
-                    .label(g.status())
+                    // The sync runs: its spinner turns.
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(Spinner::new().icon(Icon::new(Lucide::LoaderCircle)).small())
+                            .child(g.status()),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.show_sync(cx)))
             }))
             .child(div().flex_1())
@@ -550,10 +557,12 @@ impl ArgoView {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Diff of {}", crate::plural::count(n, "Application"))),
+                    .child(selectable(format!("Diff of {}", crate::plural::count(n, "Application")))),
             )
             .child(div().flex_1())
-            .when(reading, |h| h.child(div().text_xs().text_color(muted).child(format!("Read {} of {n}…", g.done))))
+            .when(reading, |h| {
+                h.child(div().text_xs().text_color(muted).child(selectable(format!("Read {} of {n}…", g.done))))
+            })
             .child(
                 Button::new("argo-grouped-sync")
                     .small()
@@ -583,39 +592,41 @@ impl ArgoView {
         let more_noise = g.noise_groups.len().saturating_sub(GROUPS_SHOWN);
         let read_ok = ok.len();
         let more = |n: usize, what: &str| {
-            div().text_xs().text_color(muted).child(format!("… {} more", crate::plural::count(n, what)))
+            div().text_xs().text_color(muted).child(selectable(format!("… {} more", crate::plural::count(n, what))))
         };
-        let error_lines = |list: &[(String, Vec<usize>)]| -> Vec<Div> {
-            let mut out: Vec<Div> = list
-                .iter()
-                .take(ERRORS_SHOWN)
-                .map(|(e, apps)| {
-                    let which = some(apps.iter().map(|&i| name(i)), APPS_NAMED);
-                    div().child(selectable(format!(
-                        "{e} ({}: {which})",
-                        crate::plural::count(apps.len(), "Application")
-                    )))
-                })
-                .collect();
-            if list.len() > ERRORS_SHOWN {
-                out.push(div().child(format!("… {} more", crate::plural::count(list.len() - ERRORS_SHOWN, "error"))));
-            }
-            out
-        };
+        let error_lines =
+            |list: &[(String, Vec<usize>)]| -> Vec<Div> {
+                let mut out: Vec<Div> = list
+                    .iter()
+                    .take(ERRORS_SHOWN)
+                    .map(|(e, apps)| {
+                        let which = some(apps.iter().map(|&i| name(i)), APPS_NAMED);
+                        div().child(selectable(format!(
+                            "{e} ({}: {which})",
+                            crate::plural::count(apps.len(), "Application")
+                        )))
+                    })
+                    .collect();
+                if list.len() > ERRORS_SHOWN {
+                    out.push(div().child(selectable(format!(
+                        "… {} more",
+                        crate::plural::count(list.len() - ERRORS_SHOWN, "error")
+                    ))));
+                }
+                out
+            };
         let body = v_flex()
             .gap_2()
-            .child(div().text_xs().text_color(muted).child(
+            .child(div().text_xs().text_color(muted).child(selectable(
                 "What a sync of each would change now: its live objects against what Argo CD would apply (its \
                  managed resources). The same change in several Applications is one line; unfold it to see each \
                  one's diff.",
-            ))
+            )))
             .when(g.left_out > 0, |v| {
-                v.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child(format!("{} more picked are not read: at most {MAX_APPS} at a time.", g.left_out)),
-                )
+                v.child(div().text_xs().text_color(theme.warning).child(selectable(format!(
+                    "{} more picked are not read: at most {MAX_APPS} at a time.",
+                    g.left_out
+                ))))
             })
             .children(summary.map(|(heading, lines)| {
                 v_flex()
@@ -623,28 +634,30 @@ impl ArgoView {
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(heading)))
                     .children(lines.into_iter().map(|l| div().pl_3().text_sm().child(selectable(format!("• {l}")))))
             }))
-            .when(nothing, |v| v.child(div().text_sm().text_color(muted).child("A sync would change nothing.")))
+            .when(nothing, |v| {
+                v.child(div().text_sm().text_color(muted).child(selectable("A sync would change nothing.")))
+            })
             .when(read_ok > 0, |v| {
-                v.child(div().text_xs().text_color(muted).child(format!(
+                v.child(div().text_xs().text_color(muted).child(selectable(format!(
                     "{} would change in {} read, {} as git has them already",
                     crate::plural::count(changed, "resource"),
                     crate::plural::count(read_ok, "Application"),
                     same
-                )))
+                ))))
             })
             .when(noise_total > 0, |v| {
                 v.child(
-                    h_flex().gap_2().text_xs().text_color(muted).child(noise_line).child(
+                    h_flex().gap_2().text_xs().text_color(muted).child(selectable(noise_line)).child(
                         link("argo-grouped-noise", if g.noise { "hide" } else { "show" }, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.update_grouped(cx, |g| g.noise = !g.noise))),
                     ),
                 )
             })
             .when(hooks > 0, |v| {
-                v.child(div().text_xs().text_color(muted).child(format!(
+                v.child(div().text_xs().text_color(muted).child(selectable(format!(
                     "{} left out: they run during a sync rather than being kept in sync.",
                     crate::plural::count(hooks, "hook")
-                )))
+                ))))
             })
             .children(
                 g.groups
@@ -655,7 +668,7 @@ impl ArgoView {
             )
             .when(more_groups > 0, |v| v.child(more(more_groups, "change")))
             .when(g.noise && !g.noise_groups.is_empty(), |v| {
-                v.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("NOISE"))
+                v.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(selectable("NOISE")))
                     .children(
                         g.noise_groups
                             .iter()
@@ -692,7 +705,9 @@ impl ArgoView {
                         .gap_0p5()
                         .text_xs()
                         .text_color(theme.warning)
-                        .child("Argo CD could not compare these with git, so what a sync would do isn't known:")
+                        .child(selectable(
+                            "Argo CD could not compare these with git, so what a sync would do isn't known:",
+                        ))
                         .children(error_lines(&not_compared)),
                 )
             })
@@ -702,7 +717,7 @@ impl ArgoView {
                         .gap_0p5()
                         .text_xs()
                         .text_color(theme.danger)
-                        .child("Could not be read:")
+                        .child(selectable("Could not be read:"))
                         .children(error_lines(&errors)),
                 )
             });
@@ -769,7 +784,7 @@ impl ArgoView {
                                     shown.push(
                                         v_flex()
                                             .gap_0p5()
-                                            .child(div().text_xs().text_color(muted).child(r.key.label()))
+                                            .child(div().text_xs().text_color(muted).child(selectable(r.key.label())))
                                             .child(lines_block(
                                                 r.lines(g.noise),
                                                 ("In the cluster", "After a sync"),
@@ -783,21 +798,17 @@ impl ArgoView {
                                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(selectable(name(*a))))
                                 .children(shown)
                                 .when(more > 0, |v| {
-                                    v.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(format!("… {} more", crate::plural::count(more, "resource"))),
-                                    )
+                                    v.child(div().text_xs().text_color(muted).child(selectable(format!(
+                                        "… {} more",
+                                        crate::plural::count(more, "resource")
+                                    ))))
                                 })
                         }))
                         .when(more_apps > 0, |v| {
-                            v.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(format!("… {} more", crate::plural::count(more_apps, "Application"))),
-                            )
+                            v.child(div().text_xs().text_color(muted).child(selectable(format!(
+                                "… {} more",
+                                crate::plural::count(more_apps, "Application")
+                            ))))
                         }),
                 )
             })

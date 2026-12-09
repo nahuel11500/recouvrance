@@ -1,6 +1,7 @@
 //! Workloads overview: status bars per kind, recent warnings and restarts,
 //! and containers close to their limits.
 
+use crate::ui::selectable::selectable;
 use std::collections::BTreeMap;
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -762,7 +763,7 @@ fn pdb_counts(pdbs: &[PdbLite]) -> Vec<(String, usize, Tone)> {
 
 /// "forbidden" / "failed: …" next to a section's title, when its list could not be read.
 fn section_error(errors: &[String], color: Hsla) -> Option<Div> {
-    (!errors.is_empty()).then(|| div().text_xs().text_color(color).child(errors.join(", ")))
+    (!errors.is_empty()).then(|| div().text_xs().text_color(color).child(selectable(errors.join(", "))))
 }
 
 impl Dashboard {
@@ -792,7 +793,7 @@ impl Dashboard {
                     context: Some(context.clone()),
                 });
             }))
-            .child(text)
+            .child(selectable(text))
     }
 }
 
@@ -812,24 +813,20 @@ impl Render for Dashboard {
             v_flex()
                 .w(px(170.))
                 .gap_1()
-                .child(div().text_base().child(k.title))
+                .child(div().text_base().child(selectable(k.title)))
                 .child(
                     h_flex().h(px(12.)).w_full().rounded_sm().overflow_hidden().bg(theme.secondary).children(segments),
                 )
-                .child(
-                    v_flex().text_xs().children(
-                        k.counts
-                            .iter()
-                            .map(|(label, n, tone)| div().text_color(tone.color(cx)).child(format!("{n} {label}"))),
-                    ),
-                )
+                .child(v_flex().text_xs().children(k.counts.iter().map(|(label, n, tone)| {
+                    div().text_color(tone.color(cx)).child(selectable(format!("{n} {label}")))
+                })))
                 .when(!k.errors.is_empty(), |d| {
-                    d.child(div().text_xs().text_color(theme.danger).child(k.errors.join(", ")))
+                    d.child(div().text_xs().text_color(theme.danger).child(selectable(k.errors.join(", "))))
                 })
                 .when(total == 0 && !k.loading && k.errors.is_empty(), |d| {
-                    d.child(div().text_xs().text_color(muted).child("None"))
+                    d.child(div().text_xs().text_color(muted).child(selectable("None")))
                 })
-                .when(k.loading, |d| d.child(div().text_xs().text_color(muted).child("Loading…")))
+                .when(k.loading, |d| d.child(div().text_xs().text_color(muted).child(selectable("Loading…"))))
                 .into_any_element()
         }));
 
@@ -840,13 +837,13 @@ impl Render for Dashboard {
                 h_flex()
                     .gap_2()
                     .items_baseline()
-                    .child(div().text_base().child("Recent warnings"))
+                    .child(div().text_base().child(selectable("Recent warnings")))
                     .child(
                         // Event counts are cumulative since first seen, so count reasons, not occurrences.
-                        div().text_xs().text_color(muted).child(format!(
+                        div().text_xs().text_color(muted).child(selectable(format!(
                             "{} active in the last hour",
                             crate::plural::count(data.warnings.len(), "reason")
-                        )),
+                        ))),
                     )
                     .children(section_error(&data.warnings_errors, theme.danger)),
             )
@@ -859,18 +856,23 @@ impl Render for Dashboard {
                     .border_dashed()
                     .border_color(theme.border)
                     .when(data.warnings.is_empty() && !data.loading_details && data.warnings_errors.is_empty(), |d| {
-                        d.child(div().text_sm().text_color(muted).child("No warnings in the last hour."))
+                        d.child(div().text_sm().text_color(muted).child(selectable("No warnings in the last hour.")))
                     })
                     .when(data.warnings.is_empty() && data.loading_details, |d| {
-                        d.child(div().text_sm().text_color(muted).child("Loading…"))
+                        d.child(div().text_sm().text_color(muted).child(selectable("Loading…")))
                     })
                     .children(data.warnings.iter().take(12).map(|w| {
                         h_flex()
                             .gap_1()
                             .text_sm()
-                            .child(div().text_color(theme.warning).child(w.reason.clone()))
-                            .child(div().text_xs().text_color(muted).child(format!("×{} total", w.count)))
-                            .child(div().text_xs().text_color(muted).child(format!("{} ago", k8s::age(w.last))))
+                            .child(div().text_color(theme.warning).child(selectable(w.reason.clone())))
+                            .child(div().text_xs().text_color(muted).child(selectable(format!("×{} total", w.count))))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(selectable(format!("{} ago", k8s::age(w.last)))),
+                            )
                     })),
             );
 
@@ -883,11 +885,11 @@ impl Render for Dashboard {
                 h_flex()
                     .gap_2()
                     .text_sm()
-                    .child(div().text_color(muted).child(if self.multi {
+                    .child(div().text_color(muted).child(selectable(if self.multi {
                         format!("{} · {} /", r.context, r.namespace)
                     } else {
                         format!("{} /", r.namespace)
-                    }))
+                    })))
                     .child(self.open_link(
                         r.pod.clone(),
                         "pods",
@@ -896,13 +898,13 @@ impl Render for Dashboard {
                         r.context.clone(),
                         cx,
                     ))
-                    .child(div().text_color(danger).text_xs().child(r.reason.clone()))
-                    .child(div().text_xs().child(if r.container.is_empty() {
+                    .child(div().text_color(danger).text_xs().child(selectable(r.reason.clone())))
+                    .child(div().text_xs().child(selectable(if r.container.is_empty() {
                         format!("(×{})", r.count)
                     } else {
                         format!("(×{}) {}", r.count, r.container)
-                    }))
-                    .child(div().text_xs().text_color(muted).child(format!("{} ago", k8s::age(r.when))))
+                    })))
+                    .child(div().text_xs().text_color(muted).child(selectable(format!("{} ago", k8s::age(r.when)))))
                     .into_any_element()
             })
             .collect();
@@ -914,7 +916,7 @@ impl Render for Dashboard {
                 h_flex()
                     .gap_2()
                     .items_baseline()
-                    .child(div().text_base().child("Recent restarts"))
+                    .child(div().text_base().child(selectable("Recent restarts")))
                     .children(section_error(&data.pods_errors, danger)),
             )
             .child(
@@ -926,13 +928,13 @@ impl Render for Dashboard {
                     .border_dashed()
                     .border_color(theme.border)
                     .when(restarts_rows.is_empty() && data.pods_errors.is_empty(), |d| {
-                        d.items_center().justify_center().child(div().text_sm().text_color(muted).child(
+                        d.items_center().justify_center().child(div().text_sm().text_color(muted).child(selectable(
                             if data.loading_details {
                                 "Loading…"
                             } else {
                                 "No containers have restarted in the last hour."
                             },
-                        ))
+                        )))
                     })
                     .children(restarts_rows),
             );
@@ -955,11 +957,11 @@ impl Render for Dashboard {
                         h_flex()
                             .w(px(420.))
                             .gap_1()
-                            .child(div().text_color(muted).child(if self.multi {
+                            .child(div().text_color(muted).child(selectable(if self.multi {
                                 format!("{} · {} /", h.context, h.namespace)
                             } else {
                                 format!("{} /", h.namespace)
-                            }))
+                            })))
                             .child(self.open_link(
                                 h.pod.clone(),
                                 "pods",
@@ -969,9 +971,9 @@ impl Render for Dashboard {
                                 cx,
                             )),
                     )
-                    .child(div().w(px(160.)).child(h.container.clone()))
-                    .child(div().w(px(160.)).child(fmt(h.cpu, k8s::format_cpu)))
-                    .child(div().w(px(160.)).child(fmt(h.mem, k8s::format_bytes)))
+                    .child(div().w(px(160.)).child(selectable(h.container.clone())))
+                    .child(div().w(px(160.)).child(selectable(fmt(h.cpu, k8s::format_cpu))))
+                    .child(div().w(px(160.)).child(selectable(fmt(h.mem, k8s::format_bytes))))
                     .into_any_element()
             })
             .collect();
@@ -982,11 +984,16 @@ impl Render for Dashboard {
                 h_flex()
                     .gap_2()
                     .items_baseline()
-                    .child(div().text_base().child("Abnormal resource usage"))
+                    .child(div().text_base().child(selectable("Abnormal resource usage")))
                     .children(section_error(&data.pods_errors, theme.danger))
                     .children(section_error(&data.usage_errors, theme.warning)),
             )
-            .child(div().text_xs().text_color(muted).child("Containers using more than 95% of a CPU or memory limit"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(selectable("Containers using more than 95% of a CPU or memory limit")),
+            )
             .child(
                 h_flex()
                     .gap_3()
@@ -995,25 +1002,25 @@ impl Render for Dashboard {
                     .text_color(muted)
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().w(px(420.)).child("Pod"))
-                    .child(div().w(px(160.)).child("Container"))
-                    .child(div().w(px(160.)).child("CPU"))
-                    .child(div().w(px(160.)).child("Memory")),
+                    .child(div().w(px(420.)).child(selectable("Pod")))
+                    .child(div().w(px(160.)).child(selectable("Container")))
+                    .child(div().w(px(160.)).child(selectable("CPU")))
+                    .child(div().w(px(160.)).child(selectable("Memory"))),
             )
             .when(data.hot_skipped, |d| {
-                d.child(div().py_1().text_xs().text_color(theme.warning).child(format!(
+                d.child(div().py_1().text_xs().text_color(theme.warning).child(selectable(format!(
                     "More than {FULL_POD_LIMIT} pods: limits not checked everywhere. Pick a namespace to see them."
-                )))
+                ))))
             })
             // No all-clear while some usage could not be read.
             .when(
                 hot_rows.is_empty() && !data.hot_skipped && data.pods_errors.is_empty() && data.usage_errors.is_empty(),
                 |d| {
-                    d.child(div().py_2().text_sm().text_color(muted).child(if data.loading_details {
+                    d.child(div().py_2().text_sm().text_color(muted).child(selectable(if data.loading_details {
                         "Loading…"
                     } else {
                         "Nothing close to its limits."
-                    }))
+                    })))
                 },
             )
             .children(hot_rows);

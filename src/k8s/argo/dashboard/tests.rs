@@ -4,10 +4,11 @@ use serde_json::{Value, json};
 
 use super::example::{self, ENVIRONMENTS};
 use super::{
-    AskScope, Cards, DiffSummary, Image, Problem, Read, deployed, diff_from_git, diff_from_status, history,
-    image_changes, last_sync, managed_path, problems_from_status, problems_from_tree, problems_question, remember,
-    revision_path, source_images, split_image, state, tree_path, versions, who,
+    AskScope, Cards, DiffSummary, Image, Problem, Read, app_trouble, deployed, diff_from_git, diff_from_status,
+    environment_question, history, image_changes, last_sync, managed_path, problems_from_status, problems_from_tree,
+    remember, revision_path, source_images, split_image, state, tree_path, versions, who, worth_asking,
 };
+use crate::k8s::argo::Summary;
 use crate::k8s::argo::server::Login;
 use crate::status::Tone;
 
@@ -412,6 +413,7 @@ fn a_status_without_health_says_nothing_either_way() {
         commits: Vec::new(),
         note: Some("no server".into()),
         journal: None,
+        hook_jobs: Default::default(),
     };
     let cards = Cards::of(read(prod), None, now());
     assert!(cards.problems.rows.is_empty() && !cards.clean_is_known(), "Degraded, nothing found: unknown");
@@ -718,6 +720,7 @@ fn a_degraded_object_below_makes_a_healthy_state_bad() {
         commits: Vec::new(),
         note: None,
         journal: None,
+        hook_jobs: Default::default(),
     };
     let cards = Cards::of(read(tree), None, now());
     assert_eq!(cards.state.health, "Healthy");
@@ -765,19 +768,101 @@ fn the_assistant_is_asked_about_the_problems_and_where_they_are() {
         namespace: "shop".into(),
         context: Some("prod-eu-admin".into()),
     };
-    let q = problems_question(&scope, &[&crash, &pending], now());
+    let workload = Summary {
+        name: "shop-prod-workload".into(),
+        health: "Degraded".into(),
+        health_message: Some("Deployment api: 1 of 3 replicas\n unavailable".into()),
+        sync: "OutOfSync".into(),
+        operation: Some(("Failed".into(), Some("one or more objects failed to apply".into()), None)),
+        ..Default::default()
+    };
+    let root = Summary {
+        name: "shop-prod".into(),
+        health: "Healthy".into(),
+        sync: "Synced".into(),
+        automated: true,
+        operation: Some(("Succeeded".into(), Some("successfully synced".into()), None)),
+        ..Default::default()
+    };
+    let q = environment_question(&scope, &[&root, &workload], &[&crash, &pending], None, now());
     assert!(q.starts_with(
-        "Investigate these problems of the Argo CD Application shop-prod-workload (environment shop-prod), \
+        "Investigate what is wrong with the Argo CD environment shop-prod (Application shown: shop-prod-workload), \
          deployed to cluster prod-eu, namespace shop. The kubeconfig context prod-eu-admin reaches that cluster"
     ));
+    // Every Application: its health and why, its sync, its last operation's phase and message.
+    assert!(q.contains(
+        "- shop-prod: health Healthy, sync Synced (auto-sync on); last operation Succeeded: successfully synced\n"
+    ));
+    assert!(q.contains(
+        "- shop-prod-workload: health Degraded (Deployment api: 1 of 3 replicas unavailable), sync OutOfSync; \
+         last operation Failed: one or more objects failed to apply [last sync failed, Degraded, OutOfSync]\n"
+    ));
+    // The problem resources, each with its message.
     assert!(q.contains(
         "- CrashLoopBackOff Deployment shop/api (2 of 3 pods in trouble, for 2 h): back-off restarting failed container\n"
     ));
     assert!(q.contains("- Pending StatefulSet shop/db\n"));
     assert!(q.contains("Change nothing."));
-    let one = problems_question(&AskScope { context: None, ..scope }, &[&pending], now());
-    assert!(one.starts_with("Investigate this problem of") && one.contains("No kubeconfig context is known"));
-    assert!(!one.contains("CrashLoopBackOff"));
+    assert!(!q.contains("Start with this one"));
+    // From a problem's row: the same, that one first; no context known, said.
+    let one = environment_question(
+        &AskScope { context: None, ..scope },
+        &[&workload],
+        &[&crash, &pending],
+        Some(&pending),
+        now(),
+    );
+    assert!(one.contains("No kubeconfig context is known") && one.contains("CrashLoopBackOff"));
+    assert!(one.contains("\nStart with this one: Pending StatefulSet shop/db\n"));
+    // Nothing found in the tree is said, not left out.
+    let none = environment_question(&AskScope::default(), &[&workload], &[], None, now());
+    assert!(none.contains("found no problem resource"));
+}
+
+/// The assistant is offered when an Application is Degraded, `OutOfSync` or Missing, its last
+/// sync failed or a sync is stuck, or problems are listed; not for one healthy and synced, nor
+/// for a sync on its way.
+#[test]
+fn the_assistant_is_offered_for_an_environment_in_trouble_only() {
+    let fine = Summary {
+        name: "web".into(),
+        health: "Healthy".into(),
+        sync: "Synced".into(),
+        operation: Some(("Succeeded".into(), None, None)),
+        ..Default::default()
+    };
+    assert!(app_trouble(&fine, now()).is_empty());
+    assert!(!worth_asking(&[&fine], &[], now()));
+    for (health, sync, said) in
+        [("Degraded", "Synced", "Degraded"), ("Missing", "OutOfSync", "Missing"), ("Healthy", "OutOfSync", "OutOfSync")]
+    {
+        let app = Summary { health: health.into(), sync: sync.into(), ..fine.clone() };
+        assert!(app_trouble(&app, now()).contains(&said.to_string()), "{health} {sync}");
+        assert!(worth_asking(&[&fine, &app], &[], now()));
+    }
+    for phase in ["Failed", "Error"] {
+        let failed = Summary { operation: Some((phase.into(), Some("boom".into()), None)), ..fine.clone() };
+        assert_eq!(app_trouble(&failed, now()), ["last sync failed"]);
+    }
+    // A sync running: on its way for a few minutes, stuck after `STUCK_AFTER`.
+    let started = |mins: i64| Timestamp::from_second(now().as_second() - mins * 60).unwrap().to_string();
+    let running = |mins: i64| Summary {
+        operation: Some(("Running".into(), None, None)),
+        operation_started: Some(started(mins)),
+        ..fine.clone()
+    };
+    assert!(app_trouble(&running(3), now()).is_empty());
+    assert_eq!(app_trouble(&running(25), now()), ["sync stuck, running for 25 min"]);
+    // Problems listed are enough, the Applications fine.
+    let p = Problem {
+        status: "Error".into(),
+        tone: Tone::Bad,
+        res: super::Res::default(),
+        pods: None,
+        since: None,
+        why: None,
+    };
+    assert!(worth_asking(&[&fine], &[&p], now()));
 }
 
 /// The sync's rows take the wave its status says, under the one its manifest says; once the
@@ -838,4 +923,142 @@ fn the_resources_in_trouble_are_those_the_problems_panel_lists() {
     let fine = Cards::of(example::read("example-staging", now()), None, now());
     assert!(fine.problems.rows.is_empty());
     assert!(fine.nodes.iter().all(|n| n.problem.is_none() && n.in_trouble() == (n.tone == Tone::Bad)));
+}
+
+/// The Argo CD pages rely on Argo CD alone (#1221): every request of the dashboard's read, and
+/// of the images of an earlier deployment the Versions card looks for, is a path of Argo CD's
+/// API sent to its server, and no code of the Argo CD pages asks an image registry, a Docker
+/// login or a git host.
+#[test]
+fn the_dashboard_reads_only_argo_cds_api() {
+    use crate::k8s::argo::sync_diff::{Revision, Target, manifests};
+    let asked = std::sync::Mutex::new(Vec::new());
+    let get = |path: String| {
+        asked.lock().unwrap().push(path);
+        async { Ok::<_, String>(json!({})) }
+    };
+    let diff_of = |v: &Value| crate::k8s::argo::server::diffs(v, "argocd.example.com".into(), Login::Cli);
+    for env in ENVIRONMENTS {
+        let mut a = app(env);
+        a["metadata"]["name"] = json!(format!("{env}-1221"));
+        futures::executor::block_on(super::extras(
+            "argocd.example.com",
+            "argocd",
+            &format!("{env}-1221"),
+            a,
+            &get,
+            diff_of,
+        ));
+    }
+    let target =
+        Target { server: "argocd.example.com".into(), namespace: "argocd".into(), name: "web-1221".into(), spec: 1 };
+    let _ = futures::executor::block_on(manifests(&target, &Revision::One("abc1221".into()), &get));
+    let asked = asked.into_inner().unwrap();
+    for part in ["/resource-tree", "/managed-resources", "/revisions/", "/manifests"] {
+        assert!(asked.iter().any(|p| p.contains(part)), "{part} is read: {asked:?}");
+    }
+    for p in &asked {
+        assert!(p.starts_with("/api/v1/applications/"), "not a path of Argo CD's API: {p}");
+    }
+
+    // The code of the Argo CD pages names no registry, Docker login or git host client.
+    let forbidden = [
+        concat!("crate::", "registry"),
+        concat!("crate::", "git_host"),
+        concat!("docker-", "credential"),
+        concat!(".docker/", "config"),
+        concat!("DOCKER_", "CONFIG"),
+        concat!("gl", "ab"),
+        concat!("GITLAB_", "TOKEN"),
+        concat!("/api/", "v4"),
+        concat!("tags/", "list"),
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![root.join("ui/argo.rs"), root.join("k8s/argo.rs")];
+    let mut dirs = vec![root.join("ui/argo"), root.join("k8s/argo")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() > 20, "the Argo CD pages' files are found: {files:?}");
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        for word in forbidden {
+            assert!(!text.contains(word), "{} names {word}", f.display());
+        }
+    }
+}
+
+/// A hook Job of the sync running is read live for its own times: once while it runs, once
+/// more when the tree says it ended, never the last run's Job (created before the sync), nor a
+/// Job that isn't a hook of it.
+#[test]
+fn a_running_hooks_job_is_read_for_its_times() {
+    let at = |secs: i64| Timestamp::from_second(now().as_second() + secs).unwrap().to_string();
+    let mut a = app("example-staging");
+    a["status"]["operationState"] = json!({
+        "phase": "Running", "startedAt": at(0), "message": "waiting for completion of hook batch/Job/migrate-1224",
+        "syncResult": {"resources": [
+            {"group": "batch", "kind": "Job", "namespace": "shop", "name": "migrate-1224", "hookType": "PreSync",
+                "hookPhase": "Running"},
+            {"group": "batch", "kind": "Job", "namespace": "shop", "name": "old-1224", "hookType": "PreSync",
+                "hookPhase": "Running"},
+        ]},
+    });
+    let job = |name: &str, uid: &str, created: i64, health: &str| {
+        json!({"group": "batch", "version": "v1", "kind": "Job", "namespace": "shop", "name": name, "uid": uid,
+            "createdAt": at(created), "health": {"status": health}})
+    };
+    let tree = |health: &str| {
+        json!({"nodes": [
+            job("migrate-1224", "uid-migrate-1224", 5, health),
+            job("old-1224", "uid-old-1224", -3600, "Healthy"),
+            job("other-1224", "uid-other-1224", 5, "Progressing"),
+        ]})
+    };
+    let manifest = std::sync::Mutex::new(json!({"status": {"startTime": at(6)}}));
+    let asked = std::sync::Mutex::new(Vec::new());
+    let health = std::sync::Mutex::new("Progressing");
+    let get = |path: String| {
+        asked.lock().unwrap().push(path.clone());
+        let answer = if path.contains("/resource-tree?") {
+            tree(*health.lock().unwrap())
+        } else if path.contains("/resource?") {
+            json!({"manifest": manifest.lock().unwrap().to_string()})
+        } else {
+            json!({})
+        };
+        async move { Ok::<_, String>(answer) }
+    };
+    let diff_of = |v: &Value| crate::k8s::argo::server::diffs(v, "argocd.example.com".into(), Login::Cli);
+    let read_once = || {
+        futures::executor::block_on(super::extras("argocd.example.com", "argocd", "web-1224", a.clone(), &get, diff_of))
+    };
+    let key = ("batch".to_string(), "Job".to_string(), "shop".to_string(), "migrate-1224".to_string());
+    let reads = || asked.lock().unwrap().iter().filter(|p| p.contains("/resource?")).cloned().collect::<Vec<_>>();
+    let read = read_once();
+    let start = Some(now().as_second() + 6);
+    assert_eq!(read.hook_jobs.get(&key).map(|t| (t.start, t.end)), Some((start, None)));
+    assert_eq!(read.hook_jobs.len(), 1, "{:?}", read.hook_jobs);
+    assert_eq!(
+        reads(),
+        ["/api/v1/applications/web-1224/resource?appNamespace=argocd&namespace=shop&resourceName=migrate-1224\
+            &version=v1&group=batch&kind=Job"]
+    );
+    // Still running: not read again.
+    let read = read_once();
+    assert_eq!(read.hook_jobs.get(&key).map(|t| t.start), Some(start));
+    assert_eq!(reads().len(), 1);
+    // Ended: read once more for its end, then kept.
+    *health.lock().unwrap() = "Healthy";
+    *manifest.lock().unwrap() = json!({"status": {"startTime": at(6), "completionTime": at(38)}});
+    assert_eq!(read_once().hook_jobs.get(&key).and_then(|t| t.end), Some(now().as_second() + 38));
+    let _ = read_once();
+    assert_eq!(reads().len(), 2);
 }

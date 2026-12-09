@@ -1,5 +1,6 @@
 //! The action buttons in a detail page's header.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
@@ -20,7 +21,7 @@ impl DetailPanel {
                 .text_sm()
                 .bg(cx.theme().danger.opacity(0.12))
                 .text_color(cx.theme().danger)
-                .child("Deleted from the cluster")
+                .child(selectable("Deleted from the cluster"))
                 .into_any_element();
         }
         let k = &self.obj.kind;

@@ -2,6 +2,7 @@
 //! typed (the object's, the count, a protected context's), or a short wait. With a wait, a
 //! dialog that would ask for several names waits once.
 
+use crate::ui::selectable::selectable;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -135,16 +136,20 @@ impl Guard {
         match self {
             Self::Type { input, prompt, .. } => v_flex()
                 .gap_2()
-                .child(div().text_sm().text_color(warning).child(prompt.clone()))
+                .child(div().text_sm().text_color(warning).child(selectable(prompt.clone())))
                 .child(Input::new(input))
                 .into_any_element(),
             Self::Wait(w) => match w.protected.as_slice() {
                 [] => div().into_any_element(),
-                [one] => div().text_sm().text_color(warning).child(format!("{one} is protected.")).into_any_element(),
+                [one] => div()
+                    .text_sm()
+                    .text_color(warning)
+                    .child(selectable(format!("{one} is protected.")))
+                    .into_any_element(),
                 many => div()
                     .text_sm()
                     .text_color(warning)
-                    .child(format!("{} are protected.", many.join(", ")))
+                    .child(selectable(format!("{} are protected.", many.join(", "))))
                     .into_any_element(),
             },
         }

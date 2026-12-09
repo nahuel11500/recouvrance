@@ -1,5 +1,6 @@
 //! An agent's page: token, connection, rules, limits.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
@@ -59,25 +60,26 @@ impl AgentsView {
             return div()
                 .text_sm()
                 .text_color(muted)
-                .child("Recouvrance keeps only a hash of this agent's token: New token makes one to copy into your tool (the old one stops working).")
+                .child(selectable("Recouvrance keeps only a hash of this agent's token: New token makes one to copy into your tool (the old one stops working)."))
                 .into_any_element();
         }
         let picked = self.connect_client;
-        let picker = h_flex().gap_1().flex_wrap().child(div().mr_1().text_sm().child("Connect a tool:")).children(
-            Client::ALL.into_iter().enumerate().map(|(i, client)| {
-                let on = picked == Some(client);
-                Button::new(("connect-client", i))
-                    .xsmall()
-                    .label(client.label())
-                    .selected(on)
-                    .when(on, ButtonVariants::primary)
-                    .when(!on, ButtonVariants::ghost)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.connect_client = if on { None } else { Some(client) };
-                        cx.notify();
-                    }))
-            }),
-        );
+        let picker =
+            h_flex().gap_1().flex_wrap().child(div().mr_1().text_sm().child(selectable("Connect a tool:"))).children(
+                Client::ALL.into_iter().enumerate().map(|(i, client)| {
+                    let on = picked == Some(client);
+                    Button::new(("connect-client", i))
+                        .xsmall()
+                        .label(client.label())
+                        .selected(on)
+                        .when(on, ButtonVariants::primary)
+                        .when(!on, ButtonVariants::ghost)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connect_client = if on { None } else { Some(client) };
+                            cx.notify();
+                        }))
+                }),
+            );
         let url = clients::server_url(self.hub.port());
         let snippets: Vec<_> = picked
             .into_iter()
@@ -88,8 +90,16 @@ impl AgentsView {
             let id = agent.id.clone();
             v_flex()
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child(snippet.hint))
-                .child(div().p_2().rounded_md().bg(secondary).font_family(mono.clone()).text_xs().child(snippet.text))
+                .child(div().text_xs().text_color(muted).child(selectable(snippet.hint)))
+                .child(
+                    div()
+                        .p_2()
+                        .rounded_md()
+                        .bg(secondary)
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .child(selectable(snippet.text)),
+                )
                 .child(
                     h_flex()
                         .gap_2()
@@ -127,7 +137,7 @@ impl AgentsView {
                     .rounded_md()
                     .border_1()
                     .border_color(blue)
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(notice))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(selectable(notice)))
             })
             .child(picker)
             .children(blocks)
@@ -145,7 +155,7 @@ impl AgentsView {
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
-                .child(title.to_uppercase())
+                .child(selectable(title.to_uppercase()))
         };
         let agent_id = agent.id.clone();
         let rules: Vec<AnyElement> = match editor {
@@ -162,7 +172,7 @@ impl AgentsView {
         let limit = |label: &'static str, input: Option<&Entity<InputState>>| {
             h_flex()
                 .gap_2()
-                .child(div().w(px(140.)).text_sm().child(label))
+                .child(div().w(px(140.)).text_sm().child(selectable(label)))
                 .child(div().w(px(120.)).children(input.map(|i| Input::new(i).small())))
         };
 
@@ -178,7 +188,7 @@ impl AgentsView {
                 h_flex()
                     .gap_3()
                     .child(Icon::new(Lucide::Bot).size_5())
-                    .child(div().text_lg().font_weight(FontWeight::BOLD).child(agent.name.clone()))
+                    .child(div().text_lg().font_weight(FontWeight::BOLD).child(selectable(agent.name.clone())))
                     .child(
                         Switch::new("agent-enabled")
                             .checked(agent.enabled)
@@ -275,10 +285,10 @@ impl AgentsView {
             .child(section("Connect"))
             .child(self.render_connect(agent, cx))
             .child(section("Access rules"))
-            .child(div().text_sm().text_color(muted).child(
+            .child(div().text_sm().text_color(muted).child(selectable(
                 "Each request is checked against every rule: Deny wins, then Ask me, then Allow. Anything no rule matches is denied. \
                  Patterns use * (e.g. team-*), lists are comma-separated, and namespace * also covers cluster-scoped objects.",
-            ))
+            )))
             .child(div().py_2().child(self.render_presets(agent, cx)))
             .child(v_flex().gap_2().children(rules))
             .child(

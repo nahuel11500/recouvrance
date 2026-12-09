@@ -101,6 +101,9 @@ pub struct Related {
     pub allocated: std::collections::HashMap<String, (f64, f64)>,
     /// The pods table's rows, worked out once from `pods` and `usage`.
     pub pod_rows: Vec<PodRow>,
+    /// On a node's page, the rows of its finished pods (Succeeded or Failed), folded under the
+    /// table: like `kubectl describe node`, the table and its count leave them out.
+    pub finished_rows: Vec<PodRow>,
     /// What the Map tab uses of the rest, taken once it is loaded, off the UI thread (None
     /// until the page's first load).
     pub map: Option<Arc<crate::map::Known>>,
@@ -157,22 +160,45 @@ impl Related {
     }
 }
 
+/// What a page draws from its pods, worked out once.
+pub struct PodsIndex {
+    /// The table's rows.
+    pub rows: Vec<PodRow>,
+    /// The finished pods' rows, when they are folded apart (a node's page); else none.
+    pub finished: Vec<PodRow>,
+    /// For a node, the pods' (requests, limits) of each resource it offers.
+    pub allocated: std::collections::HashMap<String, (f64, f64)>,
+}
+
 /// What a page draws from its pods, worked out once: the table's rows (with a node's or a pod's
-/// kubelet stats, when read) and, for a node, the pods' (requests, limits) of each resource it
-/// offers (`allocatable`). Slow for a thousand pods, so run off the UI thread.
+/// kubelet stats, when read), its finished pods' rows apart when `fold_finished` (a node's
+/// page) and, for a node, the pods' (requests, limits) of each resource it offers
+/// (`allocatable`). Slow for a thousand pods, so run off the UI thread.
 pub fn pods_index(
     pods: &[Value],
     usage: &ContainerUsage,
     node_stats: Option<&Value>,
     allocatable: Option<&serde_json::Map<String, Value>>,
-) -> (Vec<PodRow>, std::collections::HashMap<String, (f64, f64)>) {
+    fold_finished: bool,
+) -> PodsIndex {
     let mut rows = pod_rows(pods, usage);
     if let Some(stats) = node_stats {
         fill_usage_from_kubelet(&mut rows, stats);
     }
+    let (rows, finished) = if fold_finished {
+        rows.into_iter().partition(|r| !pods.get(r.order).is_some_and(crate::prom::finished))
+    } else {
+        (rows, Vec::new())
+    };
     let allocated =
         allocatable.into_iter().flat_map(|a| a.keys()).map(|r| (r.clone(), k8s::pods_allocated(pods, r))).collect();
-    (rows, allocated)
+    PodsIndex { rows, finished, allocated }
+}
+
+/// "Pods on this node (12)": the pods that haven't finished, as `kubectl describe node`
+/// counts them. The finished ones are folded under the table.
+fn node_pods_heading(pods: &[Value]) -> String {
+    format!("Pods on this node ({})", pods.iter().filter(|p| !crate::prom::finished(p)).count())
 }
 
 /// A heading, with why its list could not be loaded ("forbidden", "failed: …") next to it.
@@ -228,6 +254,8 @@ pub struct Ctx<'a> {
     pub schema_rows: &'a [SchemaRow],
     /// How the pods table is sorted.
     pub pod_order: PodOrder,
+    /// A node's finished pods are shown under its table (folded by default).
+    pub finished_open: bool,
     /// The Argo CD Applications that deploy the object, or into the namespace.
     pub argo: &'a k8s::argo::Lookup,
     /// An Application's resources table.
@@ -402,7 +430,7 @@ fn clipped_list(items: Vec<String>, max: usize, cx: &App) -> Div {
                 .map(|i| div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(mono(i, cx))),
         )
         .when(more > 0, |d| {
-            d.child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("+{more} more")))
+            d.child(div().text_xs().text_color(cx.theme().muted_foreground).child(selectable(format!("+{more} more"))))
         })
 }
 
@@ -424,7 +452,8 @@ fn lists_pods(kind: &Kind) -> bool {
 pub fn list_rows(ctx: &Ctx) -> Option<usize> {
     let kind = ctx.kind;
     if lists_pods(kind) {
-        Some(ctx.related.pod_rows.len())
+        let related = ctx.related;
+        Some(pod_items(related.pod_rows.len(), related.finished_rows.len(), ctx.finished_open))
     } else if kind.is("", "ConfigMap") || kind.is("", "Secret") {
         Some(ctx.obj.get("data").and_then(Value::as_object).map_or(0, serde_json::Map::len))
     } else if kind.is("apiextensions.k8s.io", "CustomResourceDefinition") {
@@ -457,7 +486,13 @@ fn list_row(ctx: &Ctx, i: usize, cx: &App) -> AnyElement {
     } else if kind.is("argoproj.io", "Application") {
         argo::resource_row(ctx, i, cx)
     } else {
-        ctx.related.pod_rows.get(i).map_or_else(|| div().into_any_element(), |r| pod_row(ctx, r, cx))
+        let related = ctx.related;
+        let row = |r: Option<&PodRow>| r.map_or_else(|| div().into_any_element(), |r| pod_row(ctx, r, cx));
+        match pod_item(i, related.pod_rows.len(), related.finished_rows.len()) {
+            PodItem::Row(i) => row(related.pod_rows.get(i)),
+            PodItem::Fold => finished_fold(ctx, cx),
+            PodItem::Finished(i) => row(related.finished_rows.get(i)),
+        }
     }
 }
 
@@ -486,7 +521,7 @@ fn top(ctx: &Ctx, cx: &App) -> Div {
             .child(node(ctx.obj, cx))
             .child(node_allocation(ctx, cx))
             .children(node_devices(ctx, cx))
-            .child(heading_for(&format!("Pods on this node ({})", ctx.related.pods.len()), ctx.related, "pods", cx))
+            .child(heading_for(&node_pods_heading(&ctx.related.pods), ctx.related, "pods", cx))
             .child(pods_table(ctx, cx));
     } else if kind.is("autoscaling", "HorizontalPodAutoscaler") {
         root = root.child(hpa(ctx, cx));
@@ -594,7 +629,7 @@ fn references_card(ctx: &Ctx, cx: &App) -> AnyElement {
                     .child(div().text_xs().child(selectable(kind.clone())))
                     .children(names.iter().take(3).map(|n| div().pl_2().child(ctx.link(n.clone(), kind, n, cx))))
                     .when(more > 0, |d| {
-                        d.child(div().pl_2().text_xs().text_color(muted).child(format!("+{more} more")))
+                        d.child(div().pl_2().text_xs().text_color(muted).child(selectable(format!("+{more} more"))))
                     }),
             );
         }
@@ -682,7 +717,7 @@ fn diagnosis(ctx: &Ctx, cx: &App) -> Option<Div> {
                 h_flex()
                     .gap_2()
                     .child(Icon::new(Lucide::Stethoscope).text_color(theme.danger))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Diagnosis"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(selectable("Diagnosis")))
                     .child(div().flex_1())
                     .child(investigate),
             )
@@ -825,11 +860,10 @@ fn generic_section(title: &str, v: Option<&Value>, cx: &App) -> AnyElement {
         }))
         .when(more > 0, |d| {
             d.child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("… {more} more {} in YAML", crate::plural::pick(more, "field", "fields"))),
+                div().pt_1().text_xs().text_color(muted).child(selectable(format!(
+                    "… {more} more {} in YAML",
+                    crate::plural::pick(more, "field", "fields")
+                ))),
             )
         })
         .into_any_element()
@@ -898,11 +932,44 @@ mod tests {
             "containers": [{"cpu": {"usageNanoCores": 5e7}, "memory": {"workingSetBytes": 1024.0}}]
         }]});
         let allocatable = json!({"cpu": "4", "memory": "8Gi"});
-        let (rows, allocated) = pods_index(&[pod], &Default::default(), Some(&stats), allocatable.as_object());
+        let index = pods_index(&[pod], &Default::default(), Some(&stats), allocatable.as_object(), true);
+        let (rows, allocated) = (index.rows, index.allocated);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].cpu[0], Some(50.0));
         assert_eq!(allocated.get("cpu").map(|sums| sums.0), Some(250.0));
         assert!(allocated.contains_key("memory"));
+    }
+
+    /// A node with running and finished pods (a CronJob's Completed Jobs, an evicted pod)
+    /// counts only those that haven't finished, as `kubectl describe node` does, and folds the
+    /// rest under its table, closed until opened. Other pages keep every pod in the table.
+    #[test]
+    fn a_node_counts_its_running_pods_and_folds_the_finished_ones() {
+        let pod = |name: &str, phase: &str| {
+            json!({"metadata": {"name": name, "namespace": "shop"}, "spec": {"nodeName": "n1"},
+                   "status": {"phase": phase}})
+        };
+        let pods =
+            [pod("web-1", "Running"), pod("job-1", "Succeeded"), pod("starting", "Pending"), pod("evicted", "Failed")];
+        assert_eq!(super::node_pods_heading(&pods), "Pods on this node (2)");
+        let index = pods_index(&pods, &Default::default(), None, None, true);
+        let names = |rows: &[super::PodRow]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&index.rows), ["web-1", "starting"]);
+        assert_eq!(names(&index.finished), ["job-1", "evicted"]);
+        // Folded: the two rows, then "2 finished"; opened, the finished rows under it.
+        use super::pods::{PodItem, pod_item, pod_items};
+        assert_eq!(pod_items(2, 2, false), 3);
+        let items = |open| (0..pod_items(2, 2, open)).map(|i| pod_item(i, 2, 2)).collect::<Vec<_>>();
+        assert_eq!(items(false), [PodItem::Row(0), PodItem::Row(1), PodItem::Fold]);
+        assert_eq!(
+            items(true),
+            [PodItem::Row(0), PodItem::Row(1), PodItem::Fold, PodItem::Finished(0), PodItem::Finished(1)]
+        );
+        // No finished pods: no fold.
+        assert_eq!(pod_items(2, 0, true), 2);
+        // A Job's page lists its finished pods in the table.
+        let index = pods_index(&pods, &Default::default(), None, None, false);
+        assert_eq!((index.rows.len(), index.finished.len()), (4, 0));
     }
 
     #[test]

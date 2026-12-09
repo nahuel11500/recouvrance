@@ -1,5 +1,6 @@
 //! Back/forward history and tabs.
 
+use crate::ui::selectable::selectable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -198,7 +199,7 @@ impl AppView {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .when(!active, |d| d.text_color(theme.muted_foreground))
-                            .child(title),
+                            .child(selectable(title)),
                     )
                     .child(
                         Button::new(("close-tab", i))

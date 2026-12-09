@@ -71,9 +71,9 @@ impl AppView {
                     .max_w_full()
                     .p_4()
                     .gap_3()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(selectable(title)))
                     .children(self.conn_rows(cx))
-                    .child(div().text_xs().text_color(muted).child(hint))
+                    .child(div().text_xs().text_color(muted).child(selectable(hint)))
                     .child(
                         h_flex()
                             .gap_2()
@@ -125,11 +125,11 @@ fn name_cell(i: usize, ctx: &str) -> AnyElement {
     let short = crate::k8s::short_names::short_name(ctx);
     let cell = div().flex_none().font_weight(FontWeight::SEMIBOLD);
     if short == ctx {
-        return cell.child(short).into_any_element();
+        return cell.child(selectable(short)).into_any_element();
     }
     let full = SharedString::from(ctx.to_string());
     cell.id(("conn-ctx", i))
-        .tooltip(move |w, cx| component::tooltip::Tooltip::new(full.clone()).build(w, cx))
-        .child(short)
+        .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(full.clone(), w, cx))
+        .child(selectable(short))
         .into_any_element()
 }

@@ -1021,7 +1021,7 @@ pub fn sync_rows(
 
 // MARK: Ask the assistant
 
-/// Where the problems asked about are: the environment, its Application, where it deploys,
+/// Where the environment asked about is: its name, the Application shown, where it deploys,
 /// and the context of the kubeconfig that reaches it, when one does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AskScope {
@@ -1047,20 +1047,101 @@ pub fn problem_line(p: &Problem, now: Timestamp) -> String {
     if !facts.is_empty() {
         line.push_str(&format!(" ({})", facts.join(", ")));
     }
-    if let Some(why) = p.why.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
-        // One line each: a long message cut, its whole in the cluster.
-        let why: String = why.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect();
+    if let Some(why) = one_line(p.why.as_deref()) {
         line.push_str(&format!(": {why}"));
     }
     line
 }
 
-/// The question "Ask the assistant" asks about `problems` (all of an environment's, or one):
-/// where they are, each in a line, and how to answer (read-only, from the evidence).
-pub fn problems_question(scope: &AskScope, problems: &[&Problem], now: Timestamp) -> String {
-    let mut target = format!("the Argo CD Application {}", scope.application);
-    if scope.environment != scope.application {
-        target.push_str(&format!(" (environment {})", scope.environment));
+/// A message in one line, cut: its whole is in the cluster. None when it says nothing.
+fn one_line(text: Option<&str>) -> Option<String> {
+    let text = text.map(str::trim).filter(|t| !t.is_empty())?;
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect())
+}
+
+/// What is wrong with an Application at `now`, in a few words each, worst first: a failed
+/// sync, a sync running past `diagnosis::STUCK_AFTER` (stuck), Degraded, Missing, `OutOfSync`.
+/// Empty when none: the assistant isn't offered for it.
+pub fn app_trouble(app: &Summary, now: Timestamp) -> Vec<String> {
+    let mut out = Vec::new();
+    if super::sync_failed(app) {
+        out.push("last sync failed".to_string());
+    }
+    if let Some(secs) = stuck_for(app, now) {
+        out.push(format!("sync stuck, running for {}", super::diagnosis::span_text(secs)));
+    }
+    for (state, said) in [("Degraded", "Degraded"), ("Missing", "Missing")] {
+        if app.health == state {
+            out.push(said.to_string());
+        }
+    }
+    if app.sync == "OutOfSync" {
+        out.push("OutOfSync".to_string());
+    }
+    out
+}
+
+/// How long the sync running has run, when past `diagnosis::STUCK_AFTER`.
+fn stuck_for(app: &Summary, now: Timestamp) -> Option<i64> {
+    let (phase, _, _) = app.operation.as_ref()?;
+    if super::operation_tone(phase) != Tone::Busy {
+        return None;
+    }
+    let started = app.operation_started.as_deref()?.parse::<Timestamp>().ok()?;
+    Some(now.as_second() - started.as_second()).filter(|&s| s >= super::diagnosis::STUCK_AFTER)
+}
+
+/// Whether the environment page offers to ask the assistant: one of its Applications (`apps`)
+/// is in trouble (`app_trouble`), or the one shown lists problems.
+pub fn worth_asking(apps: &[&Summary], problems: &[&Problem], now: Timestamp) -> bool {
+    !problems.is_empty() || apps.iter().any(|a| !app_trouble(a, now).is_empty())
+}
+
+/// An Application in one line for the assistant: `shop-prod-workload: health Degraded (why),
+/// sync OutOfSync; last operation Failed: message` and what is wrong with it.
+pub fn app_line(app: &Summary, now: Timestamp) -> String {
+    let mut line = format!("{}: health {}", app.name, or_unknown(&app.health));
+    if let Some(m) = one_line(app.health_message.as_deref()) {
+        line.push_str(&format!(" ({m})"));
+    }
+    line.push_str(&format!(", sync {}", or_unknown(&app.sync)));
+    if app.automated {
+        line.push_str(" (auto-sync on)");
+    }
+    match &app.operation {
+        Some((phase, message, _)) => {
+            line.push_str(&format!("; last operation {}", or_unknown(phase)));
+            if let Some(m) = one_line(message.as_deref()) {
+                line.push_str(&format!(": {m}"));
+            }
+        }
+        None => line.push_str("; no operation recorded"),
+    }
+    let trouble = app_trouble(app, now);
+    if !trouble.is_empty() {
+        line.push_str(&format!(" [{}]", trouble.join(", ")));
+    }
+    line
+}
+
+fn or_unknown(s: &str) -> &str {
+    if s.is_empty() { "unknown" } else { s }
+}
+
+/// The question "Ask the Assistant" asks about an environment: where it is, its Applications
+/// (`apps`) with their health, sync and last operation, the problems of the Application shown
+/// (`problems`, each with its message), and how to answer (read-only, from the evidence).
+/// `focus`: one of them, when asked from its row: it is investigated first.
+pub fn environment_question(
+    scope: &AskScope,
+    apps: &[&Summary],
+    problems: &[&Problem],
+    focus: Option<&Problem>,
+    now: Timestamp,
+) -> String {
+    let mut target = format!("the Argo CD environment {}", scope.environment);
+    if !scope.application.is_empty() && scope.application != scope.environment {
+        target.push_str(&format!(" (Application shown: {})", scope.application));
     }
     let mut dest = Vec::new();
     if !scope.cluster.is_empty() {
@@ -1076,17 +1157,33 @@ pub fn problems_question(scope: &AskScope, problems: &[&Problem], now: Timestamp
         Some(c) => format!("The kubeconfig context {c} reaches that cluster: use it."),
         None => "No kubeconfig context is known to reach that cluster: say so if it can't be read.".to_string(),
     };
-    let what = if problems.len() == 1 { "this problem" } else { "these problems" };
-    let lines: Vec<String> = problems.iter().map(|p| format!("- {}", problem_line(p, now))).collect();
-    format!(
-        "Investigate {what} of {target}. {context} Recouvrance found, from Argo CD's resource tree:\n{}\n\n\
-         Find the root cause from the evidence: describe_resource on each object and the workload that owns it, \
-         get_events, get_logs (with previous=true after a restart or OOMKilled), its usage_history against requests \
-         and limits, and what changed recently (the Application's last sync and history, image tags). Use the team's \
-         notes and code where they apply. Change nothing. Answer with: the cause of each (or the one they share), the \
-         evidence (quote the lines), and the fix (the command, manifest or values change).",
-        lines.join("\n")
-    )
+    let mut out = format!("Investigate what is wrong with {target}. {context}\n");
+    if !apps.is_empty() {
+        out.push_str("\nIts Applications (health, sync, last operation):\n");
+        for a in apps {
+            out.push_str(&format!("- {}\n", app_line(a, now)));
+        }
+    }
+    if problems.is_empty() {
+        out.push_str("\nRecouvrance found no problem resource in the resource tree of the Application shown.\n");
+    } else {
+        out.push_str("\nProblem resources Recouvrance found in the resource tree of the Application shown:\n");
+        for p in problems {
+            out.push_str(&format!("- {}\n", problem_line(p, now)));
+        }
+    }
+    if let Some(p) = focus {
+        out.push_str(&format!("\nStart with this one: {}\n", problem_line(p, now)));
+    }
+    out.push_str(
+        "\nFind the root cause from the evidence: the Applications' conditions, last sync and history \
+         (describe_resource on the Application), describe_resource on each problem object and the workload that owns \
+         it, get_events, get_logs (with previous=true after a restart or OOMKilled), its usage_history against \
+         requests and limits, and what changed recently (image tags, the commits synced). Use the team's notes and \
+         code where they apply. Change nothing. Answer with: the cause of each (or the one they share), the evidence \
+         (quote the lines), and the fix (the command, manifest or values change).",
+    );
+    out
 }
 
 // MARK: Cards
@@ -1109,6 +1206,8 @@ pub struct Read {
     pub note: Option<String>,
     /// What the journal saw of its last operation (`journal::op_times`): the time of each wave.
     pub journal: Option<super::journal::OpTimes>,
+    /// The live times of its last operation's hook Jobs still in the tree (`read::hook_jobs`).
+    pub hook_jobs: HashMap<ResKey, super::sync_waves::JobTimes>,
 }
 
 /// The first line of an error with text, to say it in one line.
@@ -1128,6 +1227,7 @@ impl Read {
             commits: Vec::new(),
             note: Some(first_line(why)),
             journal: None,
+            hook_jobs: HashMap::new(),
         }
     }
 }
@@ -1225,7 +1325,8 @@ impl Cards {
         let sync_phases = last_sync.as_ref().and_then(|l| super::sync_phases::of(app, &l.steps, tree));
         let sync_waves = last_sync.as_ref().and_then(|l| {
             let waves = all_waves(app, read.managed.as_ref());
-            super::sync_waves::of(app, &l.steps, &waves, read.journal.as_ref())
+            let live = super::sync_waves::Live { tree, jobs: Some(&read.hook_jobs) };
+            super::sync_waves::of(app, &l.steps, &waves, read.journal.as_ref(), live)
         });
         let mut nodes = tree.map_or_else(|| views::nodes_from_status(app), views::nodes_from_tree);
         views::with_problems(&mut nodes, &problems.rows);

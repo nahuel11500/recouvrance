@@ -1,12 +1,12 @@
 //! The resource list page: filter menu, columns, selection and bulk actions, views, CSV.
 
+use crate::ui::selectable::selectable;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -115,7 +115,7 @@ impl AppView {
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .child(text)
+                .child(selectable(text))
                 .on_click(cx.listener(move |this, _, w, cx| this.apply_filter_text(t.clone(), w, cx)))
         };
         Popover::new("filter-popover")
@@ -128,7 +128,7 @@ impl AppView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().text_xs().text_color(muted).child("SAVED SEARCHES"))
+                            .child(div().text_xs().text_color(muted).child(selectable("SAVED SEARCHES")))
                             .child(div().flex_1())
                             .when(!current.is_empty() && !st.saved_searches.contains(&current), |d| {
                                 let c = current.clone();
@@ -139,7 +139,7 @@ impl AppView {
                                 })))
                             }),
                     )
-                    .when(st.saved_searches.is_empty(), |d| d.child(div().text_xs().text_color(muted).child("None yet: type a filter, then Save current.")))
+                    .when(st.saved_searches.is_empty(), |d| d.child(div().text_xs().text_color(muted).child(selectable("None yet: type a filter, then Save current."))))
                     .children(st.saved_searches.iter().enumerate().map(|(i, f)| {
                         let f2 = f.clone();
                         h_flex()
@@ -151,15 +151,15 @@ impl AppView {
                                 cx.notify();
                             })))
                     }))
-                    .child(div().pt_2().text_xs().text_color(muted).child("RECENT"))
-                    .when(st.filter_history.is_empty(), |d| d.child(div().text_xs().text_color(muted).child("Filters you use show up here.")))
+                    .child(div().pt_2().text_xs().text_color(muted).child(selectable("RECENT")))
+                    .when(st.filter_history.is_empty(), |d| d.child(div().text_xs().text_color(muted).child(selectable("Filters you use show up here."))))
                     .children(st.filter_history.iter().take(15).enumerate().map(|(i, f)| item(SharedString::from(format!("recent-{i}")), f.clone(), cx)))
-                    .child(div().pt_2().text_xs().text_color(muted).child("SYNTAX"))
+                    .child(div().pt_2().text_xs().text_color(muted).child(selectable("SYNTAX")))
                     .child(
-                        div().text_xs().text_color(muted).child(
+                        div().text_xs().text_color(muted).child(selectable(
                             "words (all must match) · !word excludes · app=web, app!=web, l:key (labels) · ns:team-* · /regex/ on names · \
                              column:value (status:Running, node:worker-*) · column>value, <, >=, <= (restarts>3, cpu>200m, memory>1Gi, age<1h)",
-                        ),
+                        )),
                     ),
             )
     }
@@ -182,7 +182,7 @@ impl AppView {
                 v_flex()
                     .w(px(280.))
                     .gap_1()
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Columns"))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(selectable("Columns")))
                     .children(choices.into_iter().enumerate().map(|(i, (name, shown))| {
                         let n = name.clone();
                         Checkbox::new(("col", i))
@@ -202,14 +202,14 @@ impl AppView {
                             .pt_2()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Custom columns (JSONPath)"),
+                            .child(selectable("Custom columns (JSONPath)")),
                     )
                     .children(custom.into_iter().enumerate().map(|(i, (h, p))| {
                         let (k, h2) = (kind_name.clone(), h.clone());
                         h_flex()
                             .gap_1()
                             .text_xs()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(h))
+                            .child(div().font_weight(FontWeight::MEDIUM).child(selectable(h)))
                             .child(
                                 div()
                                     .flex_1()
@@ -218,7 +218,7 @@ impl AppView {
                                     .text_ellipsis()
                                     .whitespace_nowrap()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(p),
+                                    .child(selectable(p)),
                             )
                             .child(
                                 Button::new(("rm-col", i))
@@ -265,7 +265,7 @@ impl AppView {
                 .bg(theme.blue.opacity(0.08))
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(label)))
                 .child(Button::new("sel-all").ghost().small().label(format!("Toggle all {visible} shown")).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.table.update(cx, |t, cx| {
@@ -349,7 +349,10 @@ impl AppView {
         // Only the checked rows shown: the filter may hide some that were checked before.
         let rows = self.table.read(cx).delegate().marked_visible_rows();
         if rows.is_empty() {
-            window.push_notification(Notification::info("No checked rows are shown: clear the filter first"), cx);
+            window.push_notification(
+                crate::ui::selectable::info("No checked rows are shown: clear the filter first"),
+                cx,
+            );
             return;
         }
         let targets: Vec<crate::details::LogTarget> = rows
@@ -383,7 +386,10 @@ impl AppView {
             (rows, hidden)
         };
         if rows.is_empty() {
-            window.push_notification(Notification::info("No checked rows are shown: clear the filter first"), cx);
+            window.push_notification(
+                crate::ui::selectable::info("No checked rows are shown: clear the filter first"),
+                cx,
+            );
             return;
         }
         let n = rows.len();
@@ -402,7 +408,7 @@ impl AppView {
                 if names.len() == 1 { "is" } else { "are" },
                 if names.len() == 1 { "its" } else { "their" },
             );
-            window.push_notification(Notification::error(msg), cx);
+            window.push_notification(crate::ui::selectable::error(msg), cx);
             return;
         }
         let mut protected: Vec<String> =
@@ -457,8 +463,8 @@ impl AppView {
                 (this.clone(), typed.clone(), kind.clone(), targets.clone(), replicas.clone(), guards.clone());
             let theme = cx.theme();
             alert
-                .title(format!("{action} {n} {label}?"))
-                .description(
+                .title(selectable(format!("{action} {n} {label}?")))
+                .description(selectable(
                     [
                         (!protected.is_empty())
                             .then(|| format!("Includes protected contexts: {}.", protected.join(", "))),
@@ -474,22 +480,23 @@ impl AppView {
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" "),
-                )
+                ))
                 .child(v_flex().gap_0p5().max_h(px(200.)).overflow_hidden().children(preview.iter().map(|p| {
                     div()
                         .text_sm()
                         .font_family(theme.mono_font_family.clone())
                         .text_color(theme.muted_foreground)
-                        .child(p.clone())
+                        .child(selectable(p.clone()))
                 })))
                 .when_some(replicas.clone(), |a, input| {
-                    a.child(div().pt_1().text_sm().child("New replica count for all of them:"))
+                    a.child(div().pt_1().text_sm().child(selectable("New replica count for all of them:")))
                         .child(Input::new(&input))
                 })
                 .child(crate::details::confirm_extras(&cmd, None, cx))
                 .children(guards.iter().map(|g| crate::details::confirm_extras("", Some(g), cx)))
                 .when_some(typed.clone(), |a, input| {
-                    a.child(div().pt_1().text_sm().child(format!("Type {n} to confirm:"))).child(Input::new(&input))
+                    a.child(div().pt_1().text_sm().child(selectable(format!("Type {n} to confirm:"))))
+                        .child(Input::new(&input))
                 })
                 .when(action == "Delete", |a| {
                     a.child(crate::details::delete_settings_link(&kind.ar.group, &kind.ar.kind, &label, cx))
@@ -557,10 +564,10 @@ impl AppView {
                     _ => "restarted",
                 };
                 if errors.is_empty() {
-                    window.push_notification(Notification::success(format!("{ok} {past}")), cx);
+                    window.push_notification(crate::ui::selectable::success(format!("{ok} {past}")), cx);
                 } else {
                     window.push_notification(
-                        Notification::error(format!(
+                        crate::ui::selectable::error(format!(
                             "{ok} {past}, {} failed. {}",
                             errors.len(),
                             errors.first().cloned().unwrap_or_default()
@@ -577,7 +584,7 @@ impl AppView {
     pub(super) fn apply_view(&mut self, v: &SavedView, window: &mut Window, cx: &mut Context<Self>) {
         let Some(kind) = k8s::find_kind(&self.kinds, &v.kind).cloned() else {
             window.push_notification(
-                Notification::error(format!("{} is not available on the connected clusters", v.kind)),
+                crate::ui::selectable::error(format!("{} is not available on the connected clusters", v.kind)),
                 cx,
             );
             return;
@@ -609,8 +616,8 @@ impl AppView {
             .and_then(|(mut f, path)| f.write_all(csv.as_bytes()).map(|()| path));
         window.push_notification(
             match r {
-                Ok(path) => Notification::success(format!("Saved {}", path.display())),
-                Err(e) => Notification::error(format!("Could not save CSV: {e}")),
+                Ok(path) => crate::ui::selectable::success(format!("Saved {}", path.display())),
+                Err(e) => crate::ui::selectable::error(format!("Could not save CSV: {e}")),
             },
             cx,
         );
@@ -632,8 +639,10 @@ impl AppView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (input, view, favs) = (input.clone(), view.clone(), favs.clone());
             alert
-                .title("Save view")
-                .description("Keeps this resource type, the selected namespaces and the filter in the sidebar.")
+                .title(selectable("Save view"))
+                .description(selectable(
+                    "Keeps this resource type, the selected namespaces and the filter in the sidebar.",
+                ))
                 .child(Input::new(&input))
                 .show_cancel(true)
                 .ok_text("Save")

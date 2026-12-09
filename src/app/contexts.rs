@@ -6,7 +6,6 @@ use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{AppView, Route, TabState, dev_var, reach};
@@ -247,6 +246,9 @@ impl AppView {
                         }
                         this.settings_view.update(cx, |s, _| s.set_kinds(kinds.clone()));
                         this.kinds = kinds;
+                        // The agents' rule editor matches Resources against them.
+                        let cluster_kinds = this.cluster_kinds();
+                        this.agents.update(cx, |a, cx| a.set_cluster_kinds(cluster_kinds, cx));
                         // The timeline: the connected contexts' records, their own watches.
                         for (c, _) in &this.clusters {
                             crate::timeline::open(c);
@@ -327,7 +329,7 @@ impl AppView {
                         this.connect_notes = Vec::new();
                         if let Some(favorite) = this.after_connect.take() {
                             window.push_notification(
-                                Notification::warning(format!(
+                                crate::ui::selectable::warning(format!(
                                     "{} not opened: {} did not connect",
                                     favorite.title(),
                                     favorite.context().unwrap_or("its context")
@@ -491,7 +493,7 @@ impl AppView {
             (0, r) => format!("Kubeconfig reloaded: {r} context{} gone", if r > 1 { "s" } else { "" }),
             (a, r) => format!("Kubeconfig reloaded: {a} new, {r} gone"),
         };
-        window.push_notification(Notification::info(msg), cx);
+        window.push_notification(crate::ui::selectable::info(msg), cx);
         cx.notify();
     }
 

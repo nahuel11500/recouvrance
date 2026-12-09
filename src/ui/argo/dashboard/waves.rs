@@ -2,7 +2,10 @@
 //! square per wave (round for a wave of hooks only), grouped by phase, the one running (or
 //! where the sync stopped) larger with a halo; and the words that say where a sync is.
 
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use crate::ui::selectable::selectable;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -22,6 +25,13 @@ pub(super) fn wave_color(state: WaveState, cx: &App) -> Hsla {
         WaveState::Failed => cx.theme().danger,
         WaveState::ToCome | WaveState::NotRun => idle(cx),
     }
+}
+
+/// The icon of a sync running, `size` pixels wide: `LoaderCircle` turning as the app's other
+/// spinners do (gpui's animation; still when the system asks for less motion). Only drawn
+/// while the sync runs, so it stops with it.
+pub(super) fn turning(size: f32, color: Hsla) -> Spinner {
+    Spinner::new().icon(Icon::new(Lucide::LoaderCircle)).with_size(Size::Size(px(size))).color(color)
 }
 
 /// The grey of a wave not reached.
@@ -47,11 +57,18 @@ pub(super) fn strip(w: &SyncWaves, cx: &App) -> Div {
         let label = h_flex().gap_1().text_sm().text_color(muted).whitespace_nowrap();
         let label = match (w.current(), w.place()) {
             (Some(c), Some((i, n))) if c.stage == stage && n > 1 => label
-                .child(format!("{} ·", stage.title()))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(c.name.clone()))
-                .child(format!("· {i} of {n}")),
-            _ if stage == Stage::Sync => label.child(format!("Sync · {}", crate::plural::count(waves.len(), "wave"))),
-            _ => label.child(stage.title()),
+                .child(selectable(format!("{} ·", stage.title())))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(selectable(c.name.clone())),
+                )
+                .child(selectable(format!("· {i} of {n}"))),
+            _ if stage == Stage::Sync => {
+                label.child(selectable(format!("Sync · {}", crate::plural::count(waves.len(), "wave"))))
+            }
+            _ => label.child(selectable(stage.title())),
         };
         let squares = waves.iter().map(|(i, wave)| square(wave, w.current == Some(*i), cx));
         Some(
