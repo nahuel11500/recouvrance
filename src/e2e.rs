@@ -1303,6 +1303,64 @@ fn an_agent_applies_custom_resources_right_after_their_crd() {
     });
 }
 
+/// A manifest that creates a namespace and objects in it (#1216): its dry run, which creates
+/// no namespace, says those objects are not checked rather than failing them, in the Apply
+/// page's check before the confirmation, `apply_manifest`'s `dry_run` and `diff_manifest`;
+/// the real apply then creates the namespace and its objects in one go.
+#[test]
+#[ignore = "needs a kind cluster: RECOUVRANCE_E2E_CONTEXT"]
+fn a_manifest_creating_a_namespace_checks_and_applies_its_objects() {
+    use k8s_openapi::api::core::v1::Namespace;
+    const NEW: &str = "e2e-apply-new-ns";
+
+    async fn gone(namespaces: &Api<Namespace>) -> Result<()> {
+        let _ = namespaces.delete(NEW, &DeleteParams::default()).await;
+        for _ in 0..180 {
+            if namespaces.get_opt(NEW).await?.is_none() {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        bail!("{NEW} still terminating after 3 minutes")
+    }
+
+    run(async {
+        let ctx = context();
+        let client = k8s::connect_for_agents(ctx.clone()).await?;
+        let namespaces: Api<Namespace> = Api::all(client.clone());
+        gone(&namespaces).await?;
+        let manifest = format!(
+            "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {NEW}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n  namespace: {NEW}\ndata:\n  a: \"1\"\n"
+        );
+        let checked = async {
+            // The Apply page: no object fails, so the confirmation is offered.
+            let kinds = k8s::discover(client.clone()).await?;
+            let (results, sections) = crate::ui::apply_view::check_before_apply(client.clone(), kinds, &manifest)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            assert!(results.iter().all(|(ok, _)| *ok), "{results:?}");
+            assert!(results.iter().any(|(_, t)| t.contains("ConfigMap cfg not checked")), "{results:?}");
+            assert!(sections.iter().any(|s| s.title.contains(&format!("{NEW}/cfg"))), "{sections:?}");
+            // The agents' tools.
+            let (hub, _agent, token, _server) = agent(&["get,list,apply *"], &[]).await?;
+            let mcp = crate::assistant::Mcp::connect(hub.port(), token).await?;
+            let dry = mcp.call("apply_manifest", json!({"context": ctx, "manifest": manifest, "dry_run": true})).await;
+            assert!(dry.contains("ConfigMap cfg not checked") && !dry.contains("error"), "{dry}");
+            let diff = mcp.call("diff_manifest", json!({"context": ctx, "manifest": manifest})).await;
+            assert!(diff.contains(&format!("ConfigMap {NEW}/cfg (not checked")), "{diff}");
+            assert!(namespaces.get_opt(NEW).await?.is_none(), "a dry run created the namespace");
+            let out = mcp.call("apply_manifest", json!({"context": ctx, "manifest": manifest})).await;
+            assert!(out.contains("ConfigMap cfg applied"), "{out}");
+            let cms: Api<ConfigMap> = Api::namespaced(client.clone(), NEW);
+            assert!(cms.get_opt("cfg").await?.is_some(), "the apply did not create the ConfigMap");
+            Ok(())
+        };
+        let result: Result<()> = checked.await;
+        let _ = namespaces.delete(NEW, &DeleteParams::default()).await;
+        result
+    });
+}
+
 /// The read-only questions about the cluster: explain, can-i, version and wait.
 #[test]
 #[ignore = "needs a kind cluster: RECOUVRANCE_E2E_CONTEXT"]
