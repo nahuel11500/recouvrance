@@ -572,14 +572,33 @@ fn git_versions(m: &Model, c: &Cards) -> Vec<Option<String>> {
 fn version_chip(i: usize, chip: &Chip, git: Option<String>, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
+    // In a narrow column each line ends with an ellipsis (the version git asks for goes under
+    // "git asks for" first), and the tooltip says it all.
+    let mut tip = format!("{}: {}", chip.name, chip.version.text);
+    if let Some(version) = &git {
+        tip.push_str(&format!("\nOut of sync: git asks for {version}"));
+    }
+    if chip.several {
+        tip.push_str("\nRuns at several versions");
+    }
+    let tip = SharedString::from(tip);
     // The level (a dot and a word in its color), and the words under it.
     let (level, sub): (Option<(&str, Hsla)>, Option<AnyElement>) = match git {
         Some(version) => (
             Some(("Out of sync", theme.warning)),
             Some(
                 h_flex()
-                    .child(selectable("git asks for "))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.warning).child(selectable(version)))
+                    .flex_wrap()
+                    .gap_x_1()
+                    .child(div().whitespace_nowrap().child(selectable("git asks for")))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.warning)
+                            .child(selectable(version)),
+                    )
                     .into_any_element(),
             ),
         ),
@@ -599,6 +618,7 @@ fn version_chip(i: usize, chip: &Chip, git: Option<String>, cx: &App) -> Statefu
         .cursor_pointer()
         .child(
             div()
+                .truncate()
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
@@ -606,6 +626,7 @@ fn version_chip(i: usize, chip: &Chip, git: Option<String>, cx: &App) -> Statefu
         )
         .child(
             div()
+                .truncate()
                 .text_xl()
                 .font_family(theme.mono_font_family.clone())
                 .font_weight(FontWeight::BOLD)
@@ -618,13 +639,14 @@ fn version_chip(i: usize, chip: &Chip, git: Option<String>, cx: &App) -> Statefu
                 .text_size(px(15.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(color)
-                .child(div().size(px(8.)).rounded_full().bg(color))
-                .child(selectable(word))
+                .child(div().flex_none().size(px(8.)).rounded_full().bg(color))
+                .child(div().min_w_0().truncate().child(selectable(word)))
         }))
-        .children(sub.map(|s| div().text_sm().text_color(muted).line_clamp(3).child(s)))
+        .children(sub.map(|s| div().text_sm().text_color(muted).child(s)))
         .when(chip.several, |d| {
             d.child(div().text_sm().text_color(muted).child(selectable("runs at several versions")))
         })
+        .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(tip.clone(), w, cx))
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())))
 }
 
