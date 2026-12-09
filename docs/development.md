@@ -79,6 +79,21 @@ among the ones connected, it shows whether the others' rows wait for it:
 RECOUVRANCE_CONTEXT=kind-dev,unreachable RECOUVRANCE_FIRSTROWS=1 cargo run --features dev -- --snapshot out.png 40
 ```
 
+`RECOUVRANCE_ARGOTIME=1` times the Argo CD page from its first open: the list's first rows
+and all of them, a search typed a key at a time (`RECOUVRANCE_ARGOTIME_SEARCH`, `prod` by
+default), a filter changed, the environment of the most Applications opened (`=<name>` for
+another) to its cards and its Versions card, its Sync popup to the Application read, and its
+Sync diff, History and Jobs dialogs. Each step prints, on lines starting with `argo-time:`, its
+time, the requests and bytes the Argo CD API servers answered by path shape (an Application's
+name left out, so a request sent per Application adds up on one line), and the memory.
+`RECOUVRANCE_ARGOTIME=watch:<seconds>` leaves the list on screen that long instead, then prints
+its requests and MB per minute, how often its rows were worked out again, and the peak memory.
+`RECOUVRANCE_METER=1` also prints the Argo CD API's requests (`argo-api` lines):
+
+```sh
+RECOUVRANCE_CONTEXT=kind-dev RECOUVRANCE_ARGOTIME=1 cargo run --features dev -- --snapshot out.png 3
+```
+
 `RECOUVRANCE_REQUESTS=<seconds>` counts what the page on screen asks of the API server: once the
 other variables have set it up (a detail page opened with `RECOUVRANCE_SELECT`, say), the problem
 badge stops counting (its scans would hide the page's requests), the counts of Settings → API

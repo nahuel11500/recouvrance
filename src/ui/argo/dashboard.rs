@@ -1884,6 +1884,35 @@ fn example_crons(now: Timestamp) -> (Vec<dashboard::Node>, serde_json::Value) {
     (nodes, serde_json::json!({"items": items}))
 }
 
+/// What the developer tools' Argo CD timings read of the environment page and open on it
+/// (see `super::bench`).
+#[cfg(feature = "dev")]
+impl ArgoView {
+    pub(super) fn dashboard_bench(&self) -> Option<super::bench::EnvState> {
+        let d = self.dashboard.as_ref()?;
+        Some(super::bench::EnvState {
+            cards: d.shown().map(|c| c.is_ok()),
+            loading: d.loading,
+            versions: d.versions.busy(),
+        })
+    }
+
+    pub(super) fn sync_popup_bench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sync_popup(window, cx);
+    }
+
+    pub(super) fn detail_bench(&mut self, which: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let detail = match which {
+            "diff" => Detail::SyncDiff,
+            "jobs" => Detail::Jobs,
+            "problems" => Detail::Problems,
+            "pods" => Detail::Pods,
+            _ => Detail::History,
+        };
+        self.open_detail(detail, window, cx);
+    }
+}
+
 // View tests need the toolkit's test support, which the `dev` feature turns on.
 #[cfg(all(test, feature = "dev"))]
 mod tests {

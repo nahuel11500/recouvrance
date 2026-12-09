@@ -40,6 +40,8 @@ use crate::status::Tone;
 use crate::ui::ToneColor as _;
 use envs::{Env, Filter, FilterExt as _, GroupBy, GroupByExt as _, Heading, Line};
 
+#[cfg(feature = "dev")]
+pub mod bench;
 mod dashboard;
 pub(crate) mod envs;
 mod grouped;
@@ -701,8 +703,12 @@ impl ArgoView {
         let types = crate::settings::with(|s| s.argocd_env_types.clone());
         let plan = self.plan.clone();
         let exec = cx.background_executor().clone();
+        #[cfg(feature = "dev")]
+        let run = bench::started();
         let work = async move {
             exec.spawn(async move {
+                #[cfg(feature = "dev")]
+                let start = Instant::now();
                 let reads = feeds
                     .into_iter()
                     .map(|(endpoint, state)| ApiRead {
@@ -719,11 +725,16 @@ impl ArgoView {
                 if now.as_second() - plan.now().as_second() >= RECOMPUTE.as_secs() as i64 {
                     *plan = Planner::new(now);
                 }
-                Rows::new(fleet, Arc::new(EnvTypes::parse(&types)), &mut plan)
+                let rows = Rows::new(fleet, Arc::new(EnvTypes::parse(&types)), &mut plan);
+                #[cfg(feature = "dev")]
+                bench::built(start.elapsed());
+                rows
             })
             .await
         };
-        self.build.spawn(cx, work, |this, rows, cx| {
+        self.build.spawn(cx, work, move |this, rows, cx| {
+            #[cfg(feature = "dev")]
+            let start = Instant::now();
             // A favorite starred by its hub context takes the one server that lists it.
             let listed: HashSet<Key> = rows.fleet.apps.iter().map(key).collect();
             crate::favorites::shared(cx).update(cx, |f, cx| {
@@ -743,6 +754,8 @@ impl ArgoView {
             this.refilter(cx);
             this.dashboard_changed(cx);
             this.open_asked(cx);
+            #[cfg(feature = "dev")]
+            bench::landed(run, start.elapsed());
             cx.notify();
         });
     }

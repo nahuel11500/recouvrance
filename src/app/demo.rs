@@ -51,6 +51,15 @@ impl AppView {
         }
     }
 
+    /// The Argo CD page, when it is the one shown.
+    #[cfg(feature = "dev")]
+    pub fn demo_argo(&self) -> Option<Entity<crate::ui::argo::ArgoView>> {
+        match self.route() {
+            Route::Argo(page) => Some(page.clone()),
+            _ => None,
+        }
+    }
+
     #[cfg(feature = "dev")]
     pub fn demo_type(&mut self, text: &str, cx: &mut Context<Self>) {
         if let Route::Terminal(t) = self.route() {

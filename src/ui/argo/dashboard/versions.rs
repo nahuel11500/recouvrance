@@ -44,6 +44,14 @@ pub(super) struct State {
     load: crate::latest::Latest,
 }
 
+#[cfg(feature = "dev")]
+impl State {
+    /// An earlier deployment's images are being read.
+    pub(super) fn busy(&self) -> bool {
+        self.reading.is_some()
+    }
+}
+
 /// The previous release, as far as known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Previous {

@@ -143,6 +143,11 @@ pub fn run(path: &str, wait: Duration) -> Result<()> {
     if let Ok(spec) = std::env::var("RECOUVRANCE_BACKTIME") {
         back_time(&mut cx, &app_view, &pump, &spec);
     }
+    // RECOUVRANCE_ARGOTIME=1 (or =<environment>, or =watch:<seconds>): the Argo CD page's
+    // timings, from its first open (see `super::argo_time`).
+    if let Ok(spec) = std::env::var("RECOUVRANCE_ARGOTIME") {
+        super::argo_time::run(&mut cx, window.into(), &app_view, &pump, &spec)?;
+    }
     // RECOUVRANCE_KIND=<kind>: list that resource type first.
     if let Ok(kind) = std::env::var("RECOUVRANCE_KIND") {
         cx.update(|cx| app_view.update(cx, |a, cx| a.qa_select(&kind, cx)));

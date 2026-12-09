@@ -1,6 +1,6 @@
 //! What a dev run cost, printed at its end: each cluster's API requests and bytes by kind of
-//! request (as Settings → API requests counts them), the heaviest requests, and the process's
-//! peak memory.
+//! request (as Settings → API requests counts them), the heaviest requests, what the Argo CD
+//! API servers were asked, and the process's peak memory.
 
 use crate::k8s::meter;
 
@@ -18,6 +18,10 @@ pub fn print() {
     }
     for heavy in &snapshot.heaviest {
         println!("heaviest {} {} {}: {}", heavy.context, heavy.method, heavy.path, megabytes(heavy.bytes));
+    }
+    // What the Argo CD API servers were asked (none when no page read them).
+    if crate::dev::argo_meter::snapshot().1 > 0 {
+        crate::dev::argo_meter::print("argo-api");
     }
     if let Some(peak) = peak_memory() {
         println!("peak memory (VmHWM): {peak}");
