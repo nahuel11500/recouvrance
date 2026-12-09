@@ -1080,8 +1080,9 @@ struct Feed {
 }
 
 static FEEDS: LazyLock<Mutex<HashMap<String, Feed>>> = LazyLock::new(Default::default);
-/// Counts every change of any feed: a page reads the feeds again when it moved.
-static CHANGES: AtomicU64 = AtomicU64::new(0);
+/// Counts every change of any feed: a page reads the feeds again when it moved, woken by it
+/// (`on_change`).
+static CHANGES: LazyLock<tokio::sync::watch::Sender<u64>> = LazyLock::new(|| tokio::sync::watch::channel(0).0);
 /// Counts the changes of the servers' config: feeds of an older one are left.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Counts the renewals ended (see `renewals`).
@@ -1089,7 +1090,13 @@ static RENEWED: AtomicU64 = AtomicU64::new(0);
 
 /// Changes of any feed so far.
 pub fn changes() -> u64 {
-    CHANGES.load(Ordering::SeqCst)
+    *CHANGES.borrow()
+}
+
+/// Wakes whenever any feed changes, the moment it does: a page shows a feed's news without
+/// waiting for a poll.
+pub fn on_change() -> tokio::sync::watch::Receiver<u64> {
+    CHANGES.subscribe()
 }
 
 /// The servers' config as last changed in Settings.
@@ -1101,7 +1108,7 @@ pub fn generation() -> u64 {
 /// on with the new token.
 pub(super) fn renewed() {
     RENEWED.fetch_add(1, Ordering::SeqCst);
-    CHANGES.fetch_add(1, Ordering::SeqCst);
+    changed();
 }
 
 /// Renewals ended so far (done or failed): Settings → Argo CD reads the servers again when
@@ -1113,11 +1120,11 @@ pub fn renewals() -> u64 {
 /// The servers or their tokens changed: pages watch them again, with the new config.
 pub fn reload() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
-    CHANGES.fetch_add(1, Ordering::SeqCst);
+    changed();
 }
 
 fn changed() {
-    CHANGES.fetch_add(1, Ordering::SeqCst);
+    CHANGES.send_modify(|n| *n += 1);
 }
 
 /// A page's hold on a server's feed: it runs while one is held, shared by every page.
@@ -2462,6 +2469,34 @@ users:
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[&key("web")].summary.health, "Degraded");
         assert_eq!(apps[&key("api")].value.pointer("/metadata/resourceVersion"), Some(&json!("5")));
+    }
+
+    /// A feed's news wakes its readers the moment it comes (`on_change`): the Argo CD page
+    /// shows a list that answered in milliseconds without waiting for a poll (#1249).
+    #[tokio::test]
+    async fn a_feed_wakes_its_readers_when_it_changes() {
+        use super::{Endpoint, lock, on_change, watch};
+        use crate::k8s::argo::server::Server;
+        let mut news = on_change();
+        let held = watch(&Endpoint {
+            // No login and none to renew: the feed says so at once, and stops.
+            server: Server::parse("http://127.0.0.1:9/wake-test").unwrap(),
+            cli_context: None,
+            in_settings: true,
+            insecure: false,
+            login: Err("no login".into()),
+            on: true,
+            settings_token: false,
+            renewable: false,
+            cli: None,
+            cli_renews: false,
+        });
+        let woken = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while lock(&held.state).error.is_none() {
+                news.changed().await.expect("the feeds' news never closes");
+            }
+        });
+        woken.await.expect("the feed's error never woke its reader");
     }
 
     /// A login renewed here keeps its feed: the same feed (nothing listed again) goes on with
