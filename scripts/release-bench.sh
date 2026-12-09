@@ -31,8 +31,9 @@
 #   and Jobs dialogs (RECOUVRANCE_ARGOTIME=1, or BENCH_ARGO_ENV), each with the requests and MB
 #   the Argo CD API answered and the memory; then the list on screen for BENCH_ARGO_MINUTES (5),
 #   every build at once (RECOUVRANCE_ARGOTIME=watch). Each instance reads only that server: its
-#   own scratch settings and tokens file, no argocd CLI config (ARGOCD_CONFIG_DIR is empty).
-#   Without --argocd the section is skipped with a note. A build without the hook (an older
+#   own scratch settings and tokens file, no argocd CLI config (ARGOCD_CONFIG_DIR is empty;
+#   with BENCH_ARGO_INSECURE=1, for a server with a self-signed certificate, it holds only that
+#   server marked `--insecure`, with no token). Without --argocd the section is skipped with a note. A build without the hook (an older
 #   tag) gets n/a.
 #
 # Read only: write mode stays off, and the agent made for find_problems may only get and list.
@@ -41,6 +42,7 @@
 #   smoke problems dash back first unreachable memory find_problems rate argo argo_rate
 # BENCH_MINUTES: how long the request-rate runs last (default 10).
 # BENCH_ROUNDS: how many rounds of timings (default 2).
+# BENCH_ARGO_INSECURE=1: don't check the Argo CD server's certificate (a self-signed one).
 # BENCH_BEFORE, BENCH_AFTER: a dev build to measure instead of the last tag's or this
 # checkout's (the tag with a hook cherry-picked onto it, say).
 set -euo pipefail
@@ -330,10 +332,11 @@ argo_scratch() {
     local dir
     dir=$(scratch "$1" "$2")
     mkdir -p "$dir/argocd"
-    python3 -I - "$dir/config/recouvrance" "$argo_server" "$argo_token" <<'PY'
+    python3 -I - "$dir/config/recouvrance" "$argo_server" "$argo_token" "$dir/argocd" \
+        "${BENCH_ARGO_INSECURE:-}" <<'PY'
 import json, os, sys
 
-folder, server, token_file = sys.argv[1:4]
+folder, server, token_file, cli_dir, insecure = sys.argv[1:6]
 settings = os.path.join(folder, "settings.json")
 s = json.load(open(settings)) if os.path.exists(settings) else {}
 s["argocd_api_servers"] = [server]
@@ -343,6 +346,16 @@ tokens = os.path.join(folder, "argocd-api-tokens.json")
 fd = os.open(tokens, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
     json.dump({server: open(token_file).read().strip()}, f)
+# Settings has no `--insecure`: an argocd CLI entry for the same server says it, without a
+# token (the one above is used, so the CLI is never run to renew it).
+if insecure == "1":
+    host = server.split("://", 1)[1]
+    with open(os.path.join(cli_dir, "config"), "w") as f:
+        f.write(
+            f"contexts:\n- name: bench\n  server: '{host}'\n  user: bench\n"
+            f"current-context: bench\nservers:\n- server: '{host}'\n  insecure: true\n"
+            "users:\n- name: bench\n  auth-token: ''\n"
+        )
 PY
     echo "$dir"
 }
