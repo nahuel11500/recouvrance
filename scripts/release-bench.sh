@@ -4,7 +4,7 @@
 # release PR.
 #
 #   scripts/release-bench.sh <last-tag> <context> [scratch-dir]
-#       [--argocd <context> <server> <token-file>]
+#       [--argocd <context> <server> <token-file> | --argocd-cli <context> <config-dir>]
 #
 # Builds: each is a release build with `--features dev`, kept in
 # ${XDG_CACHE_HOME:-~/.cache}/recouvrance-bench/<name>/recouvrance, so the next check reuses it:
@@ -33,8 +33,15 @@
 #   every build at once (RECOUVRANCE_ARGOTIME=watch). Each instance reads only that server: its
 #   own scratch settings and tokens file, no argocd CLI config (ARGOCD_CONFIG_DIR is empty;
 #   with BENCH_ARGO_INSECURE=1, for a server with a self-signed certificate, it holds only that
-#   server marked `--insecure`, with no token). Without --argocd the section is skipped with a note. A build without the hook (an older
-#   tag) gets n/a.
+#   server marked `--insecure`, with no token). Without --argocd the section is skipped with a
+#   note. A build without the hook (an older tag) gets n/a.
+# - with --argocd-cli instead, the same against the servers of the argocd CLI config in
+#   <config-dir> (the developer's own login, read in place, never copied). Every Argo CD run
+#   sets RECOUVRANCE_ARGO_READ_ONLY_LOGIN=1, so the CLI is never run to renew that login and
+#   nothing is written under its folder; a build without that switch could renew and rotate it,
+#   so it is not run against a CLI config at all and gets n/a (the last tag, say: the numbers
+#   of the build of this checkout are then the baseline). An expired CLI login is not renewed:
+#   log in with the CLI first.
 #
 # Read only: write mode stays off, and the agent made for find_problems may only get and list.
 #
@@ -101,13 +108,18 @@ TABLE
 fi
 [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && usage
 positional=()
-argo_context="" argo_server="" argo_token=""
+argo_context="" argo_server="" argo_token="" argo_cli=""
 while [ $# -gt 0 ]; do
     case $1 in
     --argocd)
         [ $# -ge 4 ] || usage 1
         argo_context=$2 argo_server=${3%/} argo_token=$4
         shift 4
+        ;;
+    --argocd-cli)
+        [ $# -ge 3 ] || usage 1
+        argo_context=$2 argo_cli=$3
+        shift 3
         ;;
     -h | --help) usage ;;
     *)
@@ -127,6 +139,11 @@ argo_minutes=${BENCH_ARGO_MINUTES:-5}
     echo "release-bench: the Argo CD token file $argo_token is empty or missing" >&2
     exit 1
 }
+[ -z "$argo_cli" ] || [ -s "$argo_cli/config" ] || {
+    echo "release-bench: no argocd CLI config in $argo_cli" >&2
+    exit 1
+}
+[ -z "$argo_cli" ] || [ -z "$argo_server" ] || usage 1
 minutes=${BENCH_MINUTES:-10}
 rounds=${BENCH_ROUNDS:-2}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/recouvrance-bench
@@ -408,9 +425,37 @@ PY
     echo "$dir"
 }
 
+# argo_run <label> <build> <port> <RECOUVRANCE_ARGOTIME value>: one Argo CD run, with the
+# argocd CLI never run to renew a login and nothing written under its folder. Against a CLI
+# config (--argocd-cli), only a build with that switch runs.
+argo_run() {
+    local label=$1 bin=$2 port=$3 spec=$4 xdg cli
+    if [ -n "$argo_cli" ]; then
+        if ! grep -qa RECOUVRANCE_ARGO_READ_ONLY_LOGIN "$bin"; then
+            say "Argo CD: $label skipped: the build has no RECOUVRANCE_ARGO_READ_ONLY_LOGIN and could renew the CLI's login: n/a"
+            return
+        fi
+        xdg=$(scratch "$label" "$port")
+        python3 -I - "$xdg/config/recouvrance" <<'PY'
+import json, os, sys
+
+settings = os.path.join(sys.argv[1], "settings.json")
+s = json.load(open(settings)) if os.path.exists(settings) else {}
+s.setdefault("last_seen_version", "999.0.0")  # no What's new over the page
+json.dump(s, open(settings, "w"), indent=2)
+PY
+        cli=$argo_cli
+    else
+        xdg=$(argo_scratch "$label" "$port")
+        cli=$xdg/argocd
+    fi
+    ARGOCD_CONFIG_DIR="$cli" run "$label" "$bin" "$xdg" 3 RECOUVRANCE_ARGO_READ_ONLY_LOGIN=1 \
+        RECOUVRANCE_CONTEXT="$argo_context" RECOUVRANCE_ARGOTIME="$spec"
+}
+
 argo_runs() {
-    if [ -z "$argo_server" ]; then
-        say "Argo CD: skipped (no --argocd <context> <server> <token-file>)"
+    if [ -z "$argo_server" ] && [ -z "$argo_cli" ]; then
+        say "Argo CD: skipped (no --argocd <context> <server> <token-file> or --argocd-cli <context> <config-dir>)"
         return
     fi
     if want argo; then
@@ -425,9 +470,7 @@ argo_runs() {
                 fi
                 port=47191
                 [ $b = after ] && port=47190
-                xdg=$(argo_scratch "argo$i-$b" $port)
-                ARGOCD_CONFIG_DIR="$xdg/argocd" run "argo$i-$b" "$bin" "$xdg" 3 \
-                    RECOUVRANCE_CONTEXT="$argo_context" RECOUVRANCE_ARGOTIME="${BENCH_ARGO_ENV:-1}"
+                argo_run "argo$i-$b" "$bin" $port "${BENCH_ARGO_ENV:-1}"
             done
         done
     fi
@@ -437,9 +480,7 @@ argo_runs() {
         for b in before after; do
             bin=$(bin_of $b)
             grep -qa RECOUVRANCE_ARGOTIME "$bin" || continue
-            xdg=$(argo_scratch "argorate-$b" $port)
-            ARGOCD_CONFIG_DIR="$xdg/argocd" run "argorate-$b" "$bin" "$xdg" 3 RECOUVRANCE_CONTEXT="$argo_context" \
-                RECOUVRANCE_ARGOTIME="watch:$((argo_minutes * 60))" &
+            argo_run "argorate-$b" "$bin" $port "watch:$((argo_minutes * 60))" &
             port=$((port - 1))
         done
         wait
