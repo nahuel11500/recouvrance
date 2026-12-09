@@ -32,12 +32,60 @@
 # BENCH_ROUNDS: how many rounds of timings (default 2).
 # BENCH_BEFORE, BENCH_AFTER: a dev build to measure instead of the last tag's or this
 # checkout's (the tag with a hook cherry-picked onto it, say).
+#
+#   scripts/release-bench.sh --self-test
+#
+# runs the table's parser over sample log lines and checks the table (CI runs it).
 set -euo pipefail
 
 usage() {
     sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'
     exit "${1:-0}"
 }
+if [ "${1:-}" = "--self-test" ]; then
+    logs=$(mktemp -d)
+    trap 'rm -rf "$logs"' EXIT
+    # Times as the builds log them: a `Duration`'s `{:?}` is in s, ms, µs or ns by its size.
+    printf '%s\n' "first scan: 15 problems in 51.995769ms, 21 requests, 0 MB received" \
+        "second scan: 15 problems in 2.5ms, 20 requests, 0 MB received" >"$logs/problems1-before.log"
+    printf '%s\n' "first scan: 340 problems in 12.345678s, 900 requests, 85 MB received" \
+        "second scan: 340 problems in 812.5µs, 3 requests, 0 MB received" >"$logs/problems1-after.log"
+    echo "dashboard load 1: 19.451179ms ok=true" >"$logs/dash1-before.log"
+    echo "dashboard load 1: 850ns ok=true" >"$logs/dash2-before.log"
+    echo "dashboard load 1: 1.5s ok=true" >"$logs/dash1-after.log"
+    printf '%s\n' "listed at=1.2s" "Lists and reads: 12 requests (0 failed), 3.4 MB" >"$logs/smoke1-before.log"
+    echo "round 1: back to pods: rows at 15 ms, live at 230 ms, 4 requests, 0.2 MB read, RSS 300 MB" \
+        >"$logs/back1-after.log"
+    printf '%s\n' "first-rows: ctx rows at 0.41s" "first-rows: ctx listed at 0.93s" >"$logs/first1-after.log"
+    # The table's own Python, taken from below.
+    table=$(sed -n '/^python3 -I - "$out\/logs"/,/^PY$/p' "$0" | sed '1d;$d')
+    got=$(python3 -I -c "$table" "$logs" v1 v2 2)
+    want=$(
+        cat <<'TABLE'
+| Measure | v1 | v2 | |
+|---|---|---|---|
+| Pods list, all namespaces (`RECOUVRANCE_SMOKE`): listed | 1.2s | n/a |  |
+| ↳ requests / MB | 12 / 3.4 | n/a |  |
+| Problems scan (`RECOUVRANCE_PROBLEMS=twice`): first | 52 ms | 12.3 s |  |
+| ↳ second scan | 2.50 ms | 0.81 ms |  |
+| ↳ requests / MB, first then second | 21 / 0, then 20 / 0 | 900 / 85, then 3 / 0 |  |
+| ↳ problems found | 15 | 340 |  |
+| Workloads overview (`RECOUVRANCE_DASH=1`) | 19 ms; 0.00 ms | 1.50 s |  |
+| ↳ requests / MB | n/a; n/a | n/a |  |
+| ↳ peak memory (MB) | n/a; n/a | n/a |  |
+| Back to pods after deployments (`RECOUVRANCE_BACKTIME`): rows / live | n/a | 15 ms / 230 ms |  |
+| ↳ requests, MB on each return | n/a | 4, 0.2 MB |  |
+| First rows after a connect, one context (`RECOUVRANCE_FIRSTROWS=1`): rows / listed | n/a | 0.41s / 0.93s |  |
+TABLE
+    )
+    if [ "$got" != "$want" ]; then
+        diff <(echo "$want") <(echo "$got") >&2 || true
+        echo "release-bench --self-test: the table isn't the one expected (< expected, > got)" >&2
+        exit 1
+    fi
+    echo "release-bench --self-test: ok"
+    exit 0
+fi
 [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && usage
 [ $# -ge 2 ] || usage 1
 
@@ -299,7 +347,7 @@ logs, tag, after, rounds = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4
 
 def read(name):
     p = os.path.join(logs, name)
-    return open(p, errors="replace").read() if os.path.exists(p) else None
+    return open(p, encoding="utf-8", errors="replace").read() if os.path.exists(p) else None
 
 def runs(part, b):
     return [t for t in (read(f"{part}{i}-{b}.log") for i in range(1, rounds + 1)) if t is not None]
@@ -315,8 +363,17 @@ def first(pat, t):
 def mib(kb):
     return None if kb is None else str(round(int(kb) / 1024))
 
-def secs(s, digits=1):
-    return None if s is None else f"{float(s):.{digits}f} s"
+# A Rust `Duration` as `{:?}` prints it: the unit changes with the size (1.5s, 52.1ms, 19µs, 850ns).
+DURATION = r"([\d.]+(?:s|ms|µs|μs|us|ns))\b"
+UNITS = {"s": 1, "ms": 1e-3, "µs": 1e-6, "μs": 1e-6, "us": 1e-6, "ns": 1e-9}
+
+def took(d, digits=1):
+    """A logged duration in seconds, or in ms under a second (a small cluster's times)."""
+    if d is None:
+        return None
+    n, unit = re.fullmatch(r"([\d.]+)(\D+)", d).groups()
+    s = float(n) * UNITS[unit]
+    return f"{s:.{digits}f} s" if s >= 1 else f"{s * 1000:.{0 if s >= 0.01 else 2}f} ms"
 
 def pair(pat, fmt="{} / {}"):
     return lambda t: (lambda g: fmt.format(*g) if g else None)(groups(pat, t))
@@ -341,13 +398,13 @@ row("Pods list, all namespaces (`RECOUVRANCE_SMOKE`): listed", "smoke", lambda t
 row("↳ requests / MB", "smoke", pair(READS))
 row("↳ peak memory (MiB)", "smoke", lambda t: mib(first(r"VmHWM:\s+(\d+)", t)))
 row("Problems scan (`RECOUVRANCE_PROBLEMS=twice`): first", "problems",
-    lambda t: secs(first(r"first scan: .*? in ([\d.]+)s", t)))
-row("↳ second scan", "problems", lambda t: secs(first(r"second scan: .*? in ([\d.]+)s", t)))
+    lambda t: took(first(r"first scan: .*? in " + DURATION, t)))
+row("↳ second scan", "problems", lambda t: took(first(r"second scan: .*? in " + DURATION, t)))
 row("↳ requests / MB, first then second", "problems",
     lambda t: (lambda f, s: f"{f[0]} / {f[1]}, then {s[0]} / {s[1]}" if f and s else None)(
         groups(r"first scan: .*?, (\d+) requests, (\d+) MB", t), groups(r"second scan: .*?, (\d+) requests, (\d+) MB", t)))
 row("↳ problems found", "problems", lambda t: first(r"first scan: (\d+) problems", t))
-row("Workloads overview (`RECOUVRANCE_DASH=1`)", "dash", lambda t: secs(first(r"dashboard load 1: ([\d.]+)s", t), 2))
+row("Workloads overview (`RECOUVRANCE_DASH=1`)", "dash", lambda t: took(first(r"dashboard load 1: " + DURATION, t), 2))
 row("↳ requests / MB", "dash", pair(READS))
 row("↳ peak memory (MB)", "dash", lambda t: first(r"peak (\d+) MB", t))
 row("Back to pods after deployments (`RECOUVRANCE_BACKTIME`): rows / live", "back",
