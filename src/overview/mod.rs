@@ -58,6 +58,9 @@ pub struct Related {
     pub history: Option<(crate::prom::Series, crate::prom::Series)>,
     /// GPU utilization and memory (DCGM exporter), when there is any.
     pub gpu: Option<crate::prom::GpuUsage>,
+    /// The bytes used of the claims a pod, a PVC or a StatefulSet's replicas mount, over the
+    /// charts' range (their own read, `DetailPanel::load_volumes`).
+    pub volumes: Option<crate::volumes::Charts>,
     /// A pod's CPU (millicores) and memory history per container.
     pub container_history: std::collections::HashMap<String, (crate::prom::Series, crate::prom::Series)>,
     /// ConfigMaps and Secrets a pod's environment reads, by "ConfigMap/name" / "Secret/name".
@@ -506,7 +509,12 @@ pub fn render(ctx: &Ctx, cx: &App) -> AnyElement {
 fn top(ctx: &Ctx, cx: &App) -> Div {
     let kind = ctx.kind;
     let mut root = v_flex().gap_1().child(references_card(ctx, cx));
-    if kind.is("", "Pod") || kind.ar.group == "apps" || kind.is("batch", "Job") || kind.is("", "Node") {
+    if kind.is("", "Pod")
+        || kind.ar.group == "apps"
+        || kind.is("batch", "Job")
+        || kind.is("", "Node")
+        || kind.is("", "PersistentVolumeClaim")
+    {
         root = root.children(history(ctx, cx));
     }
     root = root.children(diagnosis(ctx, cx)).children(alerts::alerts(ctx, cx)).children(argo::section(ctx, cx));

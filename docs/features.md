@@ -278,6 +278,19 @@
   own firing alert (such as `KubePersistentVolumeFillingUp`) already names, or one whose alert is
   silenced, isn't listed twice. Without Prometheus there is nothing to list; one that doesn't
   answer is named as not checked.
+- **Storage over time**: under Usage, a pod's page charts the bytes used of each PVC it mounts
+  (generic ephemeral volumes too), a PVC's page its own, and a StatefulSet's page one chart per
+  volumeClaimTemplate with a line per replica's claim (the first 12 by ordinal), over the same
+  range as CPU and memory. Two range queries to the cluster's Prometheus
+  (`kubelet_volume_stats_used_bytes` and `_capacity_bytes`) serve every claim of the page, read
+  while it is shown and again when the range changes; the value now comes from the kubelet when
+  the page reads it (a pod's node, or one mounting the PVC), and is all a page shows without
+  Prometheus, saying the history needs it. A dashed line marks the capacity and the header reads
+  "used of capacity (%)" when the volume's reported size is its own: no more than 110% of the
+  claim's (a TopoLVM volume, a cloud disk). A larger size is that of a filesystem the volume
+  shares (a node's disk under a local-path or hostPath provisioner, an NFS export), so the chart
+  draws the size the claim requested instead, labelled "requested", and says why; a volume that
+  reports no size gets the same, said so.
 - **Stuck deletions**: the Problems page lists objects (pods, workloads, Jobs, PVCs, PVs,
   Namespaces, Argo CD Applications) whose deletion has waited more than 10 minutes, with the
   finalizers holding them (for a Namespace, the resources left); their Delete dialog offers to

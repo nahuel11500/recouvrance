@@ -29,7 +29,8 @@ pub(super) fn history(ctx: &Ctx, cx: &App) -> Option<Div> {
     let empty = (Vec::new(), Vec::new());
     let (cpu, mem) = ctx.related.history.as_ref().unwrap_or(&empty);
     let has_cpu_mem = !cpu.is_empty() || !mem.is_empty();
-    if !has_cpu_mem && ctx.related.gpu.is_none() {
+    let volumes = volume_charts(ctx, cx);
+    if !has_cpu_mem && ctx.related.gpu.is_none() && volumes.is_none() {
         return None;
     }
     // Side by side: on the same times, so their x-axis labels match.
@@ -56,7 +57,7 @@ pub(super) fn history(ctx: &Ctx, cx: &App) -> Option<Div> {
     };
     let lim_word = if is_node { "allocatable" } else { "limit" };
     // A node's charts measure the node, not its pods.
-    let title = if is_node { "Usage".into() } else { usage_title(pods.len(), total) };
+    let title = if is_node || !has_cpu_mem { "Usage".into() } else { usage_title(pods.len(), total) };
     let theme = cx.theme();
     let minutes = ctx.history_minutes;
     let chart = |title: &str,
@@ -94,8 +95,253 @@ pub(super) fn history(ctx: &Ctx, cx: &App) -> Option<Div> {
                         .child(chart("Memory", mem, mem_req, mem_lim, theme.success, k8s::format_bytes, "hist-mem")),
                 )
             })
-            .children(ctx.related.gpu.as_ref().map(|g| gpu_charts(ctx, g, cx))),
+            .children(ctx.related.gpu.as_ref().map(|g| gpu_charts(ctx, g, cx)))
+            .children(volumes),
     )
+}
+
+/// One chart of claims' use: a pod's volume, a PVC, or a StatefulSet's template with a line
+/// per replica.
+struct VolumeChart<'a> {
+    id: String,
+    title: String,
+    /// (the line's name, the claim, its use when read).
+    lines: Vec<(String, String, Option<&'a crate::volumes::ClaimUse>)>,
+}
+
+/// The charts of the claims the page mounts, two side by side like CPU and memory: a pod's
+/// (with its ephemeral volumes), a PVC's own, or one per volumeClaimTemplate of a StatefulSet.
+fn volume_charts(ctx: &Ctx, cx: &App) -> Option<Div> {
+    use recouvrance_core::volume_usage::{pod_claims, replica_claims};
+    let charts = ctx.related.volumes.as_ref()?;
+    let ns = s(ctx.obj, "/metadata/namespace")?;
+    let find = |claim: &str| charts.of(ns, claim);
+    let list: Vec<VolumeChart> = if ctx.kind.is("", "Pod") {
+        pod_claims(ctx.obj)
+            .into_iter()
+            .map(|m| {
+                let what = if m.ephemeral { "ephemeral volume" } else { "volume" };
+                VolumeChart {
+                    id: format!("vol-{}", m.claim),
+                    title: format!("Storage of {what} {} ({})", m.volume, m.claim),
+                    lines: vec![(m.volume, m.claim.clone(), find(&m.claim))],
+                }
+            })
+            .collect()
+    } else if ctx.kind.is("", "PersistentVolumeClaim") {
+        let claim = s(ctx.obj, "/metadata/name")?.to_string();
+        vec![VolumeChart {
+            id: "vol-own".into(),
+            title: "Storage".into(),
+            lines: vec![(claim.clone(), claim.clone(), find(&claim))],
+        }]
+    } else if ctx.kind.is("apps", "StatefulSet") {
+        replica_claims(ctx.obj, &ctx.related.pods)
+            .into_iter()
+            .filter(|(_, replicas)| !replicas.is_empty())
+            .map(|(template, replicas)| {
+                let n = replicas.len();
+                let shown = n.min(crate::volumes::MAX_REPLICAS);
+                let of = if shown < n {
+                    format!("first {shown} of {n} replicas")
+                } else {
+                    crate::plural::count(n, "replica")
+                };
+                VolumeChart {
+                    id: format!("vol-tpl-{template}"),
+                    title: format!("Storage of {template} ({of})"),
+                    lines: replicas.into_iter().take(shown).map(|r| (r.pod, r.claim.clone(), find(&r.claim))).collect(),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if list.is_empty() {
+        return None;
+    }
+    let mut cards = list.into_iter().map(|c| volume_chart(c, &charts.history, ctx.history_minutes, cx));
+    let mut rows = v_flex();
+    while let Some(a) = cards.next() {
+        rows = rows
+            .child(h_flex().pt_3().gap_3().child(a).child(cards.next().unwrap_or_else(|| div().flex_1().min_w_0())));
+    }
+    Some(rows)
+}
+
+/// What a claim's chart says under its header: why it has no history, and why no capacity line.
+fn volume_notes(u: Option<&crate::volumes::ClaimUse>, history: &crate::volumes::History) -> Vec<String> {
+    use crate::volumes::History;
+    use recouvrance_core::volume_usage::Note;
+    let mut notes = Vec::new();
+    let has_history = u.is_some_and(|u| !u.used.is_empty());
+    match history {
+        History::Missing => notes.push("History needs Prometheus with the kubelet's volume metrics.".to_string()),
+        History::Failed(e) => notes.push(format!("History: Prometheus {e}.")),
+        History::Read if !has_history => notes.push("No history: its volume reports no stats to Prometheus.".into()),
+        History::Read => {}
+    }
+    let Some(u) = u else { return notes };
+    match u.limit.note {
+        Some(Note::NotReported) => notes.push("Its volume doesn't report a size.".into()),
+        Some(Note::Shared(size)) => notes.push(format!(
+            "Its volume reports {}, the size of a filesystem it shares: not a limit of its own.",
+            k8s::format_bytes(size)
+        )),
+        Some(Note::Unchecked(size)) => notes.push(format!(
+            "Its volume reports {}, but the claim couldn't be read ({}) to check it is its own.",
+            k8s::format_bytes(size),
+            u.error.as_deref().unwrap_or("no size")
+        )),
+        None => {}
+    }
+    notes
+}
+
+/// "4.1Gi used of 10Gi (41%)", or "4.1Gi used" without a capacity; None when nothing measured it.
+fn volume_used_text(u: &crate::volumes::ClaimUse) -> Option<(String, Option<f64>)> {
+    // The kubelet's value is the newest; else the last point of the history.
+    let used = u.live.map(|l| l.used).or(u.used.last().map(|p| p.1))?;
+    Some(match u.limit.capacity() {
+        Some(c) => {
+            let ratio = used / c;
+            (
+                format!(
+                    "{} used of {} ({})",
+                    k8s::format_bytes(used),
+                    k8s::format_bytes(c),
+                    crate::volumes::percent(ratio)
+                ),
+                Some(ratio),
+            )
+        }
+        None => (format!("{} used", k8s::format_bytes(used)), None),
+    })
+}
+
+/// One claim chart: bytes used over the range (a line per claim), a dashed line at each
+/// capacity (or at the size requested, labelled so, when the volume reports none of its own).
+fn volume_chart(chart: VolumeChart, history: &crate::volumes::History, minutes: i64, cx: &App) -> Div {
+    use crate::volumes::{CRITICAL_FROM, FULL_FROM};
+    use recouvrance_core::volume_usage::{Line, common_times};
+    let theme = cx.theme();
+    let palette = [theme.chart_1, theme.chart_2, theme.chart_3, theme.chart_4, theme.chart_5];
+    let ratio_color = |r: Option<f64>, normal: Hsla| match r {
+        Some(r) if r >= CRITICAL_FROM => theme.danger,
+        Some(r) if r >= FULL_FROM => theme.warning,
+        _ => normal,
+    };
+    let single = chart.lines.len() == 1;
+    // The lines with a history, charted over the times they all have.
+    let charted: Vec<(usize, &crate::volumes::ClaimUse)> = chart
+        .lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| l.2.filter(|u| !u.used.is_empty()).map(|u| (i, u)))
+        .collect();
+    let series: Vec<crate::prom::Series> = charted.iter().map(|(_, u)| u.used.clone()).collect();
+    let rows = common_times(&series);
+    let mut lines: Vec<(f64, &'static str)> = Vec::new();
+    for (_, _, u) in &chart.lines {
+        let line = match u.and_then(|u| u.limit.line) {
+            Some(Line::Capacity(c)) => (c, "capacity"),
+            Some(Line::Requested(r)) => (r, "requested"),
+            None => continue,
+        };
+        if !lines.iter().any(|l| l.0 == line.0) {
+            lines.push(line);
+        }
+    }
+    let time_fmt = if minutes > 1440 { "%a %H:%M" } else { "%H:%M" };
+    let label = move |t: i64| {
+        jiff::Timestamp::from_second(t)
+            .map_or_default(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime(time_fmt).to_string())
+    };
+    let max = rows.iter().flat_map(|r| r.1.iter().copied()).fold(0.0, f64::max);
+    // One capacity over all the lines: the top of the chart, like a node's allocatable.
+    let pinned = match lines.as_slice() {
+        [(c, "capacity")] if max <= *c => Some(*c),
+        _ => None,
+    };
+    let top = pinned.unwrap_or_else(|| lines.iter().map(|l| l.0).fold(max, f64::max) * 1.25);
+    let fmt = k8s::format_bytes;
+    let header_text = match chart.lines.first().and_then(|l| l.2).filter(|_| single) {
+        Some(u) => volume_used_text(u),
+        None => None,
+    };
+    let legend = lines.iter().map(|(v, word)| format!("{word} {}", fmt(*v))).collect::<Vec<_>>().join(" · ");
+    let body = if rows.is_empty() {
+        let text = if single && header_text.is_some() {
+            "Only its use now: no history to draw."
+        } else {
+            "Not measured: no history, and no running pod's kubelet reports it here."
+        };
+        div().h(px(48.)).text_sm().text_color(theme.muted_foreground).child(selectable(text.to_string()))
+    } else {
+        let data: Vec<(String, Vec<f64>)> = rows.into_iter().map(|(t, v)| (label(t), v)).collect();
+        let mut c = AreaChart::new(data)
+            .id(SharedString::from(chart.id.clone()))
+            // Painted in place on each read, like a chart in a list row.
+            .appear(false)
+            .x(|p: &(String, Vec<f64>)| SharedString::from(p.0.clone()))
+            .linear()
+            .x_tick_count(5)
+            .y_domain(0.0, top.max(1.0))
+            .y_padding(if pinned.is_some() { 0.0 } else { 10.0 }, 0.0)
+            .y_axis(true)
+            .y_tick_count(3)
+            .y_tick_format(fmt)
+            .tooltip_value(move |_, _, v| fmt(v).into());
+        for (n, (i, _)) in charted.iter().enumerate() {
+            let color = palette[*i % palette.len()];
+            c = c
+                .y(move |p: &(String, Vec<f64>)| p.1.get(n).copied().unwrap_or_default())
+                .stroke(color)
+                .fill(color.opacity(if single { 0.15 } else { 0.06 }))
+                .name(chart.lines[*i].0.clone());
+        }
+        for (v, _) in &lines {
+            if *v <= top {
+                c = c.reference_line(*v);
+            }
+        }
+        div().h(px(140.)).child(c)
+    };
+    // Each replica's use under a StatefulSet's chart, in its line's color.
+    let replicas = (!single).then(|| {
+        v_flex().gap_0p5().children(chart.lines.iter().enumerate().map(|(i, (name, _, u))| {
+            let (text, ratio) = u.and_then(volume_used_text).unwrap_or_else(|| ("not measured".to_string(), None));
+            let notes = volume_notes(*u, history).join(" ");
+            h_flex()
+                .gap_2()
+                .text_xs()
+                .child(div().size_2().rounded_full().bg(palette[i % palette.len()]))
+                .child(selectable(name.clone()))
+                .child(div().text_color(ratio_color(ratio, theme.foreground)).child(selectable(text)))
+                .child(div().text_color(theme.muted_foreground).child(selectable(notes)))
+        }))
+    });
+    let notes = if single { volume_notes(chart.lines[0].2, history) } else { Vec::new() };
+    let (value, ratio) = header_text.unwrap_or_default();
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .p_3()
+        .gap_1()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            h_flex()
+                .gap_2()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(chart.title)))
+                .child(div().text_sm().text_color(ratio_color(ratio, palette[0])).child(selectable(value)))
+                .child(div().flex_1())
+                .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(legend))),
+        )
+        .children(notes.into_iter().map(|n| div().text_xs().text_color(theme.muted_foreground).child(selectable(n))))
+        .child(body)
+        .children(replicas)
 }
 
 /// GPU utilization (average across GPUs) and GPU memory, under the CPU and memory charts.
