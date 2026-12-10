@@ -16,7 +16,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -24,6 +24,7 @@ use jiff::tz::TimeZone;
 
 use super::dialogs::{Detail, change_look, detail_button};
 use super::list_table::Cell;
+use super::versions::Model;
 use super::{ArgoView, Dashboard, frame_tinted, frame_toned, run_color};
 use crate::k8s::argo;
 use crate::k8s::argo::components::{Change, Line};
@@ -34,6 +35,7 @@ use crate::k8s::argo::sync_phases::{PhaseName, PhaseState, about, clock};
 use crate::k8s::argo::sync_waves::WaveState;
 use crate::status::Tone;
 use crate::ui::ToneColor as _;
+use crate::ui::glyph;
 use crate::ui::selectable::selectable;
 
 /// The Sync and Versions cards' width before they grow to share their row.
@@ -72,7 +74,7 @@ const BARS_H: f32 = 24.;
 
 impl ArgoView {
     /// The Overview: its four rows of cards.
-    pub(super) fn overview(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn overview(&self, d: &Dashboard, c: &Cards, m: &Model, cx: &mut Context<Self>) -> AnyElement {
         let row = || h_flex().flex_wrap().items_stretch().gap_3();
         v_flex()
             .gap_3()
@@ -84,7 +86,7 @@ impl ArgoView {
             .child(
                 row()
                     .child(self.sync_card(d, c, cx).flex_grow(1.).flex_basis(px(HALF)))
-                    .child(self.versions_card(d, c, cx).flex_grow(1.).flex_basis(px(HALF))),
+                    .child(self.versions_card(c, m, cx).flex_grow(1.).flex_basis(px(HALF))),
             )
             .child(self.diff_columns(c, cx))
             .child(
@@ -222,42 +224,41 @@ impl ArgoView {
                 Tone::Busy => Some(Lucide::LoaderCircle),
                 _ => None,
             };
+            let tone = run_color(l.tone, cx);
             let result = h_flex()
                 .gap_1()
                 .items_center()
                 .font_weight(FontWeight::BOLD)
-                .text_color(run_color(l.tone, cx))
-                .children(icon.map(|i| Icon::new(i).size_4()))
+                .text_color(tone)
+                .children(icon.map(|i| glyph(i, tone).size_4()))
                 .child(selectable(l.phase.clone()));
-            let mut rest: Vec<Div> = Vec::new();
+            // When, by whom, how long: one text, its dots faded and a failed sync's time red.
+            let mut rest = Dotted::default();
             if let Some(t) = l.finished.or(l.started) {
-                rest.push(div().child(selectable(format!("{} ago", span_text(now.as_second() - t.as_second())))));
+                rest.item(&format!("{} ago", span_text(now.as_second() - t.as_second())), None);
             }
             if let Some(by) = &l.by {
-                rest.push(div().min_w_0().child(selectable(format!("by {by}"))));
+                rest.item(&format!("by {by}"), None);
             }
             if let Some(secs) = l.seconds(now) {
-                let usual = c.history.usual.map_or_default(|u| format!(", usually ~{}", span_text(u)));
-                rest.push(
-                    h_flex()
-                        .child(
-                            div()
-                                .when(l.tone == Tone::Bad, |d| d.text_color(theme.danger))
-                                .child(selectable(format!("took {}", clock(secs)))),
-                        )
-                        .child(selectable(usual)),
-                );
+                let took = format!("took {}", clock(secs));
+                rest.item(&took, (l.tone == Tone::Bad).then_some(theme.danger));
+                if let Some(u) = c.history.usual {
+                    rest.text.push_str(&format!(", usually ~{}", span_text(u)));
+                }
             }
             if let Some((n, total)) = l.selective {
-                rest.push(
-                    div().child(selectable(format!("selective: {n} of {}", crate::plural::count(total, "resource")))),
-                );
+                rest.item(&format!("selective: {n} of {}", crate::plural::count(total, "resource")), None);
             }
-            let mut value =
-                h_flex().flex_wrap().items_center().gap_x_2().gap_y_1().min_w_0().text_color(muted).child(result);
-            for item in rest {
-                value = value.child(div().opacity(0.5).child(selectable("·"))).child(item);
-            }
+            let value = h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_2()
+                .gap_y_1()
+                .min_w_0()
+                .text_color(muted)
+                .child(result)
+                .when(!rest.text.is_empty(), |h| h.child(div().min_w_0().child(rest.selectable())));
             // Argo CD says the same of every sync that went well: only another message is shown.
             let message = l.message.clone().filter(|_| l.tone != Tone::Good);
             card_row(
@@ -292,7 +293,7 @@ impl ArgoView {
                     .child(if s.sync == "Syncing" {
                         super::waves::turning(28., badge_color).into_any_element()
                     } else {
-                        Icon::new(badge_icon).size_7().text_color(badge_color).into_any_element()
+                        glyph(badge_icon, badge_color).size_7().into_any_element()
                     }),
             )
             .child(
@@ -342,7 +343,7 @@ impl ArgoView {
                 .min_w_0()
                 .text_base()
                 .text_color(color)
-                .child(Icon::new(icon).size_4().flex_none())
+                .child(glyph(icon, color).size_4().flex_none())
         };
         let bold = |text: String| div().font_weight(FontWeight::BOLD).child(selectable(text));
         let rollout = p.phases.iter().find(|x| x.name == PhaseName::Rollout);
@@ -815,7 +816,7 @@ impl ArgoView {
                         .font_weight(FontWeight::BOLD)
                         .cursor_pointer()
                         .hover(Styled::underline)
-                        .child(Icon::new(icon).size_4())
+                        .child(glyph(icon, color).size_4())
                         .child(selectable(format!("{n} {}", state_word(s))))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.open_detail_tab(Detail::Jobs, tab, window, cx)),
@@ -884,7 +885,7 @@ impl ArgoView {
                     .flex_grow(1.3)
                     .min_w_0()
                     .gap(px(7.))
-                    .child(Icon::new(icon).size_4().flex_none().text_color(color))
+                    .child(glyph(icon, color).size_4().flex_none())
                     .child(
                         div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(selectable(n.res.name.clone())),
                     ),
@@ -955,7 +956,7 @@ pub(super) fn run_square(t: Tone, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .when(t == Tone::Bad, |d| d.child(Icon::new(Lucide::X).size_2().text_color(crate::app::card_bg(cx))))
+        .when(t == Tone::Bad, |d| d.child(glyph(Lucide::X, crate::app::card_bg(cx)).size_2()))
 }
 
 /// A run a CronJob missed: an amber dashed square.
@@ -1058,7 +1059,7 @@ fn big_count(n: usize, noun: &str, calm: Option<&str>, cx: &App) -> Div {
                 .gap_1()
                 .text_color(theme.success)
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(Icon::new(Lucide::CircleCheck).size_5())
+                .child(glyph(Lucide::CircleCheck, theme.success).size_5())
                 .children(calm.map(str::to_string)),
         )
 }
@@ -1082,7 +1083,7 @@ fn exception_button(id: &'static str, icon: Lucide, color: Hsla, label: String, 
         .text_color(color)
         .cursor_pointer()
         .hover(|s| s.bg(color.opacity(0.08)))
-        .child(Icon::new(icon).size_3p5())
+        .child(glyph(icon, color).size_3p5())
         .child(selectable(label))
         .child(div().text_xs().opacity(0.8).child(selectable("↗")))
 }
@@ -1093,6 +1094,36 @@ pub(super) fn runs<'a>(c: &'a Cards, cron: &Node) -> Vec<&'a Node> {
     let key = (cron.res.namespace.clone(), cron.res.name.clone());
     let all = c.cron_runs.get(&key).map_or(&[][..], Vec::as_slice);
     all[all.len().saturating_sub(RUNS)..].iter().filter_map(|&i| c.nodes.get(i)).collect()
+}
+
+/// Items on one line of text, a faded dot before each (`· 6 h ago  ·  by autosync`), any in a
+/// color of its own: what a row of small texts, each with its own layout, said (#1258). Two
+/// spaces each side of a dot: the gap the row had.
+#[derive(Default)]
+struct Dotted {
+    text: String,
+    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+}
+
+impl Dotted {
+    fn item(&mut self, item: &str, color: Option<Hsla>) {
+        if !self.text.is_empty() {
+            self.text.push_str("  ");
+        }
+        let dot = self.text.len();
+        self.text.push('·');
+        self.highlights.push((dot..self.text.len(), HighlightStyle { fade_out: Some(0.5), ..Default::default() }));
+        self.text.push_str("  ");
+        let start = self.text.len();
+        self.text.push_str(item);
+        if let Some(color) = color {
+            self.highlights.push((start..self.text.len(), HighlightStyle { color: Some(color), ..Default::default() }));
+        }
+    }
+
+    fn selectable(self) -> crate::ui::selectable::Selectable {
+        selectable(self.text).with_highlights(self.highlights)
+    }
 }
 
 /// A key fact of the Sync card: an icon and a few words in their color, a detail in small
@@ -1106,7 +1137,7 @@ fn key_fact(icon: Lucide, color: Hsla, text: String, detail: Option<String>, mut
         .text_size(px(FACT_PX))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
-        .child(Icon::new(icon).size_4().flex_none())
+        .child(glyph(icon, color).size_4().flex_none())
         .child(div().min_w_0().truncate().child(selectable(text)))
         .children(detail.map(|d| {
             div().min_w_0().truncate().text_sm().font_weight(FontWeight::NORMAL).text_color(muted).child(selectable(d))
@@ -1200,7 +1231,7 @@ pub(super) fn change_row(l: &Line, cx: &App) -> Div {
                 .items_center()
                 .justify_center()
                 .bg(color.opacity(0.14))
-                .child(Icon::new(icon).size_3p5().text_color(color)),
+                .child(glyph(icon, color).size_3p5()),
         )
         .child(
             v_flex()
@@ -1210,4 +1241,23 @@ pub(super) fn change_row(l: &Line, cx: &App) -> Div {
                     v.child(div().text_sm().text_color(muted).truncate().child(selectable(under)))
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{HighlightStyle, red};
+
+    use super::Dotted;
+
+    #[test]
+    fn dotted_items_fade_their_dots_and_color_only_their_own_words() {
+        let mut d = Dotted::default();
+        d.item("6 h ago", None);
+        d.item("took 1 s", Some(red()));
+        assert_eq!(d.text, "·  6 h ago  ·  took 1 s");
+        let faded = HighlightStyle { fade_out: Some(0.5), ..Default::default() };
+        let red = HighlightStyle { color: Some(red()), ..Default::default() };
+        let parts: Vec<(&str, HighlightStyle)> = d.highlights.iter().map(|(r, h)| (&d.text[r.clone()], *h)).collect();
+        assert_eq!(parts, [("·", faded), ("·", faded), ("took 1 s", red)]);
+    }
 }

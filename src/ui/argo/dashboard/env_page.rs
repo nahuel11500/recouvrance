@@ -22,7 +22,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 
 use super::super::{ArgoView, Key, Offers};
-use super::{Dashboard, card, chip, link, with_tip};
+use super::{Dashboard, card, chip, link, versions, with_tip};
 use crate::details::{ArgoAction, ArgoExtra, OpenOn};
 use crate::k8s;
 use crate::k8s::argo::dashboard::{Cards, Category, Node, SyncRow, health_tone, sections};
@@ -191,7 +191,7 @@ impl ArgoView {
     /// When a sync by hand can start, under the sync windows of the Application `k`'s project.
     fn manual_sync(&self, k: &Key) -> Option<(NextSync, Timestamp)> {
         let rows = self.rows.as_ref()?;
-        let a = rows.fleet.apps.iter().find(|a| super::super::key(a) == *k)?;
+        let a = rows.fleet.apps.iter().find(|a| a.has_key(k))?;
         let mut plan = Planner::new(rows.now);
         Some((rows.fleet.sync_window(a, &mut plan, true), rows.now))
     }
@@ -202,7 +202,13 @@ impl ArgoView {
     /// or Stop the sync… while one runs; Roll back… next to it, with why it can't when it
     /// can't; Refresh from git and More as menus; Open in Argo CD on the right. No tooltip: what
     /// a button does is in its words, and the menus say it under each entry.
-    pub(super) fn action_bar(&self, d: &Dashboard, c: Option<&Cards>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn action_bar(
+        &self,
+        d: &Dashboard,
+        c: Option<&Cards>,
+        model: Option<&versions::Model>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let k = d.current().cloned().filter(|k| self.find(k).is_some());
@@ -212,8 +218,8 @@ impl ArgoView {
             || c.is_some_and(|c| c.summary.in_progress || c.last_sync.as_ref().is_some_and(|s| s.running));
         // What a sync changes, counted as the Sync diff card counts it: one per component.
         let changes = c.map_or(0, |c| if c.components.is_empty() { c.diff.total() } else { c.components.len() });
-        let (rollback_to, rollback_why, rollback_label) = match c {
-            Some(c) => self.rollback_choice(d, c),
+        let (rollback_to, rollback_why, rollback_label) = match c.zip(model) {
+            Some((c, m)) => Self::rollback_choice(c, m),
             None => (None, None, "Roll back to the previous release…".to_string()),
         };
         let rollback_why =
@@ -481,19 +487,25 @@ impl ArgoView {
     /// its tone, and what hovering it says (the windows that apply, named).
     fn sync_window_status(&self, k: &Key) -> Option<(String, Tone, String)> {
         let rows = self.rows.as_ref()?;
-        let a = rows.fleet.apps.iter().find(|a| super::super::key(a) == *k)?;
+        let a = rows.fleet.apps.iter().find(|a| a.has_key(k))?;
         let (next, now) = self.manual_sync(k)?;
         let windows = rows.fleet.windows_of(a);
         Some(window_status(&next, &a.app.project, windows.as_deref().map_err(String::as_str), now))
     }
 
     /// The view picked, full width; the cards for the Overview.
-    pub(super) fn view_body(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn view_body(
+        &self,
+        d: &Dashboard,
+        c: &Cards,
+        m: &versions::Model,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match d.view {
-            View::Overview => self.overview(d, c, cx),
+            View::Overview => self.overview(d, c, m, cx),
             View::Resources => self.resources_view(d, c, cx),
             View::SyncStatus => self.sync_status_view(d, c, cx),
-            View::History => self.history_view(d, c, cx),
+            View::History => self.history_view(d, c, m, cx),
             View::Details => self.details_view(d, c, cx),
         }
     }
@@ -838,13 +850,13 @@ impl ArgoView {
     // MARK: History
 
     /// The history full width, its list unfolded, with the Versions card (its rollback).
-    fn history_view(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> AnyElement {
+    fn history_view(&self, d: &Dashboard, c: &Cards, m: &versions::Model, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .gap_3()
             .pb_4()
             .child(self.history_card(d, c, cx))
             .when_some(d.compare.as_ref(), |v, cmp| v.child(self.compare_view(cmp, cx)))
-            .child(self.versions_card(d, c, cx))
+            .child(self.versions_card(c, m, cx))
             .into_any_element()
     }
 

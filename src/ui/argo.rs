@@ -159,7 +159,7 @@ struct Rows {
 impl Rows {
     /// The type of the environment of the Application `k`, when it is a production one.
     fn production_type(&self, k: &Key) -> Option<String> {
-        let i = self.fleet.apps.iter().position(|a| key(a) == *k)?;
+        let i = self.fleet.apps.iter().position(|a| a.has_key(k))?;
         let name = self.types.name(self.envs.get(*self.env_of.get(i)?)?.kind);
         argo::environments::is_production(name).then(|| name.to_string())
     }
@@ -712,7 +712,7 @@ impl ArgoView {
     /// Open the dashboard asked for by `show_app` if its Application is listed now.
     fn open_asked(&mut self, cx: &mut Context<Self>) {
         let Some(k) = self.asked.clone() else { return };
-        let listed = self.rows.as_ref().is_some_and(|r| r.fleet.apps.iter().any(|a| key(a) == k));
+        let listed = self.rows.as_ref().is_some_and(|r| r.fleet.apps.iter().any(|a| a.has_key(&k)));
         if !listed {
             return;
         }
@@ -993,7 +993,7 @@ impl ArgoView {
     }
 
     fn find(&self, k: &Key) -> Option<&FleetApp> {
-        self.rows.as_ref()?.fleet.apps.iter().find(|a| key(a) == *k)
+        self.rows.as_ref()?.fleet.apps.iter().find(|a| a.has_key(k))
     }
 
     /// Open the Application in Argo CD's web UI.

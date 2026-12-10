@@ -141,6 +141,15 @@ pub fn selectable(text: impl Into<SharedString>) -> Selectable {
     Selectable { styled: StyledText::new(text.clone()), text }
 }
 
+impl Selectable {
+    /// Parts of the text in their own style (a color, a weight, faded): one text where a row
+    /// of small ones, each in its own element, would cost a layout of its own on every frame.
+    pub fn with_highlights(mut self, highlights: Vec<(Range<usize>, HighlightStyle)>) -> Self {
+        self.styled = StyledText::new(self.text.clone()).with_highlights(highlights);
+        self
+    }
+}
+
 /// A right-click menu with "Copy" for the text selected in the window (disabled when there
 /// is none), for `context_menu` on a page of selectable text.
 pub fn copy_menu(menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {

@@ -333,7 +333,7 @@ impl ArgoView {
     fn names_of(&self, a: &FleetApp) -> grouped_diff::Names {
         let k = key(a);
         let env = self.rows.as_ref().and_then(|rows| {
-            let ix = rows.fleet.apps.iter().position(|x| key(x) == k)?;
+            let ix = rows.fleet.apps.iter().position(|x| x.has_key(&k))?;
             let env = rows.envs.get(*rows.env_of.get(ix)?)?;
             Some((env.name.clone(), rows.types.client(&env.name).map(String::from)))
         });

@@ -77,6 +77,14 @@ pub fn scope_lists(scope: Scope) -> Vec<(String, String, Client, Option<String>)
         .collect()
 }
 
+/// The icon `name` in `color` as a plain `svg` element: what `Icon::new(name)` draws, sized
+/// the same way (`.size_4()`...), without being a component, which costs a render of its own
+/// on every frame (#1252, #1258). Its color is always given: an `svg` with none paints
+/// nothing, where an `Icon` took its parent's text color.
+pub fn glyph(name: impl gpui_kit::assets::IconNamed, color: gpui_kit::Hsla) -> gpui_kit::Svg {
+    gpui_kit::svg().path(name.path()).flex_shrink_0().text_color(color)
+}
+
 /// The app's logo (the schooner, `assets/recouvrance.svg`) in its own colors.
 pub fn logo(size: Pixels) -> Img {
     static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
