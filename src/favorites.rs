@@ -383,7 +383,7 @@ impl Favorites {
         Self::load_at(path())
     }
 
-    fn load_at(path: PathBuf) -> Self {
+    pub(crate) fn load_at(path: PathBuf) -> Self {
         let (stored, read) = load_from(&path);
         Self { stored, path, read }
     }

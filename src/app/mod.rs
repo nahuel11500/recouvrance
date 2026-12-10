@@ -509,6 +509,9 @@ pub struct AppView {
     kind: Option<Kind>,
     namespace: Option<String>,
     expanded_groups: HashSet<String>,
+    /// The type row under the pointer: its star is drawn, as are the starred ones; the others'
+    /// stars are invisible, and drawing them cost every frame (#1256).
+    star_row: Option<sidebar::RowId>,
     /// The port forwards at the bottom of the sidebar are listed (folded into one row else).
     forwards_open: bool,
     table: Entity<TableState<ResourceTable>>,
@@ -811,6 +814,7 @@ impl AppView {
             kind: None,
             namespace: None,
             expanded_groups: HashSet::new(),
+            star_row: None,
             forwards_open: false,
             table,
             // A kubeconfig that can't be read shows where connect errors do.
