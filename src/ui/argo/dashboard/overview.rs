@@ -1273,3 +1273,129 @@ mod tests {
         assert_eq!(parts, [("·", faded), ("·", faded), ("took 1 s", red)]);
     }
 }
+
+#[cfg(all(test, feature = "dev"))]
+mod layout_tests {
+    use gpui_kit::component::{h_flex, v_flex};
+    // Not `gpui_kit::*`: its `test` macro would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+    use gpui_kit::{
+        Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+        Styled as _, TestAppContext, Window, div, px,
+    };
+
+    use super::super::frame_tinted;
+    use super::{scroll_list, unscrolled};
+
+    /// The Overview's rows as a block (`block`), or in the flex column they were in before,
+    /// with a card of each kind: one that keeps its foot down as the Sync card does (its top
+    /// part a block or a column too), others plain.
+    struct Overview {
+        block: bool,
+    }
+
+    fn mark(name: &'static str) -> gpui_kit::Div {
+        div().debug_selector(move || name.to_string())
+    }
+
+    impl Render for Overview {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let block = self.block;
+            let text = |s: &'static str| div().child(s);
+            // A card whose foot stays at its bottom, its parts 9 px apart.
+            let parts = [text("SYNC"), text("Synced"), text("Healthy · Nothing waiting in git"), text("Last sync")];
+            let top = if block {
+                div().children(parts.into_iter().enumerate().map(|(i, p)| if i > 0 { p.mt(px(9.)) } else { p }))
+            } else {
+                v_flex().gap(px(9.)).children(parts)
+            };
+            let sync = if block {
+                frame_tinted(None, cx).gap(px(9.)).child(top).child(div().flex_1()).child(mark("foot").child("History"))
+            } else {
+                // Before: every part a child of the card's column.
+                frame_tinted(None, cx)
+                    .gap(px(9.))
+                    .child(text("SYNC"))
+                    .child(text("Synced"))
+                    .child(text("Healthy · Nothing waiting in git"))
+                    .child(text("Last sync"))
+                    .child(div().flex_1())
+                    .child(mark("foot").child("History"))
+            };
+            let tall = frame_tinted(None, cx).children((0..12).map(|_| text("a line of the Versions card")));
+            let row = |a: gpui_kit::Div, b: gpui_kit::Div| {
+                h_flex()
+                    .flex_wrap()
+                    .items_stretch()
+                    .gap_3()
+                    .child(a.flex_grow(1.).flex_basis(px(260.)))
+                    .child(b.flex_grow(1.).flex_basis(px(260.)))
+            };
+            let note = mark("note").text_xs().child("Not read now");
+            let first = mark("row1").child(row(sync, tall));
+            let diff = mark("diff").child(frame_tinted(None, cx).child(text("SYNC DIFF")));
+            let second =
+                mark("row2").child(row(frame_tinted(None, cx).child("PODS"), frame_tinted(None, cx).child("JOBS")));
+            let problems = mark("problems").child(frame_tinted(None, cx).child("PROBLEMS"));
+            let page = if block {
+                div()
+                    .pb_4()
+                    .child(note.mb_3())
+                    .child(first)
+                    .child(diff.mt_3())
+                    .child(second.mt_3())
+                    .child(problems.mt_3())
+            } else {
+                v_flex().gap_3().pb_4().child(note).child(first).child(diff).child(second).child(problems)
+            };
+            div().w(px(700.)).child(page)
+        }
+    }
+
+    fn drawn(cx: &mut TestAppContext, block: bool) -> Vec<Bounds<Pixels>> {
+        let (_, cx) = cx.add_window_view(|_, _| Overview { block });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        ["note", "row1", "diff", "row2", "problems", "foot"]
+            .map(|m| cx.debug_bounds(m).unwrap_or_else(|| panic!("{m} is drawn")))
+            .to_vec()
+    }
+
+    #[gpui_kit::test]
+    fn the_overview_as_a_block_lays_its_rows_out_as_the_flex_column_did(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (block, column) = (drawn(cx, true), drawn(cx, false));
+        assert_eq!(block, column);
+        // The Sync card's foot is pushed down by its taller neighbour: the card still stretches.
+        let (row, foot) = (block[1], block[5]);
+        assert!(row.bottom() - foot.bottom() < px(20.), "{row:?} {foot:?}");
+    }
+
+    /// A list that fits, scrolling or not.
+    struct List {
+        scrolls: bool,
+        handle: ScrollHandle,
+    }
+
+    impl Render for List {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let rows = v_flex()
+                .id("rows")
+                .children((0..3).map(|i| mark(["r0", "r1", "r2"][i]).h(px(32.)).flex_none().child("a CronJob")));
+            div().w(px(400.)).child(if self.scrolls {
+                scroll_list(rows, &self.handle, 5. * 32., None, cx)
+            } else {
+                unscrolled(rows)
+            })
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_list_that_fits_takes_the_place_it_took_scrolling(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut at = |scrolls| {
+            let (_, cx) = cx.add_window_view(|_, _| List { scrolls, handle: ScrollHandle::new() });
+            cx.update(|window, cx| drop(window.draw(cx)));
+            ["r0", "r1", "r2"].map(|m| cx.debug_bounds(m).expect("drawn"))
+        };
+        assert_eq!(at(false), at(true));
+    }
+}
