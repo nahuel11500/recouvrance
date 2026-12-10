@@ -512,6 +512,8 @@ pub struct AppView {
     /// The type row under the pointer: its star is drawn, as are the starred ones; the others'
     /// stars are invisible, and drawing them cost every frame (#1256).
     star_row: Option<sidebar::RowId>,
+    /// The list under the sidebar's filter.
+    sidebar: sidebar::Sidebar,
     /// The port forwards at the bottom of the sidebar are listed (folded into one row else).
     forwards_open: bool,
     table: Entity<TableState<ResourceTable>>,
@@ -714,6 +716,7 @@ impl AppView {
                 this.save_session_now(cx);
                 async {}
             }),
+            sidebar::tab_through(cx.weak_entity(), |this| &mut this.sidebar, cx),
         ];
         let first_window = !cx.has_global::<session::FirstWindowOpened>();
         cx.set_global(session::FirstWindowOpened);
@@ -815,6 +818,7 @@ impl AppView {
             namespace: None,
             expanded_groups: HashSet::new(),
             star_row: None,
+            sidebar: sidebar::Sidebar::new(),
             forwards_open: false,
             table,
             // A kubeconfig that can't be read shows where connect errors do.
