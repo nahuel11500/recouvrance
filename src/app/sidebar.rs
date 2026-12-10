@@ -273,8 +273,10 @@ impl AppView {
         v_flex().border_t_1().border_color(border).child(header).child(list).into_any_element()
     }
 
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Colors::of(cx);
+        // A screen reader is told about every row's star button, so they are all drawn then.
+        let stars = Stars { hovered: self.star_row, all: window.is_a11y_active() };
         let query = self.kind_filter.read(cx).value().to_lowercase();
         let selected = self.kind.as_ref().filter(|_| self.route().is_resources()).map(Kind::key);
         // Pages, saved views, favorites and types scroll together under the filter, which
@@ -285,7 +287,7 @@ impl AppView {
             children.extend(self.saved_views(colors, cx));
             children.extend(self.favorite_rows(selected.as_deref(), colors, cx));
         }
-        let kinds = self.kind_rows(&query, selected.as_deref(), colors, cx);
+        let kinds = self.kind_rows(&query, selected.as_deref(), stars, colors, cx);
         if kinds.is_empty() && !query.is_empty() {
             children.push(
                 div()
@@ -316,7 +318,13 @@ impl AppView {
             .border_color(cx.theme().sidebar_border)
             .child(self.sidebar_header(cx))
             .child(div().px_2().pt_3().pb_1().child(filter))
-            .child(kinds_list(children))
+            .child(kinds_list(children).on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                // The pointer left the list: no row keeps its star, even one that went away
+                // from under it.
+                if !*hovered && this.star_row.take().is_some() {
+                    cx.notify();
+                }
+            })))
             .child(self.render_forwards(cx))
     }
 
@@ -489,7 +497,7 @@ impl AppView {
                     false,
                     is_selected,
                     key.clone(),
-                    true,
+                    Star::On,
                     &self.favorites,
                     colors,
                 )
@@ -521,6 +529,7 @@ impl AppView {
         &self,
         query: &str,
         selected: Option<&str>,
+        stars: Stars,
         colors: Colors,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -561,20 +570,13 @@ impl AppView {
             let k = kind.clone();
             let select = cx.listener(move |this, _, _, cx| this.select_kind(k.clone(), cx));
             let star_key = kind.kubectl_name();
-            let starred = fav_kinds.contains(&star_key);
+            let star = stars.of(("kind", i), fav_kinds.contains(&star_key));
+            let on_hover = self.star_hover(("kind", i), cx);
             let row = |indent| {
-                kind_row(
-                    ("kind", i),
-                    kind.label.clone(),
-                    indent,
-                    is_selected,
-                    star_key,
-                    starred,
-                    &self.favorites,
-                    colors,
-                )
-                .on_click(select)
-                .into_any_element()
+                kind_row(("kind", i), kind.label.clone(), indent, is_selected, star_key, star, &self.favorites, colors)
+                    .on_hover(on_hover)
+                    .on_click(select)
+                    .into_any_element()
             };
             if !k8s::is_custom(kind) {
                 rows.push(row(false));
@@ -639,6 +641,17 @@ impl AppView {
 }
 
 impl AppView {
+    /// Keeps [`AppView::star_row`] on the type row under the pointer.
+    fn star_hover(&self, id: RowId, cx: &mut Context<Self>) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, hovered: &bool, _, cx| {
+            let now = hovered_row(this.star_row, id, *hovered);
+            if now != this.star_row {
+                this.star_row = now;
+                cx.notify();
+            }
+        })
+    }
+
     /// A section's header: its name and how many types it holds; a click folds or opens it
     /// (kept in settings.json), except while searching.
     #[allow(clippy::too_many_arguments)]
@@ -679,6 +692,45 @@ impl AppView {
                     }))
             })
     }
+}
+
+/// A type row: its kind of row (a favorite or a type) and its index.
+pub(super) type RowId = (&'static str, usize);
+
+/// The row under the pointer once it entered (`hovered`) or left the row `id`: a row left
+/// that isn't the one noted (the pointer already entered the next) changes nothing.
+fn hovered_row(now: Option<RowId>, id: RowId, hovered: bool) -> Option<RowId> {
+    if hovered { Some(id) } else { now.filter(|r| *r != id) }
+}
+
+/// Which type rows draw their star.
+#[derive(Clone, Copy)]
+struct Stars {
+    /// The row under the pointer.
+    hovered: Option<RowId>,
+    /// Every row (a screen reader reads them).
+    all: bool,
+}
+
+impl Stars {
+    fn of(self, id: RowId, starred: bool) -> Star {
+        match starred {
+            true => Star::On,
+            false if self.all || self.hovered == Some(id) => Star::Off,
+            false => Star::Hidden,
+        }
+    }
+}
+
+/// A type row's star.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Star {
+    /// Starred: drawn, yellow.
+    On,
+    /// Not starred, drawn: it shows while the row is hovered.
+    Off,
+    /// Not starred and not drawn: only its room is kept, so the label is cut at the same place.
+    Hidden,
 }
 
 /// The sidebar's colors, and how many characters of a row's label fit.
@@ -769,14 +821,13 @@ fn kind_row(
     indent: bool,
     is_selected: bool,
     star_key: String,
-    starred: bool,
+    star: Star,
     favs: &Entity<Favorites>,
     colors: Colors,
 ) -> Stateful<Div> {
-    let group = SharedString::from(format!("{}-{}", id.0, id.1));
-    let favs = favs.clone();
+    let starred = star == Star::On;
     let row = tip_if_cut(h_flex().id(id), &label, colors.fits.saturating_sub(if indent { 3 } else { 0 }));
-    row.group(group.clone())
+    row.debug_selector(|| format!("row-{}-{}", id.0, id.1))
         .px_2()
         .when(indent, Styled::pl_5)
         .py(px(3.))
@@ -791,20 +842,42 @@ fn kind_row(
         .hover(|s| s.bg(colors.active_bg.opacity(0.6)))
         .control(Role::Link, label.clone(), colors.brass)
         .aria_selected(is_selected)
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(selectable(label)))
         .child(
-            // Named for screen readers; the keyboard stars the type on screen with `*`.
             div()
-                .id(SharedString::from(format!("star-{group}")))
-                .role(Role::Button)
-                .aria_label(if starred { "Remove from favorites" } else { "Add to favorites" })
-                .when(!starred, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(0.5)))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    favs.update(cx, |f, cx| f.toggle_kind(star_key.clone(), cx));
-                })
-                .child(if starred { glyph(IconName::StarFill, yellow()) } else { glyph(Lucide::Star, colors.fg) }),
+                .debug_selector(|| format!("label-{}-{}", id.0, id.1))
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(selectable(label)),
         )
+        .map(|row| match star {
+            // Its room only: the label is cut at the same place.
+            Star::Hidden => row.child(div().flex_shrink_0().size_3()),
+            Star::On | Star::Off => {
+                let group = SharedString::from(format!("{}-{}", id.0, id.1));
+                let favs = favs.clone();
+                row.group(group.clone()).child(
+                    // Named for screen readers; the keyboard stars the type on screen with `*`.
+                    div()
+                        .id(SharedString::from(format!("star-{group}")))
+                        .debug_selector(|| format!("star-{group}"))
+                        .role(Role::Button)
+                        .aria_label(if starred { "Remove from favorites" } else { "Add to favorites" })
+                        .when(!starred, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(0.5)))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            favs.update(cx, |f, cx| f.toggle_kind(star_key.clone(), cx));
+                        })
+                        .child(if starred {
+                            glyph(IconName::StarFill, yellow())
+                        } else {
+                            glyph(Lucide::Star, colors.fg)
+                        }),
+                )
+            }
+        })
 }
 
 /// The pages, favorites and types under the filter, scrolling together. A block, not a flex
@@ -887,13 +960,15 @@ mod tests {
     use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
     // Not `gpui_kit::*`: its `test` macro would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
     use gpui_kit::{
-        AnyElement, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-        StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, div, px, rgb, yellow,
+        AnyElement, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, Modifiers,
+        ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, point, px, rgb, yellow,
     };
 
     use gpui_kit::prelude::FluentBuilder as _;
 
-    use super::{Colors, glyph, kinds_list, section_header};
+    use super::{Colors, RowId, Stars, glyph, hovered_row, kind_row, kinds_list, section_header};
+    use crate::favorites::Favorites;
 
     /// Rows as the sidebar lists them: a section's header (its top margin), then types (a
     /// label beside a star), a second section; `block` in the sidebar's list, else in the
@@ -965,11 +1040,11 @@ mod tests {
         }
     }
 
-    struct Stars {
+    struct StarIcons {
         plain: bool,
     }
 
-    impl Render for Stars {
+    impl Render for StarIcons {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let fg = colors().fg;
             let star = |i: usize, e: AnyElement| div().debug_selector(move || format!("star-{i}")).child(e);
@@ -989,12 +1064,128 @@ mod tests {
     fn a_rows_star_takes_the_place_the_icon_took(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let mut at = |plain| {
-            let (_, cx) = cx.add_window_view(|_, _| Stars { plain });
+            let (_, cx) = cx.add_window_view(|_, _| StarIcons { plain });
             cx.update(|window, cx| drop(window.draw(cx)));
             ["star-0", "star-1"].map(|name| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is drawn")))
         };
         let (plain, icon) = (at(true), at(false));
         assert_eq!(plain, icon);
         assert_eq!(plain[0].size.width, px(12.));
+    }
+
+    /// Type rows as the sidebar draws them, the pointer tracked as `AppView` tracks it;
+    /// `all` as when a screen reader reads the window.
+    struct TypeRows {
+        hovered: Option<RowId>,
+        all: bool,
+        favs: Entity<Favorites>,
+    }
+
+    const TYPES: [&str; 3] = ["nodes", "pods", "a type whose name is longer than the sidebar is wide"];
+
+    impl Render for TypeRows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let stars = Stars { hovered: self.hovered, all: self.all };
+            let starred = self.favs.read(cx).kinds().to_vec();
+            let rows = TYPES.iter().enumerate().map(|(i, key)| {
+                let id = ("kind", i);
+                let star = stars.of(id, starred.iter().any(|k| k == key));
+                kind_row(id, (*key).to_string(), false, false, (*key).to_string(), star, &self.favs, colors()).on_hover(
+                    cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.hovered = hovered_row(this.hovered, id, *hovered);
+                        cx.notify();
+                    }),
+                )
+            });
+            v_flex().w(px(260.)).children(rows)
+        }
+    }
+
+    /// The rows in a window, "nodes" starred.
+    fn type_rows(cx: &mut TestAppContext, all: bool) -> (Entity<Favorites>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("recouvrance-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let favs = cx.new(|_| Favorites::load_at(dir.join("favorites.json")));
+        favs.update(cx, |f, cx| f.toggle_kind("nodes".into(), cx));
+        let shown = favs.clone();
+        let (_, cx) = cx.add_window_view(move |_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            TypeRows { hovered: None, all, favs: shown }
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        (favs, cx)
+    }
+
+    /// The rows whose star is drawn.
+    fn stars(cx: &mut VisualTestContext) -> Vec<usize> {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        (0..TYPES.len()).filter(|i| cx.debug_bounds(format!("star-kind-{i}").leak()).is_some()).collect()
+    }
+
+    fn hover(cx: &mut VisualTestContext, row: usize) {
+        let at = cx.debug_bounds(format!("row-kind-{row}").leak()).expect("drawn").center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn label(cx: &mut VisualTestContext, row: usize) -> Bounds<Pixels> {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.debug_bounds(format!("label-kind-{row}").leak()).expect("drawn")
+    }
+
+    /// A starred type's star is always drawn, another's only while its row is hovered; the
+    /// label is cut at the same place either way.
+    #[gpui_kit::test]
+    fn only_a_starred_or_hovered_rows_star_is_drawn(cx: &mut TestAppContext) {
+        let (_, cx) = type_rows(cx, false);
+        assert_eq!(stars(cx), [0]);
+        let cut = label(cx, 2);
+        hover(cx, 1);
+        assert_eq!(stars(cx), [0, 1]);
+        hover(cx, 2);
+        assert_eq!(stars(cx), [0, 2]);
+        assert_eq!(label(cx, 2), cut, "the star drawn takes the room kept for it");
+        hover(cx, 0);
+        assert_eq!(stars(cx), [0]);
+        cx.simulate_mouse_move(point(px(5.), px(2000.)), None, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(stars(cx), [0]);
+    }
+
+    /// A click on a hovered row's star stars the type, which keeps its star once the pointer
+    /// left; a click on it again takes it off.
+    #[gpui_kit::test]
+    fn a_click_on_a_hovered_rows_star_stars_it(cx: &mut TestAppContext) {
+        let (favs, cx) = type_rows(cx, false);
+        hover(cx, 1);
+        stars(cx);
+        let star = cx.debug_bounds("star-kind-1").expect("drawn while hovered").center();
+        cx.simulate_click(star, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(favs.read_with(cx, |f, _| f.kinds().to_vec()), ["nodes", "pods"]);
+        cx.simulate_mouse_move(point(px(5.), px(2000.)), None, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(stars(cx), [0, 1]);
+        cx.simulate_click(star, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(favs.read_with(cx, |f, _| f.kinds().to_vec()), ["nodes"]);
+    }
+
+    /// A screen reader is told of every row's star button, hovered or not.
+    #[gpui_kit::test]
+    fn with_a_screen_reader_every_star_is_drawn(cx: &mut TestAppContext) {
+        let (_, cx) = type_rows(cx, true);
+        assert_eq!(stars(cx), [0, 1, 2]);
+    }
+
+    /// The pointer enters the next row before it leaves the last: the next keeps its star.
+    #[test]
+    fn leaving_a_row_after_entering_the_next_keeps_the_next() {
+        let (a, b) = (("kind", 1), ("kind", 2));
+        assert_eq!(hovered_row(None, a, true), Some(a));
+        assert_eq!(hovered_row(Some(a), b, true), Some(b));
+        assert_eq!(hovered_row(Some(b), a, false), Some(b));
+        assert_eq!(hovered_row(Some(b), b, false), None);
     }
 }

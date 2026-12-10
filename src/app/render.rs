@@ -69,7 +69,7 @@ impl Render for AppView {
                         .size(px(width))
                         .size_range(px(*range.start())..px(*range.end()))
                         .fixed()
-                        .child(self.render_sidebar(cx)),
+                        .child(self.render_sidebar(window, cx)),
                 )
                 .child(resizable_panel().child(content))
                 .into_any_element()
