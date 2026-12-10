@@ -1065,7 +1065,7 @@ fn next_stop(rows: &[Row], at: usize, forward: bool, searching: bool) -> Option<
 /// `svg` element: `Icon` is a component, which costs an id and a render of its own on every
 /// frame, and the sidebar draws one per row (#1250).
 fn glyph(name: impl IconNamed, color: Hsla) -> Svg {
-    svg().path(name.path()).flex_shrink_0().size_3().text_color(color)
+    crate::ui::glyph(name, color).size_3()
 }
 
 /// A saved view or a favorite object: its name over a detail line, and a cross (on

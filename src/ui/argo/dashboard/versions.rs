@@ -65,8 +65,9 @@ enum Previous {
     None,
 }
 
-/// What the Versions card says.
-struct Model {
+/// What the Versions card says, and where Roll back… goes: worked out once a frame, for both
+/// (`dashboard_view`).
+pub(super) struct Model {
     chips: Vec<Chip>,
     current: Release,
     previous: Previous,
@@ -119,7 +120,7 @@ impl ArgoView {
     }
 
     /// The chips, the versions running, and the previous release as far as known.
-    fn versions_model(&self, d: &Dashboard, c: &Cards) -> Model {
+    pub(super) fn versions_model(&self, d: &Dashboard, c: &Cards) -> Model {
         let names = crate::settings::with(|s| Names::parse(&s.argocd_image_names));
         let guess = self.product_guess(d, c);
         let images = running(c);
@@ -223,13 +224,12 @@ impl ArgoView {
     /// previous release), and at the card's foot what reached the cluster: the commit Argo CD deployed
     /// last, its author and when, its sha. Each part across the card under a thin line. Roll
     /// back is the action bar's.
-    pub(super) fn versions_card(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> Div {
+    pub(super) fn versions_card(&self, c: &Cards, m: &Model, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let now = Timestamp::now();
         let ago = |t: Timestamp| format!("{} ago", span_text(now.as_second() - t.as_second()));
-        let m = self.versions_model(d, c);
-        let git = git_versions(&m, c);
+        let git = git_versions(m, c);
         let chips: Vec<Stateful<Div>> = m
             .chips
             .iter()
@@ -301,7 +301,7 @@ impl ArgoView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(Lucide::GitMerge).size_4().text_color(muted)),
+                        .child(crate::ui::glyph(Lucide::GitMerge, muted).size_4()),
                 )
                 .child(
                     h_flex()
@@ -326,9 +326,10 @@ impl ArgoView {
                         .child(selectable(short_revision(&dep.revision))),
                 )
         });
-        frame_toned(None, cx)
-            .p_0()
-            .gap_0()
+        // The parts above what reached the cluster in a block: they stack the same, and a block
+        // lays each out once where the card's column measured them again first (#1258). The
+        // card stays a column: what reached the cluster keeps to its foot.
+        let above = div()
             .child(
                 div()
                     .px_5()
@@ -345,15 +346,14 @@ impl ArgoView {
             })
             .when(!line.is_empty(), |v| {
                 v.child(part().text_color(muted).text_size(px(15.)).child(selectable(line.join(" · "))))
-            })
-            .children(in_cluster)
+            });
+        frame_toned(None, cx).p_0().gap_0().child(above).children(in_cluster)
     }
 
     /// Where Roll back… goes: the previous release, or why there is none to go to (auto-sync
     /// on, no deployment before, still being found). When the previous release can't be told,
     /// the deployment before the newest. With its button's label.
-    pub(super) fn rollback_choice(&self, d: &Dashboard, c: &Cards) -> (Option<i64>, Option<String>, String) {
-        let m = self.versions_model(d, c);
+    pub(super) fn rollback_choice(c: &Cards, m: &Model) -> (Option<i64>, Option<String>, String) {
         let fallback = c.versions.rollback_to;
         let (target, why): (Option<i64>, Option<String>) = if c.versions.auto_sync {
             (None, Some("Auto-sync is on: Argo CD allows no rollback.".into()))

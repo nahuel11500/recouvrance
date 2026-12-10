@@ -6,6 +6,7 @@
 //! seconds while a sync runs, and on Refresh; a
 //! newer read replaces the one running, and leaving the tab or the page drops it.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -333,7 +334,7 @@ impl ArgoView {
     pub(super) fn open_dashboard(&mut self, k: &Key, cx: &mut Context<Self>) {
         let Some(rows) = &self.rows else { return };
         let apps = &rows.fleet.apps;
-        let Some(ix) = apps.iter().position(|a| key(a) == *k) else { return };
+        let Some(ix) = apps.iter().position(|a| a.has_key(k)) else { return };
         let Some(env) = rows.env_of.get(ix).and_then(|&e| rows.envs.get(e)) else { return };
         let members = super::envs::section_order(env);
         let tab = members.iter().position(|&m| m == ix).unwrap_or(0);
@@ -348,7 +349,7 @@ impl ArgoView {
     fn env_position(&self) -> Option<(usize, usize)> {
         let rows = self.rows.as_ref()?;
         let k = self.dashboard.as_ref()?.members.first()?;
-        let ix = rows.fleet.apps.iter().position(|a| key(a) == *k)?;
+        let ix = rows.fleet.apps.iter().position(|a| a.has_key(k))?;
         let e = *rows.env_of.get(ix)?;
         Some((self.env_order.iter().position(|&o| o == e)?, self.env_order.len()))
     }
@@ -818,11 +819,15 @@ impl ArgoView {
         let environments = self.environments(d, cx);
         let shown = d.shown();
         let shown_cards = shown.as_ref().and_then(|c| c.as_ref().ok()).cloned();
-        let actions = self.action_bar(d, shown_cards.as_deref(), cx);
-        let body = match shown {
-            None => div().p_4().text_color(muted).child(selectable("Reading the Application…")).into_any_element(),
-            Some(Err(e)) => div().p_4().text_color(theme.danger).child(selectable(e)).into_any_element(),
-            Some(Ok(cards)) => self.view_body(d, &cards, cx),
+        // Once a frame for the Versions card and Roll back… both (#1258).
+        let model = shown_cards.as_deref().map(|c| self.versions_model(d, c));
+        let actions = self.action_bar(d, shown_cards.as_deref(), model.as_ref(), cx);
+        let body = match (shown, &model) {
+            (None, _) => div().p_4().text_color(muted).child(selectable("Reading the Application…")).into_any_element(),
+            (Some(Err(e)), _) => div().p_4().text_color(theme.danger).child(selectable(e)).into_any_element(),
+            (Some(Ok(cards)), Some(m)) => self.view_body(d, &cards, m, cx),
+            // The model is made from these cards: not reached.
+            (Some(Ok(_)), None) => div().into_any_element(),
         };
         let failed = d.failed.clone().filter(|_| d.shown().is_some_and(|c| c.is_ok()));
         v_flex()
@@ -941,7 +946,7 @@ impl ArgoView {
                             .items_center()
                             .text_color(theme.success)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(Icon::new(Lucide::CircleCheck).size_4())
+                            .child(crate::ui::glyph(Lucide::CircleCheck, theme.success).size_4())
                             .child(selectable("Nothing wrong")),
                     )
                     .child(div().text_color(muted).child(selectable("no pod or resource in trouble")))
@@ -982,7 +987,7 @@ impl ArgoView {
                     .text_sm()
                     .font_weight(FontWeight::BOLD)
                     .text_color(tone.color(cx))
-                    .child(Icon::new(icon).size_3p5())
+                    .child(crate::ui::glyph(icon, tone.color(cx)).size_3p5())
                     .child(div().underline().child(selectable(format!("{n} {}", if n == 1 { one } else { many }))))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_detail_tab(Detail::Problems, tab, window, cx)),
@@ -1037,27 +1042,29 @@ impl ArgoView {
     }
 
     /// The environment's Applications as last read: each one's row, the one shown from its
-    /// cards (read whole, so fresher); in the example, its tabs' cards.
-    fn env_apps(&self, d: &Dashboard) -> Vec<argo::Summary> {
+    /// cards (`shown`, read whole, so fresher); in the example, its tabs' cards. Borrowed, not
+    /// copied: the Sync card asks on every frame (#1258).
+    fn env_apps<'a>(&'a self, d: &'a Dashboard, shown: Option<&'a Cards>) -> Vec<Cow<'a, argo::Summary>> {
         if let Some(tabs) = &d.example {
             return tabs
                 .iter()
                 .map(|(name, c)| {
-                    let mut app = c.summary.clone();
-                    if app.name.is_empty() {
+                    if c.summary.name.is_empty() {
+                        let mut app = c.summary.clone();
                         app.name.clone_from(name);
+                        Cow::Owned(app)
+                    } else {
+                        Cow::Borrowed(&c.summary)
                     }
-                    app
                 })
                 .collect();
         }
-        let shown = d.shown().and_then(Result::ok);
         d.members
             .iter()
             .enumerate()
-            .filter_map(|(i, k)| match &shown {
-                Some(c) if i == d.tab => Some(c.summary.clone()),
-                _ => self.find(k).map(|a| a.app.clone()),
+            .filter_map(|(i, k)| match shown {
+                Some(c) if i == d.tab => Some(Cow::Borrowed(&c.summary)),
+                _ => self.find(k).map(|a| Cow::Borrowed(&a.app)),
             })
             .collect()
     }
@@ -1066,8 +1073,8 @@ impl ArgoView {
     /// Applications is Degraded, `OutOfSync` or Missing, or its sync failed or is stuck, or the
     /// one shown lists problems (`dashboard::worth_asking`).
     pub(super) fn worth_asking(&self, d: &Dashboard, c: &Cards) -> bool {
-        let apps = self.env_apps(d);
-        let apps: Vec<&argo::Summary> = apps.iter().collect();
+        let apps = self.env_apps(d, Some(c));
+        let apps: Vec<&argo::Summary> = apps.iter().map(AsRef::as_ref).collect();
         let problems: Vec<&Problem> = c.problems.rows.iter().collect();
         dashboard::worth_asking(&apps, &problems, Timestamp::now())
     }
@@ -1100,8 +1107,8 @@ impl ArgoView {
             namespace,
             context: found.and_then(|a| a.on.clone()),
         };
-        let apps = self.env_apps(d);
-        let apps: Vec<&argo::Summary> = apps.iter().collect();
+        let apps = self.env_apps(d, cards.as_deref());
+        let apps: Vec<&argo::Summary> = apps.iter().map(AsRef::as_ref).collect();
         let problems: Vec<&Problem> = cards.as_ref().map_or_default(|c| c.problems.rows.iter().collect());
         let focus = focus.and_then(|i| problems.get(i).copied());
         let question = dashboard::environment_question(&scope, &apps, &problems, focus, Timestamp::now());
@@ -1216,7 +1223,7 @@ impl ArgoView {
                     .text_color(color)
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(Icon::new(icon).size_3p5().flex_none())
+                    .child(crate::ui::glyph(icon, color).size_3p5().flex_none())
                     .child(div().truncate().child(selectable(r.status.clone()))),
             )
             .child(workload)
@@ -1271,7 +1278,7 @@ impl ArgoView {
     /// word).
     fn own_images(&self, k: &Key) -> HashSet<String> {
         let Some(rows) = &self.rows else { return HashSet::new() };
-        let Some(env) = rows.fleet.apps.iter().position(|a| key(a) == *k).and_then(|i| rows.envs.get(rows.env_of[i]))
+        let Some(env) = rows.fleet.apps.iter().position(|a| a.has_key(k)).and_then(|i| rows.envs.get(rows.env_of[i]))
         else {
             return HashSet::new();
         };

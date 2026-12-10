@@ -16,7 +16,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -24,6 +24,7 @@ use jiff::tz::TimeZone;
 
 use super::dialogs::{Detail, change_look, detail_button};
 use super::list_table::Cell;
+use super::versions::Model;
 use super::{ArgoView, Dashboard, frame_tinted, frame_toned, run_color};
 use crate::k8s::argo;
 use crate::k8s::argo::components::{Change, Line};
@@ -34,6 +35,7 @@ use crate::k8s::argo::sync_phases::{PhaseName, PhaseState, about, clock};
 use crate::k8s::argo::sync_waves::WaveState;
 use crate::status::Tone;
 use crate::ui::ToneColor as _;
+use crate::ui::glyph;
 use crate::ui::selectable::selectable;
 
 /// The Sync and Versions cards' width before they grow to share their row.
@@ -72,27 +74,30 @@ const BARS_H: f32 = 24.;
 
 impl ArgoView {
     /// The Overview: its four rows of cards.
-    pub(super) fn overview(&self, d: &Dashboard, c: &Cards, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn overview(&self, d: &Dashboard, c: &Cards, m: &Model, cx: &mut Context<Self>) -> AnyElement {
         let row = || h_flex().flex_wrap().items_stretch().gap_3();
-        v_flex()
-            .gap_3()
+        // A block, not a flex column, its rows 12 px apart: they stack the same, and a block
+        // lays each row out once where a column measured it again first, everything in it
+        // included (#1258).
+        div()
             .pb_4()
             .when_some(c.note.as_ref(), |v, why| {
                 let line = format!("Not read now ({why}): shown as the Applications list has it.");
-                v.child(div().text_xs().text_color(cx.theme().warning).child(selectable(line)))
+                v.child(div().mb_3().text_xs().text_color(cx.theme().warning).child(selectable(line)))
             })
             .child(
                 row()
                     .child(self.sync_card(d, c, cx).flex_grow(1.).flex_basis(px(HALF)))
-                    .child(self.versions_card(d, c, cx).flex_grow(1.).flex_basis(px(HALF))),
+                    .child(self.versions_card(c, m, cx).flex_grow(1.).flex_basis(px(HALF))),
             )
-            .child(self.diff_columns(c, cx))
+            .child(self.diff_columns(c, cx).mt_3())
             .child(
                 row()
+                    .mt_3()
                     .child(self.pods_card(c, cx).flex_grow(1.).flex_basis(px(PODS)))
                     .child(self.jobs_card(c, cx).flex_grow(3.).flex_basis(px(JOBS))),
             )
-            .child(self.problems_panel(d, c, cx))
+            .child(self.problems_panel(d, c, cx).mt_3())
             .into_any_element()
     }
 
@@ -222,42 +227,41 @@ impl ArgoView {
                 Tone::Busy => Some(Lucide::LoaderCircle),
                 _ => None,
             };
+            let tone = run_color(l.tone, cx);
             let result = h_flex()
                 .gap_1()
                 .items_center()
                 .font_weight(FontWeight::BOLD)
-                .text_color(run_color(l.tone, cx))
-                .children(icon.map(|i| Icon::new(i).size_4()))
+                .text_color(tone)
+                .children(icon.map(|i| glyph(i, tone).size_4()))
                 .child(selectable(l.phase.clone()));
-            let mut rest: Vec<Div> = Vec::new();
+            // When, by whom, how long: one text, its dots faded and a failed sync's time red.
+            let mut rest = Dotted::default();
             if let Some(t) = l.finished.or(l.started) {
-                rest.push(div().child(selectable(format!("{} ago", span_text(now.as_second() - t.as_second())))));
+                rest.item(&format!("{} ago", span_text(now.as_second() - t.as_second())), None);
             }
             if let Some(by) = &l.by {
-                rest.push(div().min_w_0().child(selectable(format!("by {by}"))));
+                rest.item(&format!("by {by}"), None);
             }
             if let Some(secs) = l.seconds(now) {
-                let usual = c.history.usual.map_or_default(|u| format!(", usually ~{}", span_text(u)));
-                rest.push(
-                    h_flex()
-                        .child(
-                            div()
-                                .when(l.tone == Tone::Bad, |d| d.text_color(theme.danger))
-                                .child(selectable(format!("took {}", clock(secs)))),
-                        )
-                        .child(selectable(usual)),
-                );
+                let took = format!("took {}", clock(secs));
+                rest.item(&took, (l.tone == Tone::Bad).then_some(theme.danger));
+                if let Some(u) = c.history.usual {
+                    rest.text.push_str(&format!(", usually ~{}", span_text(u)));
+                }
             }
             if let Some((n, total)) = l.selective {
-                rest.push(
-                    div().child(selectable(format!("selective: {n} of {}", crate::plural::count(total, "resource")))),
-                );
+                rest.item(&format!("selective: {n} of {}", crate::plural::count(total, "resource")), None);
             }
-            let mut value =
-                h_flex().flex_wrap().items_center().gap_x_2().gap_y_1().min_w_0().text_color(muted).child(result);
-            for item in rest {
-                value = value.child(div().opacity(0.5).child(selectable("·"))).child(item);
-            }
+            let value = h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_2()
+                .gap_y_1()
+                .min_w_0()
+                .text_color(muted)
+                .child(result)
+                .when(!rest.text.is_empty(), |h| h.child(div().min_w_0().child(rest.selectable())));
             // Argo CD says the same of every sync that went well: only another message is shown.
             let message = l.message.clone().filter(|_| l.tone != Tone::Good);
             card_row(
@@ -292,7 +296,7 @@ impl ArgoView {
                     .child(if s.sync == "Syncing" {
                         super::waves::turning(28., badge_color).into_any_element()
                     } else {
-                        Icon::new(badge_icon).size_7().text_color(badge_color).into_any_element()
+                        glyph(badge_icon, badge_color).size_7().into_any_element()
                     }),
             )
             .child(
@@ -307,23 +311,25 @@ impl ArgoView {
         // A sync running tints the card blue; else Argo CD's own word on it.
         let frame =
             if s.sync == "Syncing" { frame_tinted(Some(theme.blue), cx) } else { frame_toned(Some(c.sync_tone()), cx) };
-        frame
-            .gap(px(9.))
+        // What is above History in a block, 9 px apart: they stack the same, and a block lays
+        // each out once where the card's column measured them again first (#1258). The card
+        // stays a column: History keeps to its foot when the row makes it taller.
+        let gap = |part: Div| part.mt(px(9.));
+        let above = div()
             .child(title)
-            .child(head)
-            .child(h_flex().flex_wrap().gap_x_6().gap_y_2().min_w_0().children(facts))
-            .children(self.phases_strip(c, cx))
-            .children(self.sync_lines(c, running, cx))
-            .children(last)
+            .child(gap(head))
+            .child(gap(h_flex().flex_wrap().gap_x_6().gap_y_2().min_w_0().children(facts)))
+            .children(self.phases_strip(c, cx).map(gap))
+            .children(self.sync_lines(c, running, cx).into_iter().map(gap))
+            .children(last.map(gap))
             // A sync that failed: where it stopped, wave by wave.
             .children(
                 c.sync_waves
                     .as_ref()
                     .filter(|w| !running && w.outcome == argo::sync_phases::Outcome::Failed)
-                    .map(|w| super::waves::strip(w, cx)),
-            )
-            .child(div().flex_1())
-            .child(self.history_foot(d, c, cx))
+                    .map(|w| gap(super::waves::strip(w, cx))),
+            );
+        frame.gap(px(9.)).child(above).child(div().flex_1()).child(self.history_foot(d, c, cx))
     }
 
     /// While a sync runs, under its phases: what it waits for (`Waiting for worker-crawl and
@@ -342,7 +348,7 @@ impl ArgoView {
                 .min_w_0()
                 .text_base()
                 .text_color(color)
-                .child(Icon::new(icon).size_4().flex_none())
+                .child(glyph(icon, color).size_4().flex_none())
         };
         let bold = |text: String| div().font_weight(FontWeight::BOLD).child(selectable(text));
         let rollout = p.phases.iter().find(|x| x.name == PhaseName::Rollout);
@@ -815,7 +821,7 @@ impl ArgoView {
                         .font_weight(FontWeight::BOLD)
                         .cursor_pointer()
                         .hover(Styled::underline)
-                        .child(Icon::new(icon).size_4())
+                        .child(glyph(icon, color).size_4())
                         .child(selectable(format!("{n} {}", state_word(s))))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.open_detail_tab(Detail::Jobs, tab, window, cx)),
@@ -844,15 +850,15 @@ impl ArgoView {
                     .children(counts),
             )
             .children(self.dashboard.as_ref().map(|d| d.scrolls.jobs.clone()).map(|handle| {
-                scroll_list(
-                    v_flex()
-                        .id("argo-dash-jobs-rows")
-                        .children(sorted.iter().enumerate().map(|(i, (n, s))| self.cron_row(i, c, n, *s, cx))),
-                    &handle,
-                    JOBS_ROWS as f32 * JOB_ROW_H,
-                    (sorted.len() > JOBS_ROWS).then_some(JOB_ROW_H),
-                    cx,
-                )
+                let rows = v_flex()
+                    .id("argo-dash-jobs-rows")
+                    .children(sorted.iter().enumerate().map(|(i, (n, s))| self.cron_row(i, c, n, *s, cx)));
+                // Rows of one height: all of them fit, or the list scrolls.
+                if sorted.len() > JOBS_ROWS {
+                    scroll_list(rows, &handle, JOBS_ROWS as f32 * JOB_ROW_H, Some(JOB_ROW_H), cx)
+                } else {
+                    unscrolled(rows)
+                }
             }))
             .when(!foot.trim().is_empty(), |v| {
                 v.child(div().mt_auto().text_sm().text_color(muted).child(selectable(foot.trim().to_string())))
@@ -884,7 +890,7 @@ impl ArgoView {
                     .flex_grow(1.3)
                     .min_w_0()
                     .gap(px(7.))
-                    .child(Icon::new(icon).size_4().flex_none().text_color(color))
+                    .child(glyph(icon, color).size_4().flex_none())
                     .child(
                         div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(selectable(n.res.name.clone())),
                     ),
@@ -955,7 +961,7 @@ pub(super) fn run_square(t: Tone, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .when(t == Tone::Bad, |d| d.child(Icon::new(Lucide::X).size_2().text_color(crate::app::card_bg(cx))))
+        .when(t == Tone::Bad, |d| d.child(glyph(Lucide::X, crate::app::card_bg(cx)).size_2()))
 }
 
 /// A run a CronJob missed: an amber dashed square.
@@ -1058,7 +1064,7 @@ fn big_count(n: usize, noun: &str, calm: Option<&str>, cx: &App) -> Div {
                 .gap_1()
                 .text_color(theme.success)
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(Icon::new(Lucide::CircleCheck).size_5())
+                .child(glyph(Lucide::CircleCheck, theme.success).size_5())
                 .children(calm.map(str::to_string)),
         )
 }
@@ -1082,7 +1088,7 @@ fn exception_button(id: &'static str, icon: Lucide, color: Hsla, label: String, 
         .text_color(color)
         .cursor_pointer()
         .hover(|s| s.bg(color.opacity(0.08)))
-        .child(Icon::new(icon).size_3p5())
+        .child(glyph(icon, color).size_3p5())
         .child(selectable(label))
         .child(div().text_xs().opacity(0.8).child(selectable("↗")))
 }
@@ -1093,6 +1099,36 @@ pub(super) fn runs<'a>(c: &'a Cards, cron: &Node) -> Vec<&'a Node> {
     let key = (cron.res.namespace.clone(), cron.res.name.clone());
     let all = c.cron_runs.get(&key).map_or(&[][..], Vec::as_slice);
     all[all.len().saturating_sub(RUNS)..].iter().filter_map(|&i| c.nodes.get(i)).collect()
+}
+
+/// Items on one line of text, a faded dot before each (`· 6 h ago  ·  by autosync`), any in a
+/// color of its own: what a row of small texts, each with its own layout, said (#1258). Two
+/// spaces each side of a dot: the gap the row had.
+#[derive(Default)]
+struct Dotted {
+    text: String,
+    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+}
+
+impl Dotted {
+    fn item(&mut self, item: &str, color: Option<Hsla>) {
+        if !self.text.is_empty() {
+            self.text.push_str("  ");
+        }
+        let dot = self.text.len();
+        self.text.push('·');
+        self.highlights.push((dot..self.text.len(), HighlightStyle { fade_out: Some(0.5), ..Default::default() }));
+        self.text.push_str("  ");
+        let start = self.text.len();
+        self.text.push_str(item);
+        if let Some(color) = color {
+            self.highlights.push((start..self.text.len(), HighlightStyle { color: Some(color), ..Default::default() }));
+        }
+    }
+
+    fn selectable(self) -> crate::ui::selectable::Selectable {
+        selectable(self.text).with_highlights(self.highlights)
+    }
 }
 
 /// A key fact of the Sync card: an icon and a few words in their color, a detail in small
@@ -1106,7 +1142,7 @@ fn key_fact(icon: Lucide, color: Hsla, text: String, detail: Option<String>, mut
         .text_size(px(FACT_PX))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
-        .child(Icon::new(icon).size_4().flex_none())
+        .child(glyph(icon, color).size_4().flex_none())
         .child(div().min_w_0().truncate().child(selectable(text)))
         .children(detail.map(|d| {
             div().min_w_0().truncate().text_sm().font_weight(FontWeight::NORMAL).text_color(muted).child(selectable(d))
@@ -1143,6 +1179,13 @@ pub(super) fn scroll_list(list: Stateful<Div>, handle: &ScrollHandle, max: f32, 
         .child(list.max_h(px(max)).pr_3().overflow_y_scroll().track_scroll(handle))
         .children(fade.map(|h| fade_below(h, cx)))
         .child(Scrollbar::vertical(handle).mode(ScrollbarMode::Always))
+}
+
+/// A list `scroll_list` would show whole, where it stands in it: with the room its scrollbar
+/// takes, but no scroll container or scrollbar, which would cost on every frame and never
+/// show (#1258).
+fn unscrolled(list: Stateful<Div>) -> Div {
+    div().child(list.pr_3())
 }
 
 /// Over the bottom of a list that scrolls, `height` high: its last line fades out, to say
@@ -1200,7 +1243,7 @@ pub(super) fn change_row(l: &Line, cx: &App) -> Div {
                 .items_center()
                 .justify_center()
                 .bg(color.opacity(0.14))
-                .child(Icon::new(icon).size_3p5().text_color(color)),
+                .child(glyph(icon, color).size_3p5()),
         )
         .child(
             v_flex()
@@ -1210,4 +1253,149 @@ pub(super) fn change_row(l: &Line, cx: &App) -> Div {
                     v.child(div().text_sm().text_color(muted).truncate().child(selectable(under)))
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{HighlightStyle, red};
+
+    use super::Dotted;
+
+    #[test]
+    fn dotted_items_fade_their_dots_and_color_only_their_own_words() {
+        let mut d = Dotted::default();
+        d.item("6 h ago", None);
+        d.item("took 1 s", Some(red()));
+        assert_eq!(d.text, "·  6 h ago  ·  took 1 s");
+        let faded = HighlightStyle { fade_out: Some(0.5), ..Default::default() };
+        let red = HighlightStyle { color: Some(red()), ..Default::default() };
+        let parts: Vec<(&str, HighlightStyle)> = d.highlights.iter().map(|(r, h)| (&d.text[r.clone()], *h)).collect();
+        assert_eq!(parts, [("·", faded), ("·", faded), ("took 1 s", red)]);
+    }
+}
+
+#[cfg(all(test, feature = "dev"))]
+mod layout_tests {
+    use gpui_kit::component::{h_flex, v_flex};
+    // Not `gpui_kit::*`: its `test` macro would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+    use gpui_kit::{
+        Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+        Styled as _, TestAppContext, Window, div, px,
+    };
+
+    use super::super::frame_tinted;
+    use super::{scroll_list, unscrolled};
+
+    /// The Overview's rows as a block (`block`), or in the flex column they were in before,
+    /// with a card of each kind: one that keeps its foot down as the Sync card does (its top
+    /// part a block or a column too), others plain.
+    struct Overview {
+        block: bool,
+    }
+
+    fn mark(name: &'static str) -> gpui_kit::Div {
+        div().debug_selector(move || name.to_string())
+    }
+
+    impl Render for Overview {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let block = self.block;
+            let text = |s: &'static str| div().child(s);
+            // A card whose foot stays at its bottom, its parts 9 px apart.
+            let parts = [text("SYNC"), text("Synced"), text("Healthy · Nothing waiting in git"), text("Last sync")];
+            let top = if block {
+                div().children(parts.into_iter().enumerate().map(|(i, p)| if i > 0 { p.mt(px(9.)) } else { p }))
+            } else {
+                v_flex().gap(px(9.)).children(parts)
+            };
+            let sync = if block {
+                frame_tinted(None, cx).gap(px(9.)).child(top).child(div().flex_1()).child(mark("foot").child("History"))
+            } else {
+                // Before: every part a child of the card's column.
+                frame_tinted(None, cx)
+                    .gap(px(9.))
+                    .child(text("SYNC"))
+                    .child(text("Synced"))
+                    .child(text("Healthy · Nothing waiting in git"))
+                    .child(text("Last sync"))
+                    .child(div().flex_1())
+                    .child(mark("foot").child("History"))
+            };
+            let tall = frame_tinted(None, cx).children((0..12).map(|_| text("a line of the Versions card")));
+            let row = |a: gpui_kit::Div, b: gpui_kit::Div| {
+                h_flex()
+                    .flex_wrap()
+                    .items_stretch()
+                    .gap_3()
+                    .child(a.flex_grow(1.).flex_basis(px(260.)))
+                    .child(b.flex_grow(1.).flex_basis(px(260.)))
+            };
+            let note = mark("note").text_xs().child("Not read now");
+            let first = mark("row1").child(row(sync, tall));
+            let diff = mark("diff").child(frame_tinted(None, cx).child(text("SYNC DIFF")));
+            let second =
+                mark("row2").child(row(frame_tinted(None, cx).child("PODS"), frame_tinted(None, cx).child("JOBS")));
+            let problems = mark("problems").child(frame_tinted(None, cx).child("PROBLEMS"));
+            let page = if block {
+                div()
+                    .pb_4()
+                    .child(note.mb_3())
+                    .child(first)
+                    .child(diff.mt_3())
+                    .child(second.mt_3())
+                    .child(problems.mt_3())
+            } else {
+                v_flex().gap_3().pb_4().child(note).child(first).child(diff).child(second).child(problems)
+            };
+            div().w(px(700.)).child(page)
+        }
+    }
+
+    fn drawn(cx: &mut TestAppContext, block: bool) -> Vec<Bounds<Pixels>> {
+        let (_, cx) = cx.add_window_view(|_, _| Overview { block });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        ["note", "row1", "diff", "row2", "problems", "foot"]
+            .map(|m| cx.debug_bounds(m).unwrap_or_else(|| panic!("{m} is drawn")))
+            .to_vec()
+    }
+
+    #[gpui_kit::test]
+    fn the_overview_as_a_block_lays_its_rows_out_as_the_flex_column_did(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (block, column) = (drawn(cx, true), drawn(cx, false));
+        assert_eq!(block, column);
+        // The Sync card's foot is pushed down by its taller neighbour: the card still stretches.
+        let (row, foot) = (block[1], block[5]);
+        assert!(row.bottom() - foot.bottom() < px(20.), "{row:?} {foot:?}");
+    }
+
+    /// A list that fits, scrolling or not.
+    struct List {
+        scrolls: bool,
+        handle: ScrollHandle,
+    }
+
+    impl Render for List {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let rows = v_flex()
+                .id("rows")
+                .children((0..3).map(|i| mark(["r0", "r1", "r2"][i]).h(px(32.)).flex_none().child("a CronJob")));
+            div().w(px(400.)).child(if self.scrolls {
+                scroll_list(rows, &self.handle, 5. * 32., None, cx)
+            } else {
+                unscrolled(rows)
+            })
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_list_that_fits_takes_the_place_it_took_scrolling(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut at = |scrolls| {
+            let (_, cx) = cx.add_window_view(|_, _| List { scrolls, handle: ScrollHandle::new() });
+            cx.update(|window, cx| drop(window.draw(cx)));
+            ["r0", "r1", "r2"].map(|m| cx.debug_bounds(m).expect("drawn"))
+        };
+        assert_eq!(at(false), at(true));
+    }
 }

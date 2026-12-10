@@ -1129,6 +1129,15 @@ pub struct FleetApp {
     pub version: String,
 }
 
+impl FleetApp {
+    /// Whether it is the Application `k` (its Argo CD, namespace and name), without copying
+    /// them into a key: the environment page looks one up among them all several times a
+    /// frame (#1258).
+    pub fn has_key(&self, k: &grouping::AppKey) -> bool {
+        self.app.name == k.2 && self.app.namespace == k.1 && self.instance == k.0
+    }
+}
+
 /// An Application's resourceVersion, empty when it has none.
 fn resource_version(app: &Value) -> String {
     app.pointer("/metadata/resourceVersion").and_then(Value::as_str).unwrap_or_default().to_string()
@@ -1376,6 +1385,26 @@ mod tests {
             on: None,
             parent: None,
             version: String::new(),
+        }
+    }
+
+    proptest::proptest! {
+        /// `has_key` says what comparing the key it would make says, for any names
+        /// (parts swapped, empty, or one a prefix of another).
+        #[test]
+        fn has_key_is_comparing_its_key(
+            parts in proptest::array::uniform3("[ab]{0,2}"),
+            asked in proptest::array::uniform3("[ab]{0,2}"),
+        ) {
+            let [instance, namespace, name] = parts;
+            let app = api_app(&namespace, &name, None);
+            let mut a = fleet_app(&endpoint("https://argocd.example.com"), &app);
+            a.instance = instance;
+            let own = (a.instance.clone(), a.app.namespace.clone(), a.app.name.clone());
+            let [i, n, m] = asked;
+            let k = (i, n, m);
+            proptest::prop_assert_eq!(a.has_key(&k), own == k);
+            proptest::prop_assert!(a.has_key(&own));
         }
     }
 
