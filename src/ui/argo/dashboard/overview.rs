@@ -76,25 +76,28 @@ impl ArgoView {
     /// The Overview: its four rows of cards.
     pub(super) fn overview(&self, d: &Dashboard, c: &Cards, m: &Model, cx: &mut Context<Self>) -> AnyElement {
         let row = || h_flex().flex_wrap().items_stretch().gap_3();
-        v_flex()
-            .gap_3()
+        // A block, not a flex column, its rows 12 px apart: they stack the same, and a block
+        // lays each row out once where a column measured it again first, everything in it
+        // included (#1258).
+        div()
             .pb_4()
             .when_some(c.note.as_ref(), |v, why| {
                 let line = format!("Not read now ({why}): shown as the Applications list has it.");
-                v.child(div().text_xs().text_color(cx.theme().warning).child(selectable(line)))
+                v.child(div().mb_3().text_xs().text_color(cx.theme().warning).child(selectable(line)))
             })
             .child(
                 row()
                     .child(self.sync_card(d, c, cx).flex_grow(1.).flex_basis(px(HALF)))
                     .child(self.versions_card(c, m, cx).flex_grow(1.).flex_basis(px(HALF))),
             )
-            .child(self.diff_columns(c, cx))
+            .child(self.diff_columns(c, cx).mt_3())
             .child(
                 row()
+                    .mt_3()
                     .child(self.pods_card(c, cx).flex_grow(1.).flex_basis(px(PODS)))
                     .child(self.jobs_card(c, cx).flex_grow(3.).flex_basis(px(JOBS))),
             )
-            .child(self.problems_panel(d, c, cx))
+            .child(self.problems_panel(d, c, cx).mt_3())
             .into_any_element()
     }
 
@@ -308,23 +311,25 @@ impl ArgoView {
         // A sync running tints the card blue; else Argo CD's own word on it.
         let frame =
             if s.sync == "Syncing" { frame_tinted(Some(theme.blue), cx) } else { frame_toned(Some(c.sync_tone()), cx) };
-        frame
-            .gap(px(9.))
+        // What is above History in a block, 9 px apart: they stack the same, and a block lays
+        // each out once where the card's column measured them again first (#1258). The card
+        // stays a column: History keeps to its foot when the row makes it taller.
+        let gap = |part: Div| part.mt(px(9.));
+        let above = div()
             .child(title)
-            .child(head)
-            .child(h_flex().flex_wrap().gap_x_6().gap_y_2().min_w_0().children(facts))
-            .children(self.phases_strip(c, cx))
-            .children(self.sync_lines(c, running, cx))
-            .children(last)
+            .child(gap(head))
+            .child(gap(h_flex().flex_wrap().gap_x_6().gap_y_2().min_w_0().children(facts)))
+            .children(self.phases_strip(c, cx).map(gap))
+            .children(self.sync_lines(c, running, cx).into_iter().map(gap))
+            .children(last.map(gap))
             // A sync that failed: where it stopped, wave by wave.
             .children(
                 c.sync_waves
                     .as_ref()
                     .filter(|w| !running && w.outcome == argo::sync_phases::Outcome::Failed)
-                    .map(|w| super::waves::strip(w, cx)),
-            )
-            .child(div().flex_1())
-            .child(self.history_foot(d, c, cx))
+                    .map(|w| gap(super::waves::strip(w, cx))),
+            );
+        frame.gap(px(9.)).child(above).child(div().flex_1()).child(self.history_foot(d, c, cx))
     }
 
     /// While a sync runs, under its phases: what it waits for (`Waiting for worker-crawl and
@@ -845,15 +850,15 @@ impl ArgoView {
                     .children(counts),
             )
             .children(self.dashboard.as_ref().map(|d| d.scrolls.jobs.clone()).map(|handle| {
-                scroll_list(
-                    v_flex()
-                        .id("argo-dash-jobs-rows")
-                        .children(sorted.iter().enumerate().map(|(i, (n, s))| self.cron_row(i, c, n, *s, cx))),
-                    &handle,
-                    JOBS_ROWS as f32 * JOB_ROW_H,
-                    (sorted.len() > JOBS_ROWS).then_some(JOB_ROW_H),
-                    cx,
-                )
+                let rows = v_flex()
+                    .id("argo-dash-jobs-rows")
+                    .children(sorted.iter().enumerate().map(|(i, (n, s))| self.cron_row(i, c, n, *s, cx)));
+                // Rows of one height: all of them fit, or the list scrolls.
+                if sorted.len() > JOBS_ROWS {
+                    scroll_list(rows, &handle, JOBS_ROWS as f32 * JOB_ROW_H, Some(JOB_ROW_H), cx)
+                } else {
+                    unscrolled(rows)
+                }
             }))
             .when(!foot.trim().is_empty(), |v| {
                 v.child(div().mt_auto().text_sm().text_color(muted).child(selectable(foot.trim().to_string())))
@@ -1174,6 +1179,13 @@ pub(super) fn scroll_list(list: Stateful<Div>, handle: &ScrollHandle, max: f32, 
         .child(list.max_h(px(max)).pr_3().overflow_y_scroll().track_scroll(handle))
         .children(fade.map(|h| fade_below(h, cx)))
         .child(Scrollbar::vertical(handle).mode(ScrollbarMode::Always))
+}
+
+/// A list `scroll_list` would show whole, where it stands in it: with the room its scrollbar
+/// takes, but no scroll container or scrollbar, which would cost on every frame and never
+/// show (#1258).
+fn unscrolled(list: Stateful<Div>) -> Div {
+    div().child(list.pr_3())
 }
 
 /// Over the bottom of a list that scrolls, `height` high: its last line fades out, to say

@@ -326,9 +326,10 @@ impl ArgoView {
                         .child(selectable(short_revision(&dep.revision))),
                 )
         });
-        frame_toned(None, cx)
-            .p_0()
-            .gap_0()
+        // The parts above what reached the cluster in a block: they stack the same, and a block
+        // lays each out once where the card's column measured them again first (#1258). The
+        // card stays a column: what reached the cluster keeps to its foot.
+        let above = div()
             .child(
                 div()
                     .px_5()
@@ -345,8 +346,8 @@ impl ArgoView {
             })
             .when(!line.is_empty(), |v| {
                 v.child(part().text_color(muted).text_size(px(15.)).child(selectable(line.join(" · "))))
-            })
-            .children(in_cluster)
+            });
+        frame_toned(None, cx).p_0().gap_0().child(above).children(in_cluster)
     }
 
     /// Where Roll back… goes: the previous release, or why there is none to go to (auto-sync
