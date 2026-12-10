@@ -1,7 +1,8 @@
 //! The sidebar: pages, resource types by section, favorites, port-forwards.
 
 use crate::ui::selectable::selectable;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::assets::IconNamed;
@@ -13,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{AppView, Route};
-use crate::favorites::{Favorite, Favorites, SavedView};
+use crate::favorites::Favorites;
 use crate::k8s;
 use crate::k8s::Kind;
 use crate::ui::a11y::Control as _;
@@ -273,33 +274,20 @@ impl AppView {
         v_flex().border_t_1().border_color(border).child(header).child(list).into_any_element()
     }
 
-    pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Colors::of(cx);
-        // A screen reader is told about every row's star button, so they are all drawn then.
-        let stars = Stars { hovered: self.star_row, all: window.is_a11y_active() };
         let query = self.kind_filter.read(cx).value().to_lowercase();
         let selected = self.kind.as_ref().filter(|_| self.route().is_resources()).map(Kind::key);
+        // A screen reader is told about every row's star button, so they are all drawn then.
+        let stars = Stars { hovered: self.star_row, all: window.is_a11y_active() };
         // Pages, saved views, favorites and types scroll together under the filter, which
-        // finds pages as well as types.
-        let mut children: Vec<AnyElement> =
-            self.page_links(&query, colors, cx).into_iter().map(IntoElement::into_any_element).collect();
-        if query.is_empty() {
-            children.extend(self.saved_views(colors, cx));
-            children.extend(self.favorite_rows(selected.as_deref(), colors, cx));
-        }
-        let kinds = self.kind_rows(&query, selected.as_deref(), stars, colors, cx);
-        if kinds.is_empty() && !query.is_empty() {
-            children.push(
-                div()
-                    .px_2()
-                    .pt_3()
-                    .text_sm()
-                    .text_color(colors.muted)
-                    .child(selectable(format!("No resource type matches “{query}”")))
-                    .into_any_element(),
-            );
-        }
-        children.extend(kinds);
+        // finds pages as well as types. Only the rows on screen are drawn (#1257).
+        // The sections folded (all open while searching).
+        let folded = if query.is_empty() { crate::settings::with(|s| s.sidebar_folded.clone()) } else { Vec::new() };
+        let (rows, counts) = self.sidebar_rows(&query, &folded, cx);
+        let frame = Frame { query, selected, stars, colors, counts, folded, zoom: crate::app::zoom(cx) };
+        self.sidebar.show(rows, frame, cx);
+        let list = rows_list(&self.sidebar.list, cx.processor(|this, ix, _, cx| this.sidebar_row(ix, cx)));
         let theme = cx.theme();
         // The box sits on the navy hull: a darker field and the sidebar's own light text
         // (the input's light field left that inherited light text unreadable).
@@ -318,13 +306,20 @@ impl AppView {
             .border_color(cx.theme().sidebar_border)
             .child(self.sidebar_header(cx))
             .child(div().px_2().pt_3().pb_1().child(filter))
-            .child(kinds_list(children).on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                // The pointer left the list: no row keeps its star, even one that went away
-                // from under it.
-                if !*hovered && this.star_row.take().is_some() {
-                    cx.notify();
-                }
-            })))
+            .child(
+                v_flex()
+                    .id("kinds")
+                    .flex_1()
+                    .min_h_0()
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        // The pointer left the list: no row keeps its star, even one that went
+                        // away from under it.
+                        if !*hovered && this.star_row.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .child(list),
+            )
             .child(self.render_forwards(cx))
     }
 
@@ -391,9 +386,128 @@ impl AppView {
             )
     }
 
-    /// The pages: agents (with pending approvals), assistant, problems (with their
-    /// count), the timeline, overviews, Helm and Argo CD; those whose name has `query`.
-    fn page_links(&self, query: &str, colors: Colors, cx: &mut Context<Self>) -> [Stateful<Div>; 8] {
+    /// The rows of the list under the filter, and how many types each section shows.
+    fn sidebar_rows(&self, query: &str, folded: &[String], cx: &App) -> (Vec<Row>, HashMap<&'static str, usize>) {
+        let mut rows: Vec<Row> = PAGES
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.to_lowercase().contains(query))
+            .map(|(i, _)| Row::Page(i))
+            .collect();
+        let favorites = self.favorites.read(cx);
+        if query.is_empty() {
+            if !favorites.views().is_empty() {
+                rows.push(Row::SavedHeader);
+                rows.extend((0..favorites.views().len()).map(Row::SavedView));
+            }
+            let fav_kinds = favorites.kinds();
+            let objects = favorites.all().len();
+            if !fav_kinds.is_empty() || objects > 0 {
+                rows.push(Row::FavHeader);
+                // A starred type that isn't on this cluster isn't listed.
+                let found = |(i, key): (usize, &String)| k8s::find_kind(&self.kinds, key).map(|_| Row::FavKind(i));
+                rows.extend(fav_kinds.iter().enumerate().filter_map(found));
+                rows.extend((0..objects).map(Row::FavObj));
+            }
+        }
+        // The noise discovery keeps for lookups is never listed, even when searched for.
+        let matches = |k: &Kind| {
+            k8s::in_sidebar(k)
+                && (query.is_empty()
+                    || k.label.to_lowercase().contains(query)
+                    || k.ar.kind.to_lowercase().contains(query)
+                    || k.ar.group.to_lowercase().contains(query))
+        };
+        // How many types each section shows.
+        let mut counts: HashMap<&'static str, usize> = HashMap::new();
+        for k in self.kinds.iter().filter(|k| matches(k)) {
+            *counts.entry(k.section).or_default() += 1;
+        }
+        if counts.is_empty() && !query.is_empty() {
+            rows.push(Row::NoMatch);
+        }
+        let mut section = "";
+        let mut group = "";
+        for (i, kind) in self.kinds.iter().enumerate() {
+            if !matches(kind) {
+                continue;
+            }
+            if kind.section != section {
+                section = kind.section;
+                group = "";
+                rows.push(Row::Section(i));
+            }
+            if folded.iter().any(|f| f == kind.section) {
+                continue;
+            }
+            if !k8s::is_custom(kind) {
+                rows.push(Row::Kind { i, indent: false });
+                continue;
+            }
+            // Custom resources: one collapsible row per API group, after the built-ins
+            // of their section (under "Custom" when the section has built-ins too).
+            if kind.ar.group != group && group.is_empty() && section != k8s::CUSTOM_SECTION {
+                rows.push(Row::Custom(i));
+            }
+            if kind.ar.group != group {
+                group = &kind.ar.group;
+                rows.push(Row::Group(i));
+            }
+            if !query.is_empty() || self.expanded_groups.contains(&kind.ar.group) {
+                rows.push(Row::Kind { i, indent: true });
+            }
+        }
+        (rows, counts)
+    }
+
+    /// The list's row `ix`, as the frame drawing it shows it.
+    fn sidebar_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(&row) = self.sidebar.rows.get(ix) else { return div().into_any_element() };
+        let focus = self.sidebar.focus.get(&row).cloned();
+        let f = &self.sidebar.frame;
+        let (colors, query) = (f.colors, f.query.clone());
+        let tracked = |row: Stateful<Div>| match &focus {
+            // The handle the list's Tab moves to.
+            Some(focus) => row.track_focus(focus).into_any_element(),
+            None => row.into_any_element(),
+        };
+        match row {
+            Row::Page(i) => tracked(self.page_link(i, colors, cx)),
+            Row::SavedHeader => section_header("Saved views".into(), Lucide::Bookmark, colors).into_any_element(),
+            Row::SavedView(i) => self.saved_view(i, colors, cx).map_or_else(|| div().into_any_element(), tracked),
+            Row::FavHeader => section_header("Favorites".into(), Lucide::Star, colors).into_any_element(),
+            Row::FavKind(i) => self.favorite_kind(i, colors, cx).map_or_else(|| div().into_any_element(), tracked),
+            Row::FavObj(i) => self.favorite_object(i, colors, cx).map_or_else(|| div().into_any_element(), tracked),
+            Row::NoMatch => div()
+                .px_2()
+                .pt_3()
+                .text_sm()
+                .text_color(colors.muted)
+                .child(selectable(format!("No resource type matches “{query}”")))
+                .into_any_element(),
+            Row::Section(i) => {
+                let section = self.kinds[i].section;
+                let count = f.counts.get(section).copied().unwrap_or_default();
+                let shut = f.folded.iter().any(|s| s == section);
+                let row = self.section_row(i, section, count, shut, query.is_empty(), colors, cx);
+                // A section folds only while not searching: only then is it a tab stop.
+                if query.is_empty() { tracked(row) } else { row.into_any_element() }
+            }
+            Row::Custom(_) => div()
+                .px_2()
+                .pt_1()
+                .text_xs()
+                .text_color(colors.muted.opacity(0.8))
+                .child(selectable("Custom"))
+                .into_any_element(),
+            Row::Group(i) => tracked(self.group_row(i, &query, colors, cx)),
+            Row::Kind { i, indent } => tracked(self.type_row(i, indent, cx)),
+        }
+    }
+
+    /// Page `i` of [`PAGES`]: agents (with pending approvals), assistant, problems (with
+    /// their count), the timeline, overviews, Helm and Argo CD.
+    fn page_link(&self, i: usize, colors: Colors, cx: &mut Context<Self>) -> Stateful<Div> {
         let route = self.route();
         // The sidebar is navy in both themes: status on it takes the bright colors, and a
         // badge's count the sidebar's own color (white reads at 2.2:1 on the bright amber).
@@ -402,18 +516,20 @@ impl AppView {
         let badge = |n: usize, color: Hsla| {
             div().px_1p5().rounded_full().text_xs().bg(color).text_color(hull).child(selectable(n.to_string()))
         };
-        let pending = self.approvals.read(cx).waiting_count();
-        let nav_row = |id, icon, label, on| nav_row(id, icon, label, on, query, colors);
-        [
-            nav_row("nav-agents", Lucide::Bot, "Agents", route.is_agents())
-                .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Agents, cx)))
-                .when(!self.hub.agents_enabled(), |d| {
-                    d.child(div().text_xs().text_color(danger).child(selectable("off")))
-                })
-                .when(pending > 0, |d| d.child(badge(pending, warning))),
-            nav_row("nav-assistant", Lucide::Sparkles, "Assistant", matches!(route, Route::Assistant(_)))
+        let nav_row = |id, icon, on| nav_row(id, icon, PAGES[i], on, colors);
+        match i {
+            0 => {
+                let pending = self.approvals.read(cx).waiting_count();
+                nav_row("nav-agents", Lucide::Bot, route.is_agents())
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Agents, cx)))
+                    .when(!self.hub.agents_enabled(), |d| {
+                        d.child(div().text_xs().text_color(danger).child(selectable("off")))
+                    })
+                    .when(pending > 0, |d| d.child(badge(pending, warning)))
+            }
+            1 => nav_row("nav-assistant", Lucide::Sparkles, matches!(route, Route::Assistant(_)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_assistant(window, cx))),
-            nav_row("nav-problems", Lucide::TriangleAlert, "Problems", matches!(route, Route::Problems(_)))
+            2 => nav_row("nav-problems", Lucide::TriangleAlert, matches!(route, Route::Problems(_)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_problems(window, cx)))
                 .when_some(self.problems.shown(), |d, (n, critical)| {
                     d.child(badge(n, if critical { danger } else { warning }))
@@ -429,214 +545,113 @@ impl AppView {
                         crate::ui::selectable::text_tip(text, w, cx)
                     })
                 }),
-            nav_row("nav-timeline", Lucide::ClockArrowDown, "Timeline", matches!(route, Route::Timeline(_)))
+            3 => nav_row("nav-timeline", Lucide::ClockArrowDown, matches!(route, Route::Timeline(_)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_timeline(window, cx))),
-            nav_row("nav-cluster", Lucide::Server, "Cluster overview", matches!(route, Route::Cluster(_)))
+            4 => nav_row("nav-cluster", Lucide::Server, matches!(route, Route::Cluster(_)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_cluster(window, cx))),
-            nav_row(
-                "nav-workloads",
-                Lucide::LayoutDashboard,
-                "Workloads overview",
-                matches!(route, Route::Workloads(_)),
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.open_workloads(window, cx))),
-            nav_row("nav-helm", Lucide::Ship, "Helm releases", matches!(route, Route::Helm(_) | Route::HelmRelease(_)))
+            5 => nav_row("nav-workloads", Lucide::LayoutDashboard, matches!(route, Route::Workloads(_)))
+                .on_click(cx.listener(|this, _, window, cx| this.open_workloads(window, cx))),
+            6 => nav_row("nav-helm", Lucide::Ship, matches!(route, Route::Helm(_) | Route::HelmRelease(_)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_helm(window, cx))),
-            nav_row("nav-argo", Lucide::GitFork, "Argo CD", matches!(route, Route::Argo(_)))
+            _ => nav_row("nav-argo", Lucide::GitFork, matches!(route, Route::Argo(_)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_argo(window, cx))),
-        ]
+        }
     }
 
-    /// Saved views: a click applies one, the cross removes it.
-    fn saved_views(&self, colors: Colors, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let views: Vec<SavedView> = self.favorites.read(cx).views().to_vec();
-        if views.is_empty() {
-            return Vec::new();
-        }
-        let mut rows = vec![section_header("Saved views".into(), Lucide::Bookmark, colors).into_any_element()];
-        for (i, v) in views.into_iter().enumerate() {
-            let detail = format!(
-                "{} · {}{}",
-                v.kind.split('.').next().unwrap_or_default(),
-                match v.namespaces.len() {
-                    0 => "all namespaces".to_string(),
-                    1 => v.namespaces[0].clone(),
-                    n => format!("{n} namespaces"),
-                },
-                if v.filter.is_empty() { String::new() } else { format!(" · {}", v.filter) }
-            );
-            let (favs, name) = (self.favorites.clone(), v.name.clone());
-            let remove = move |cx: &mut App| favs.update(cx, |f, cx| f.remove_view(&name, cx));
-            let title = v.name.clone();
-            rows.push(
-                two_line_row(("view", i), ("unview", i), title, detail, colors, remove)
-                    .on_click(cx.listener(move |this, _, window, cx| this.apply_view(&v, window, cx)))
-                    .into_any_element(),
-            );
-        }
-        rows
+    /// Saved view `i`: a click applies it, the cross removes it.
+    fn saved_view(&self, i: usize, colors: Colors, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let v = self.favorites.read(cx).views().get(i)?.clone();
+        let detail = format!(
+            "{} · {}{}",
+            v.kind.split('.').next().unwrap_or_default(),
+            match v.namespaces.len() {
+                0 => "all namespaces".to_string(),
+                1 => v.namespaces[0].clone(),
+                n => format!("{n} namespaces"),
+            },
+            if v.filter.is_empty() { String::new() } else { format!(" · {}", v.filter) }
+        );
+        let (favs, name) = (self.favorites.clone(), v.name.clone());
+        let remove = move |cx: &mut App| favs.update(cx, |f, cx| f.remove_view(&name, cx));
+        let title = v.name.clone();
+        Some(
+            two_line_row(("view", i), ("unview", i), title, detail, colors, remove)
+                .on_click(cx.listener(move |this, _, window, cx| this.apply_view(&v, window, cx))),
+        )
     }
 
-    /// Starred kinds, then the other favorites (contexts, namespaces, Argo CD Applications,
-    /// objects), on any context: one on a context that isn't connected connects it when
-    /// clicked, and one whose target is gone says so.
-    fn favorite_rows(&self, selected: Option<&str>, colors: Colors, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let fav_kinds: Vec<String> = self.favorites.read(cx).kinds().to_vec();
-        let favorites: Vec<Favorite> = self.favorites.read(cx).all();
-        if fav_kinds.is_empty() && favorites.is_empty() {
-            return Vec::new();
-        }
-        let mut rows = vec![section_header("Favorites".into(), Lucide::Star, colors).into_any_element()];
-        for (i, key) in fav_kinds.iter().enumerate() {
-            let Some(kind) = k8s::find_kind(&self.kinds, key).cloned() else { continue };
-            let is_selected = selected == Some(kind.key().as_str());
-            rows.push(
-                kind_row(
-                    ("fav-kind", i),
-                    kind.label.clone(),
-                    false,
-                    is_selected,
-                    key.clone(),
-                    Star::On,
-                    &self.favorites,
-                    colors,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.select_kind(kind.clone(), cx)))
-                .into_any_element(),
-            );
-        }
-        let standings = self.favorite_standings(&favorites, cx);
-        for (i, (f, standing)) in favorites.into_iter().zip(standings).enumerate() {
-            let detail = match standing.note() {
-                Some(note) => format!("{} · {note}", f.what()),
-                None => f.what(),
-            };
-            let (favs, fav) = (self.favorites.clone(), f.clone());
-            let remove = move |cx: &mut App| favs.update(cx, |favs, cx| favs.toggle(fav.clone(), cx));
-            let row = two_line_row(("fav-obj", i), ("unfav", i), f.title(), detail, colors, remove);
-            rows.push(
-                row.when(standing.gone(), |d| d.opacity(0.6))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_favorite(f.clone(), true, window, cx)))
-                    .into_any_element(),
-            );
-        }
-        rows
+    /// Starred type `i`.
+    fn favorite_kind(&self, i: usize, colors: Colors, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let key = self.favorites.read(cx).kinds().get(i)?.clone();
+        let kind = k8s::find_kind(&self.kinds, &key)?.clone();
+        let is_selected = self.sidebar.frame.selected.as_deref() == Some(kind.key().as_str());
+        Some(
+            kind_row(("fav-kind", i), kind.label.clone(), false, is_selected, key, Star::On, &self.favorites, colors)
+                .on_click(cx.listener(move |this, _, _, cx| this.select_kind(kind.clone(), cx))),
+        )
     }
 
-    /// The resource types matching `query`, by section; custom resources grouped by API
-    /// group (folded unless searched or opened).
-    fn kind_rows(
-        &self,
-        query: &str,
-        selected: Option<&str>,
-        stars: Stars,
-        colors: Colors,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let fav_kinds = self.favorites.read(cx).kinds().to_vec();
-        // The noise discovery keeps for lookups is never listed, even when searched for.
-        let matches = |k: &Kind| {
-            k8s::in_sidebar(k)
-                && (query.is_empty()
-                    || k.label.to_lowercase().contains(query)
-                    || k.ar.kind.to_lowercase().contains(query)
-                    || k.ar.group.to_lowercase().contains(query))
+    /// Favorite `i` of the others (contexts, namespaces, Argo CD Applications, objects), on any
+    /// context: one on a context that isn't connected connects it when clicked, and one whose
+    /// target is gone says so.
+    fn favorite_object(&self, i: usize, colors: Colors, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let f = self.favorites.read(cx).all().into_iter().nth(i)?;
+        let standing = self.favorite_standings(std::slice::from_ref(&f), cx)[0];
+        let detail = match standing.note() {
+            Some(note) => format!("{} · {note}", f.what()),
+            None => f.what(),
         };
-        // How many types each section shows, and the sections folded (all open while searching).
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for k in self.kinds.iter().filter(|k| matches(k)) {
-            *counts.entry(k.section).or_default() += 1;
-        }
-        let folded: Vec<String> =
-            if query.is_empty() { crate::settings::with(|s| s.sidebar_folded.clone()) } else { Vec::new() };
-        let mut rows = Vec::new();
-        let mut section = "";
-        let mut group = String::new();
-        for (i, kind) in self.kinds.iter().enumerate() {
-            if !matches(kind) {
-                continue;
-            }
-            let shut = folded.iter().any(|f| f == kind.section);
-            if kind.section != section {
-                section = kind.section;
-                group.clear();
-                let count = counts.get(section).copied().unwrap_or_default();
-                rows.push(self.section_row(i, section, count, shut, query.is_empty(), colors, cx).into_any_element());
-            }
-            if shut {
-                continue;
-            }
-            let is_selected = selected == Some(kind.key().as_str());
-            let k = kind.clone();
-            let select = cx.listener(move |this, _, _, cx| this.select_kind(k.clone(), cx));
-            let star_key = kind.kubectl_name();
-            let star = stars.of(("kind", i), fav_kinds.contains(&star_key));
-            let on_hover = self.star_hover(("kind", i), cx);
-            let row = |indent| {
-                kind_row(("kind", i), kind.label.clone(), indent, is_selected, star_key, star, &self.favorites, colors)
-                    .on_hover(on_hover)
-                    .on_click(select)
-                    .into_any_element()
-            };
-            if !k8s::is_custom(kind) {
-                rows.push(row(false));
-                continue;
-            }
-            // Custom resources: one collapsible row per API group, after the built-ins
-            // of their section (under "Custom" when the section has built-ins too).
-            let open = !query.is_empty() || self.expanded_groups.contains(&kind.ar.group);
-            if kind.ar.group != group && group.is_empty() && section != k8s::CUSTOM_SECTION {
-                rows.push(
-                    div()
-                        .px_2()
-                        .pt_1()
-                        .text_xs()
-                        .text_color(colors.muted.opacity(0.8))
-                        .child(selectable("Custom"))
-                        .into_any_element(),
-                );
-            }
-            if kind.ar.group != group {
-                group.clone_from(&kind.ar.group);
-                let g = group.clone();
-                rows.push(
-                    tip_if_cut(h_flex().id(("group", i)), &group, colors.fits)
-                        .gap_1()
-                        .px_2()
-                        .py(px(3.))
-                        .rounded_md()
-                        .text_sm()
-                        .text_color(colors.fg)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(colors.active_bg.opacity(0.6)))
-                        .control(Role::Button, group.clone(), colors.brass)
-                        .aria_expanded(open)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.expanded_groups.remove(&g) {
-                                this.expanded_groups.insert(g.clone());
-                            }
-                            cx.notify();
-                        }))
-                        .child(
-                            Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                                .size_3()
-                                .text_color(colors.muted),
-                        )
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(selectable(group.clone())),
-                        )
-                        .into_any_element(),
-                );
-            }
-            if open {
-                rows.push(row(true));
-            }
-        }
-        rows
+        let (favs, fav) = (self.favorites.clone(), f.clone());
+        let remove = move |cx: &mut App| favs.update(cx, |favs, cx| favs.toggle(fav.clone(), cx));
+        let row = two_line_row(("fav-obj", i), ("unfav", i), f.title(), detail, colors, remove);
+        Some(
+            row.when(standing.gone(), |d| d.opacity(0.6))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_favorite(f.clone(), true, window, cx))),
+        )
+    }
+
+    /// The API group of custom type `i`: a click folds or opens its types (all open while
+    /// searching).
+    fn group_row(&self, i: usize, query: &str, colors: Colors, cx: &mut Context<Self>) -> Stateful<Div> {
+        let group = self.kinds[i].ar.group.clone();
+        let open = !query.is_empty() || self.expanded_groups.contains(&group);
+        let g = group.clone();
+        tip_if_cut(h_flex().id(("group", i)), &group, colors.fits)
+            .gap_1()
+            .px_2()
+            .py(px(3.))
+            .rounded_md()
+            .text_sm()
+            .text_color(colors.fg)
+            .cursor_pointer()
+            .hover(|s| s.bg(colors.active_bg.opacity(0.6)))
+            .control(Role::Button, group.clone(), colors.brass)
+            .aria_expanded(open)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.expanded_groups.remove(&g) {
+                    this.expanded_groups.insert(g.clone());
+                }
+                cx.notify();
+            }))
+            .child(
+                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .size_3()
+                    .text_color(colors.muted),
+            )
+            .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(selectable(group)))
+    }
+
+    /// Type `i`'s row, `indent`ed under its API group.
+    fn type_row(&self, i: usize, indent: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let kind = &self.kinds[i];
+        let f = &self.sidebar.frame;
+        let is_selected = f.selected.as_deref() == Some(kind.key().as_str());
+        let star_key = kind.kubectl_name();
+        let star = f.stars.of(("kind", i), self.favorites.read(cx).kinds().contains(&star_key));
+        let k = kind.clone();
+        kind_row(("kind", i), kind.label.clone(), indent, is_selected, star_key, star, &self.favorites, f.colors)
+            .on_hover(self.star_hover(("kind", i), cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_kind(k.clone(), cx)))
     }
 }
 
@@ -704,7 +719,7 @@ fn hovered_row(now: Option<RowId>, id: RowId, hovered: bool) -> Option<RowId> {
 }
 
 /// Which type rows draw their star.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Stars {
     /// The row under the pointer.
     hovered: Option<RowId>,
@@ -734,7 +749,7 @@ enum Star {
 }
 
 /// The sidebar's colors, and how many characters of a row's label fit.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Colors {
     /// Characters a row's label shows before it is cut (a little under, to be safe).
     fits: usize,
@@ -785,21 +800,12 @@ fn section_header(label: SharedString, icon: Lucide, colors: Colors) -> Div {
         .child(selectable(label.to_uppercase()))
 }
 
-/// A page link at the top of the sidebar, hidden when its name doesn't have `query`.
-fn nav_row(
-    id: &'static str,
-    icon: Lucide,
-    label: &'static str,
-    on: bool,
-    query: &str,
-    colors: Colors,
-) -> Stateful<Div> {
-    // A row the filter hides is no tab stop either: gpui still registers a hidden element's focus.
-    let shown = label.to_lowercase().contains(query);
+/// A page link at the top of the sidebar.
+fn nav_row(id: &'static str, icon: Lucide, label: &'static str, on: bool, colors: Colors) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .when(!shown, Styled::hidden)
-        .when(shown, |d| d.control(Role::Link, label, colors.brass).aria_selected(on))
+        .control(Role::Link, label, colors.brass)
+        .aria_selected(on)
         .gap_2()
         .px_2()
         .py_1()
@@ -880,10 +886,179 @@ fn kind_row(
         })
 }
 
-/// The pages, favorites and types under the filter, scrolling together. A block, not a flex
-/// column: its rows stack the same, and a block's layout costs less on every frame (#1250).
-fn kinds_list(rows: Vec<AnyElement>) -> Stateful<Div> {
-    div().id("kinds").flex_1().min_h_0().overflow_y_scroll().px_2().pb_4().children(rows)
+/// The pages, favorites and types under the filter, scrolling together. Only the rows on
+/// screen are drawn (#1257), each in a column of its own: a section header's top margin
+/// counts in its height, as it did when they were all drawn in a block.
+fn rows_list(state: &ListState, mut row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static) -> List {
+    // The list keeps a bottom padding, not the sides': the rows take theirs.
+    list(state.clone(), move |ix, window, cx| v_flex().w_full().px_2().child(row(ix, window, cx)).into_any_element())
+        .flex_1()
+        .min_h_0()
+        .pb_4()
+}
+
+/// How far past the visible rows the list draws, so that scrolling shows them at once.
+const OVERDRAW: f32 = 120.;
+
+/// The pages at the top of the list, in order; the filter finds them by name.
+const PAGES: [&str; 8] = [
+    "Agents",
+    "Assistant",
+    "Problems",
+    "Timeline",
+    "Cluster overview",
+    "Workloads overview",
+    "Helm releases",
+    "Argo CD",
+];
+
+/// A row of the sidebar's list: what it is, not how it looks this frame (selected, starred,
+/// counted), so a row keeps its place, measured height and focus while those change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Row {
+    /// A page of [`PAGES`].
+    Page(usize),
+    SavedHeader,
+    /// A saved view, by its place among them.
+    SavedView(usize),
+    FavHeader,
+    /// A starred type, by its place among them.
+    FavKind(usize),
+    /// Another favorite, by its place among them.
+    FavObj(usize),
+    /// The filter finds no type.
+    NoMatch,
+    /// The section of the type `kinds[i]`, its first.
+    Section(usize),
+    /// "Custom", before the first custom type's group (`kinds[i]`) of a section with built-ins.
+    Custom(usize),
+    /// The API group of the custom type `kinds[i]`, its first.
+    Group(usize),
+    /// The type `kinds[i]`, `indent`ed under its group.
+    Kind {
+        i: usize,
+        indent: bool,
+    },
+}
+
+impl Row {
+    /// Tab stops at it: every row but the titles, and a section only while it folds (not
+    /// while searching).
+    fn stops(self, searching: bool) -> bool {
+        match self {
+            Self::SavedHeader | Self::FavHeader | Self::NoMatch | Self::Custom(_) => false,
+            Self::Section(_) => !searching,
+            _ => true,
+        }
+    }
+}
+
+/// What the rows are drawn with this frame.
+#[derive(Default)]
+struct Frame {
+    query: String,
+    selected: Option<String>,
+    stars: Stars,
+    colors: Colors,
+    /// How many types each section shows.
+    counts: HashMap<&'static str, usize>,
+    /// The sections folded.
+    folded: Vec<String>,
+    zoom: f32,
+}
+
+/// The sidebar's list: its rows and what the list measured of them.
+pub(super) struct Sidebar {
+    list: ListState,
+    rows: Vec<Row>,
+    frame: Frame,
+    /// What Tab moves to, by row: a row scrolled out of sight isn't drawn, so the window
+    /// doesn't know it.
+    focus: HashMap<Row, FocusHandle>,
+}
+
+impl Sidebar {
+    pub(super) fn new() -> Self {
+        let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
+        Self { list, rows: Vec::new(), frame: Frame::default(), focus: HashMap::new() }
+    }
+
+    /// This frame's rows: the list measures again only the ones that changed (all of them
+    /// when the zoom did).
+    fn show(&mut self, rows: Vec<Row>, frame: Frame, cx: &mut App) {
+        if frame.zoom != self.frame.zoom {
+            self.list.remeasure();
+        }
+        if rows != self.rows {
+            let listed: HashSet<Row> = rows.iter().copied().collect();
+            self.focus.retain(|r, _| listed.contains(r));
+            for r in &rows {
+                self.focus.entry(*r).or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
+            }
+            let (old, new) = changed(&self.rows, &rows);
+            // With their focus handles: the list keeps drawing a row with focus scrolled away.
+            self.list.splice_focusable(old, rows[new].iter().map(|r| self.focus.get(r).cloned()));
+            self.rows = rows;
+        }
+        self.frame = frame;
+    }
+
+    /// Tab or Shift-Tab, pressed in the list: true when it moved the focus to another row.
+    fn on_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
+        let m = k.modifiers;
+        k.key == "tab" && !(m.control || m.alt || m.platform || m.function) && self.tab(!m.shift, window, cx)
+    }
+
+    /// Tab (`forward`) or Shift-Tab from the row with focus: to the next row it stops at,
+    /// scrolled into sight. False when no row has focus, or it is the last one that way:
+    /// the window's own Tab goes on from there.
+    fn tab(&mut self, forward: bool, window: &mut Window, cx: &mut App) -> bool {
+        let focused = |r: &Row| self.focus.get(r).is_some_and(|h| h.is_focused(window));
+        let Some(at) = self.rows.iter().position(focused) else { return false };
+        let Some(next) = next_stop(&self.rows, at, forward, !self.frame.query.is_empty()) else { return false };
+        let Some(handle) = self.focus.get(&self.rows[next]) else { return false };
+        window.focus(handle, cx);
+        self.list.scroll_to_reveal_item(next);
+        true
+    }
+}
+
+/// Tab and Shift-Tab in the list of `view`'s sidebar go through every row, the ones scrolled
+/// out of sight too: they aren't drawn, so the window's own Tab doesn't know them. Before the
+/// window's key bindings, which would take Tab first.
+pub(super) fn tab_through<V: 'static>(
+    view: WeakEntity<V>,
+    sidebar: fn(&mut V) -> &mut Sidebar,
+    cx: &mut App,
+) -> Subscription {
+    cx.intercept_keystrokes(move |e, window, cx| {
+        let Some(view) = view.upgrade() else { return };
+        let moved = view.update(cx, |v, cx| {
+            let moved = sidebar(v).on_key(&e.keystroke, window, cx);
+            if moved {
+                cx.notify();
+            }
+            moved
+        });
+        if moved {
+            cx.stop_propagation();
+        }
+    })
+}
+
+/// The rows of `old` that changed, and those of `new` in their place: the rest is the same
+/// before and after.
+fn changed(old: &[Row], new: &[Row]) -> (Range<usize>, Range<usize>) {
+    let same = |(a, b): &(&Row, &Row)| a == b;
+    let prefix = old.iter().zip(new).take_while(same).count();
+    let suffix = old[prefix..].iter().rev().zip(new[prefix..].iter().rev()).take_while(same).count();
+    (prefix..old.len() - suffix, prefix..new.len() - suffix)
+}
+
+/// The row after (`forward`) or before `at` that Tab stops at.
+fn next_stop(rows: &[Row], at: usize, forward: bool, searching: bool) -> Option<usize> {
+    let stops = |i: &usize| rows[*i].stops(searching);
+    if forward { (at + 1..rows.len()).find(stops) } else { (0..at).rev().find(stops) }
 }
 
 /// An icon drawn at 12 px in `color`, as `Icon::new(name).size_3()` draws it, as a plain
@@ -960,28 +1135,27 @@ mod tests {
     use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
     // Not `gpui_kit::*`: its `test` macro would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
     use gpui_kit::{
-        AnyElement, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, Modifiers,
-        ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, TestAppContext,
+        AnyElement, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
+        KeyUpEvent, Keystroke, ListAlignment, ListState, Modifiers, ParentElement as _, Pixels, Render, ScrollDelta,
+        ScrollWheelEvent, StatefulInteractiveElement as _, Styled as _, Subscription, TestAppContext,
         VisualTestContext, Window, div, point, px, rgb, yellow,
     };
 
     use gpui_kit::prelude::FluentBuilder as _;
 
-    use super::{Colors, RowId, Stars, glyph, hovered_row, kind_row, kinds_list, section_header};
+    use super::{
+        Colors, Frame, OVERDRAW, Row, RowId, Sidebar, Stars, changed, glyph, hovered_row, kind_row, next_stop,
+        rows_list, section_header, tab_through,
+    };
     use crate::favorites::Favorites;
-
-    /// Rows as the sidebar lists them: a section's header (its top margin), then types (a
-    /// label beside a star), a second section; `block` in the sidebar's list, else in the
-    /// flex column it was before.
-    struct List {
-        block: bool,
-    }
 
     fn colors() -> Colors {
         let c: gpui_kit::Hsla = rgb(0x00dd_eeff).into();
         Colors { fits: 30, fg: c, muted: c, active_bg: c, brass: c }
     }
 
+    /// Rows as the sidebar lists them: a section's header (its top margin), then types (a
+    /// label beside a star), a second section.
     fn rows() -> Vec<AnyElement> {
         let row = |i: usize, label: &'static str| {
             h_flex()
@@ -1008,19 +1182,33 @@ mod tests {
         ]
     }
 
+    /// The rows of [`rows`] in the sidebar's list (`virtual`), else in the block that drew
+    /// them all before.
+    struct List {
+        state: Option<ListState>,
+    }
+
     impl Render for List {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let list = if self.block {
-                kinds_list(rows())
-            } else {
-                v_flex().id("kinds").flex_1().min_h_0().overflow_y_scroll().px_2().pb_4().children(rows())
+            let list = match &self.state {
+                Some(state) => rows_list(state, |ix, _, _| rows().swap_remove(ix)).into_any_element(),
+                None => div()
+                    .id("kinds")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pb_4()
+                    .children(rows())
+                    .into_any_element(),
             };
             v_flex().w(px(260.)).h(px(400.)).child(list)
         }
     }
 
-    fn drawn(cx: &mut TestAppContext, block: bool) -> Vec<Bounds<Pixels>> {
-        let (_, cx) = cx.add_window_view(|_, _| List { block });
+    fn drawn(cx: &mut TestAppContext, virtual_list: bool) -> Vec<Bounds<Pixels>> {
+        let state = virtual_list.then(|| ListState::new(rows().len(), ListAlignment::Top, px(OVERDRAW)));
+        let (_, cx) = cx.add_window_view(|_, _| List { state });
         cx.update(|window, cx| drop(window.draw(cx)));
         ["row-0", "row-1", "row-2", "row-3", "row-4"]
             .into_iter()
@@ -1029,15 +1217,152 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_types_list_lays_its_rows_out_as_the_flex_column_did(cx: &mut TestAppContext) {
+    fn the_list_lays_its_rows_out_as_the_block_did(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (block, column) = (drawn(cx, true), drawn(cx, false));
-        assert_eq!(block, column);
+        let (list, block) = (drawn(cx, true), drawn(cx, false));
+        assert_eq!(list, block);
         // And they stack: each row below the one before, the list's width.
-        for pair in block.windows(2) {
+        for pair in list.windows(2) {
             assert!(pair[1].top() >= pair[0].bottom(), "{pair:?}");
             assert_eq!(pair[0].size.width, pair[1].size.width);
         }
+    }
+
+    /// Many types, a short window: the sidebar's own list state and rows, each type a tab
+    /// stop with the handle the list gives it.
+    struct Long {
+        sidebar: Sidebar,
+        _tab: Subscription,
+    }
+
+    const LONG: usize = 60;
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let rows = (0..LONG).map(|i| Row::Kind { i, indent: false }).collect();
+            self.sidebar.show(rows, Frame::default(), cx);
+            let list = rows_list(
+                &self.sidebar.list,
+                cx.processor(|this, ix: usize, _, _| {
+                    let handle = this.sidebar.focus[&this.sidebar.rows[ix]].clone();
+                    div()
+                        .id(("kind", ix))
+                        .track_focus(&handle)
+                        .debug_selector(move || format!("row-{ix}"))
+                        .h(px(26.))
+                        .child(format!("type {ix}"))
+                        .into_any_element()
+                }),
+            );
+            v_flex().w(px(260.)).h(px(300.)).child(list)
+        }
+    }
+
+    fn long(cx: &mut TestAppContext) -> (Entity<Long>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let long = cx.new(|cx| Long {
+                sidebar: Sidebar::new(),
+                _tab: tab_through(cx.weak_entity(), |this: &mut Long| &mut this.sidebar, cx),
+            });
+            view = Some(long.clone());
+            gpui_kit::base::Root::new(long, window, cx)
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        (view.expect("the window was built"), cx)
+    }
+
+    fn drawn_rows(cx: &mut VisualTestContext) -> Vec<usize> {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        (0..LONG).filter(|i| cx.debug_bounds(format!("row-{i}").leak()).is_some()).collect()
+    }
+
+    /// Only the rows on screen (and a few past them) are drawn; scrolling draws the others.
+    #[gpui_kit::test]
+    fn only_the_rows_on_screen_are_drawn(cx: &mut TestAppContext) {
+        let (_, cx) = long(cx);
+        let shown = drawn_rows(cx);
+        assert_eq!(shown.first(), Some(&0));
+        assert!(shown.len() < 20, "{shown:?}");
+        let at = cx.debug_bounds("row-0").expect("drawn").center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        // A wheel turn at a time: the list measures the rows it scrolls past as it goes.
+        for _ in 0..20 {
+            cx.simulate_event(ScrollWheelEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
+                ..Default::default()
+            });
+            cx.update(|window, cx| drop(window.draw(cx)));
+        }
+        let shown = drawn_rows(cx);
+        assert_eq!(shown.last(), Some(&(LONG - 1)), "scrolled to the end");
+        assert!(!shown.contains(&0));
+    }
+
+    fn press(cx: &mut VisualTestContext, key: &str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.update(|window, cx| drop(window.draw(cx)));
+    }
+
+    fn focused(view: &Entity<Long>, cx: &mut VisualTestContext) -> Option<usize> {
+        cx.update(|window, cx| {
+            let s = &view.read(cx).sidebar;
+            s.rows.iter().position(|r| s.focus[r].is_focused(window))
+        })
+    }
+
+    /// Tab goes through every row, the ones out of sight too, and scrolls the one it reaches
+    /// into sight; Shift-Tab goes back.
+    #[gpui_kit::test]
+    fn tab_reaches_every_row(cx: &mut TestAppContext) {
+        let (view, cx) = long(cx);
+        cx.update(|window, cx| {
+            let first = view.read(cx).sidebar.focus[&Row::Kind { i: 0, indent: false }].clone();
+            window.focus(&first, cx);
+        });
+        for i in 1..LONG {
+            press(cx, "tab");
+            assert_eq!(focused(&view, cx), Some(i));
+            let row = cx.debug_bounds(format!("row-{i}").leak()).unwrap_or_else(|| panic!("row {i} is drawn"));
+            assert!(row.bottom() <= px(300.), "row {i} is in sight: {row:?}");
+        }
+        press(cx, "shift-tab");
+        assert_eq!(focused(&view, cx), Some(LONG - 2));
+    }
+
+    // The rows that changed, and those in their place: the others are kept, so splicing the
+    // first into the second gives the new rows.
+    proptest::proptest! {
+        #[test]
+        fn changed_rows_splice_old_into_new(
+            old in proptest::collection::vec(0..6usize, 0..20),
+            new in proptest::collection::vec(0..6usize, 0..20),
+        ) {
+            let rows = |v: &[usize]| v.iter().map(|&i| Row::Page(i)).collect::<Vec<_>>();
+            let (old, new) = (rows(&old), rows(&new));
+            let (o, n) = changed(&old, &new);
+            let mut spliced = old.clone();
+            spliced.splice(o.clone(), new[n.clone()].iter().copied());
+            proptest::prop_assert_eq!(&spliced, &new);
+            proptest::prop_assert_eq!(o.start, n.start);
+            proptest::prop_assert_eq!(old.len() - o.end, new.len() - n.end);
+        }
+    }
+
+    /// Tab skips the titles, and a section while searching (it doesn't fold then).
+    #[test]
+    fn tab_stops_at_rows_not_titles() {
+        let rows = [Row::Page(0), Row::FavHeader, Row::FavKind(0), Row::Section(0), Row::Custom(1), Row::Group(1)];
+        assert_eq!(next_stop(&rows, 0, true, false), Some(2));
+        assert_eq!(next_stop(&rows, 2, true, false), Some(3));
+        assert_eq!(next_stop(&rows, 2, true, true), Some(5));
+        assert_eq!(next_stop(&rows, 5, true, false), None);
+        assert_eq!(next_stop(&rows, 5, false, true), Some(2));
+        assert_eq!(next_stop(&rows, 0, false, false), None);
     }
 
     struct StarIcons {
