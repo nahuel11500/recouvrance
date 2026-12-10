@@ -1,5 +1,6 @@
 //! How full volumes are: a PVC's own use from the kubelet of a node that mounts it (the PVC
-//! page), and the PVCs filling up from the cluster's Prometheus (the Problems scan).
+//! page), their use over time from the cluster's Prometheus (the Usage charts of a pod, a PVC
+//! and a StatefulSet), and the PVCs filling up (the Problems scan).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -214,6 +215,161 @@ async fn ask(context: &str, client: Client) -> Volumes {
     }
 }
 
+/// A claim a page charts, by cluster, namespace and name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ClaimKey {
+    pub context: String,
+    pub namespace: String,
+    pub claim: String,
+}
+
+/// Where the charts' history came from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum History {
+    /// Prometheus answered (a claim it has no series for reports nothing to it).
+    Read,
+    /// No Prometheus on the cluster (or metrics off): only the kubelet's value now.
+    Missing,
+    /// Prometheus was found but did not answer.
+    Failed(String),
+}
+
+/// A claim's use, for its chart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClaimUse {
+    /// Bytes used over the range, from Prometheus (empty without).
+    pub used: crate::prom::Series,
+    /// Its use now, from the kubelet of the page's node (a pod's, or one mounting the PVC).
+    pub live: Option<Usage>,
+    /// Whether the size it reports is its limit (`volume_usage::limit`).
+    pub limit: recouvrance_core::volume_usage::Limit,
+    /// Why the claim itself couldn't be read ("forbidden", "failed: …").
+    pub error: Option<String>,
+}
+
+/// The claims a page charts, read for one range.
+#[derive(Clone, Debug)]
+pub struct Charts {
+    pub minutes: i64,
+    pub history: History,
+    pub claims: BTreeMap<ClaimKey, ClaimUse>,
+    /// The claims as read, by name, and when: the next reads reuse them a while.
+    pub objects: Arc<HashMap<String, Value>>,
+    pub objects_at: Instant,
+}
+
+impl Charts {
+    /// A claim's use, by namespace and name: a page reads one cluster's.
+    pub fn of(&self, namespace: &str, claim: &str) -> Option<&ClaimUse> {
+        self.claims.iter().find(|(k, _)| k.namespace == namespace && k.claim == claim).map(|(_, u)| u)
+    }
+}
+
+/// The claims are read again after this long: their size changes only when one is expanded.
+pub const CLAIMS_FRESH: Duration = Duration::from_secs(60);
+
+/// A StatefulSet's chart draws at most this many replicas' claims, the first by ordinal.
+pub const MAX_REPLICAS: usize = 12;
+
+/// The namespace and claims a page charts: a pod's (with its ephemeral volumes), a PVC itself,
+/// or each replica's claim of a StatefulSet's templates. None for any other page, or without any.
+pub fn charted(kind: &crate::k8s::Kind, obj: &Value, pods: &[Value]) -> Option<(String, Vec<String>)> {
+    use recouvrance_core::volume_usage::{pod_claims, replica_claims};
+    let ns = obj.pointer("/metadata/namespace").and_then(Value::as_str)?.to_string();
+    let claims: Vec<String> = if kind.is("", "Pod") {
+        pod_claims(obj).into_iter().map(|m| m.claim).collect()
+    } else if kind.is("", "PersistentVolumeClaim") {
+        vec![obj.pointer("/metadata/name").and_then(Value::as_str)?.to_string()]
+    } else if kind.is("apps", "StatefulSet") {
+        replica_claims(obj, pods)
+            .into_iter()
+            .flat_map(|(_, replicas)| replicas.into_iter().take(MAX_REPLICAS).map(|r| r.claim))
+            .collect()
+    } else {
+        return None;
+    };
+    (!claims.is_empty()).then_some((ns, claims))
+}
+
+/// What a page's charts read: its claims of a namespace, those already read (`Charts::objects`,
+/// or the PVC page's own), and the kubelet stats it holds.
+pub struct ChartsRead {
+    pub context: String,
+    pub namespace: String,
+    pub claims: Vec<String>,
+    pub known: Arc<HashMap<String, Value>>,
+    /// When `known` were read (None: never).
+    pub known_at: Option<Instant>,
+    pub stats: Option<Arc<Value>>,
+    pub minutes: i64,
+}
+
+/// The claims' use over the last `minutes`: two range queries to Prometheus for all of them,
+/// the claims not known yet read one by one (one failing leaves the others), and the kubelet's
+/// value now. A claim Prometheus has no series for still gets its kubelet value.
+pub async fn charts(client: Client, read: ChartsRead) -> Charts {
+    use recouvrance_core::volume_usage::{limit, measured, queries};
+    let ChartsRead { context, namespace, claims, known, known_at, stats, minutes } = read;
+    let history = async {
+        let Ok(Some(target)) = crate::prom::target(&context, client.clone()).await else {
+            return (History::Missing, BTreeMap::new());
+        };
+        let step = (minutes * 60 / 120).max(15);
+        let (used_q, size_q) = queries(&namespace, &claims);
+        let label = "persistentvolumeclaim";
+        let used = crate::prom::range_by(client.clone(), target.clone(), used_q, minutes, step, label);
+        let size = crate::prom::range_by(client.clone(), target, size_q, minutes, step, label);
+        match futures::join!(used, size) {
+            (Ok(used), Ok(size)) => (History::Read, measured(&claims, &used, &size)),
+            (Err(e), _) | (_, Err(e)) if crate::alerts::unsupported(&e) => (History::Missing, BTreeMap::new()),
+            (Err(e), _) | (_, Err(e)) => (History::Failed(crate::k8s::lists::load_error(&e)), BTreeMap::new()),
+        }
+    };
+    let fresh = known_at.is_some_and(|at| at.elapsed() < CLAIMS_FRESH);
+    let objects = futures::future::join_all(claims.iter().map(|c| {
+        let (client, ns, c) = (client.clone(), namespace.clone(), c.clone());
+        let kept = known.get(&c).filter(|_| fresh).cloned();
+        async move {
+            let read = match kept {
+                Some(v) => Ok(v),
+                None => read_claim(client, ns, c.clone()).await.map_err(|e| crate::k8s::lists::load_error(&e)),
+            };
+            (c, read)
+        }
+    }));
+    let ((history, mut measured), objects) = futures::join!(history, objects);
+    let mut kept = HashMap::new();
+    let mut out = BTreeMap::new();
+    for (claim, object) in objects {
+        let live = stats.as_deref().and_then(|s| of_claim(s, &namespace, &claim));
+        let m = measured.remove(&claim).unwrap_or_default();
+        // The kubelet's size is the newest; Prometheus' last one when the kubelet wasn't read.
+        let reported = live.map(|u| u.capacity).filter(|c| *c > 0.0).or(m.reported);
+        let (obj, error) = match object {
+            Ok(v) => (Some(v), None),
+            Err(e) => (None, Some(e)),
+        };
+        let use_ = ClaimUse { used: m.used, live, limit: limit(reported, obj.as_ref()), error };
+        if let Some(v) = obj {
+            kept.insert(claim.clone(), v);
+        }
+        out.insert(ClaimKey { context: context.clone(), namespace: namespace.clone(), claim }, use_);
+    }
+    // Those kept keep their age: all are read again once it is up.
+    let objects_at = known_at.filter(|_| fresh).unwrap_or_else(Instant::now);
+    Charts { minutes, history, claims: out, objects: Arc::new(kept), objects_at }
+}
+
+/// One claim, as JSON.
+async fn read_claim(client: Client, ns: String, name: String) -> anyhow::Result<Value> {
+    use k8s_openapi::api::core::v1::PersistentVolumeClaim;
+    crate::k8s::run(async move {
+        let api: kube::Api<PersistentVolumeClaim> = kube::Api::namespaced(client, &ns);
+        Ok(serde_json::to_value(api.get(&name).await?)?)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -272,6 +428,27 @@ mod tests {
         assert_eq!(of_claim(&stats, "a", "raw"), None);
         let empty = Usage { used: 0.0, capacity: 0.0, available: 0.0, inodes: Some((0.0, 0.0)) };
         assert_eq!((empty.bytes_ratio(), empty.inodes_ratio()), (None, None));
+    }
+
+    #[test]
+    fn a_page_charts_its_pods_claims_its_own_or_its_replicas() {
+        use crate::k8s::Kind;
+        let pod = json!({"metadata": {"name": "db-0", "namespace": "a"}, "spec": {"volumes": [
+            {"name": "data", "persistentVolumeClaim": {"claimName": "data-db-0"}},
+            {"name": "scratch", "ephemeral": {"volumeClaimTemplate": {}}},
+        ]}});
+        let pods = [pod.clone()];
+        let charted_by = |group: &str, kind: &str, obj: &Value| charted(&Kind::fake(group, kind), obj, &pods);
+        assert_eq!(charted_by("", "Pod", &pod), Some(("a".into(), vec!["data-db-0".into(), "db-0-scratch".into()])));
+        let pvc = json!({"metadata": {"name": "data-db-0", "namespace": "a"}});
+        assert_eq!(charted_by("", "PersistentVolumeClaim", &pvc), Some(("a".into(), vec!["data-db-0".into()])));
+        let sts = json!({"metadata": {"name": "db", "namespace": "a"},
+                         "spec": {"volumeClaimTemplates": [{"metadata": {"name": "data"}}]}});
+        assert_eq!(charted_by("apps", "StatefulSet", &sts), Some(("a".into(), vec!["data-db-0".into()])));
+        // Nothing mounted, or another kind: no read.
+        let bare = json!({"metadata": {"name": "p", "namespace": "a"}, "spec": {}});
+        assert_eq!(charted_by("", "Pod", &bare), None);
+        assert_eq!(charted_by("apps", "Deployment", &sts), None);
     }
 
     #[test]

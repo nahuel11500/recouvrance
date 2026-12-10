@@ -244,6 +244,8 @@ pub struct DetailPanel {
     /// The alert whose rule is shown on the overview (read on a click), and its read.
     alert_rule: crate::overview::AlertRule,
     alert_rule_load: crate::latest::Latest,
+    /// The use of the claims the page charts (`load_volumes`): the latest read wins.
+    volume_load: crate::latest::Latest,
     /// Inline editor of a ConfigMap's or Secret's values.
     data_editor: Option<Entity<crate::ui::data_edit::DataEditor>>,
     /// Show metadata.managedFields in the YAML (hidden by default).
@@ -516,6 +518,7 @@ impl DetailPanel {
             argo_resources: Default::default(),
             alert_rule: Default::default(),
             alert_rule_load: Default::default(),
+            volume_load: Default::default(),
             data_editor: None,
             show_managed: false,
             field_docs: None,
@@ -736,7 +739,52 @@ impl DetailPanel {
             });
         });
         self.keep_task(task);
+        self.load_volumes(cx);
         cx.notify();
+    }
+
+    /// Read the use of the claims the page charts (a pod's, a PVC's, a StatefulSet's replicas')
+    /// over the charts' range, replacing (and cancelling) the read running. Called on each turn
+    /// of the related reads, while the page is shown, and when the range changes.
+    fn load_volumes(&mut self, cx: &mut Context<Self>) {
+        let wanted = self
+            .object
+            .as_ref()
+            .filter(|_| !self.deleted)
+            .and_then(|obj| crate::volumes::charted(&self.obj.kind, obj, &self.related.pods));
+        let Some((namespace, claims)) = wanted else {
+            self.volume_load.cancel();
+            self.related.volumes = None;
+            return;
+        };
+        let (mut known, mut known_at) = match &self.related.volumes {
+            Some(c) => (c.objects.clone(), Some(c.objects_at)),
+            None => (Default::default(), None),
+        };
+        // A PVC's page holds the claim itself, as its watch last saw it.
+        if self.obj.kind.is("", "PersistentVolumeClaim")
+            && let Some(obj) = &self.object
+        {
+            known = Arc::new(std::collections::HashMap::from([(claims[0].clone(), obj.clone())]));
+            known_at = Some(std::time::Instant::now());
+        }
+        let read = crate::volumes::ChartsRead {
+            context: self.context.clone(),
+            namespace,
+            claims,
+            known,
+            known_at,
+            stats: self.related.node_stats.clone(),
+            minutes: self.history_minutes,
+        };
+        let work = crate::volumes::charts(self.client.clone(), read);
+        self.volume_load.spawn(cx, work, |this, charts, cx| {
+            // The range changed meanwhile: its own read fills the charts.
+            if this.history_minutes == charts.minutes {
+                this.related.volumes = Some(charts);
+                cx.notify();
+            }
+        });
     }
 
     /// Show the rule of the alert with these labels and a chart of it, or hide it when it is
@@ -1200,6 +1248,8 @@ impl DetailPanel {
                     cx.background_executor().spawn(async move { drop(old) }).detach();
                     // The pods' rows, with their new usage.
                     this.reindex_pods(cx);
+                    // The claims' use, with the kubelet's new stats.
+                    this.load_volumes(cx);
                     if again {
                         // What the Map draws from the page changed with what it links to.
                         this.map_page_read(cx);

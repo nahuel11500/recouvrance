@@ -18,6 +18,7 @@ pub mod quantity;
 pub mod settings;
 pub mod shell;
 pub mod status;
+pub mod volume_usage;
 pub mod yaml;
 
 /// A fresh directory for a test.
