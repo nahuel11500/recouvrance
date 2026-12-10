@@ -104,7 +104,11 @@
   StorageClass and pods; an Ingress's or HTTPRoute's Services with the pods behind them, TLS
   Secrets, class or Gateways; an HPA's or VPA's target; a binding's role and ServiceAccounts; a
   node's pods (counted as `kubectl describe node` does, without the finished ones, which are
-  folded under the table). An operator's custom resource also shows the operator's other resources naming it
+  folded under the table) and its volumes: the PVCs its pods mount (ephemeral ones too) with their
+  PV, the PVs pinned to it by their node affinity (local volumes, TopoLVM, any CSI topology key,
+  matched against its name and labels; a zone's volume, which other nodes reach too, isn't) with
+  their claim, and the PVs its VolumeAttachments attach, each shown once (the PVs, attachments
+  and nodes are read cluster-wide, lean, from the API server's cache, when the tab opens). An operator's custom resource also shows the operator's other resources naming it
   in their spec (a CloudNativePG Cluster's Backups, ScheduledBackups, Poolers and Databases by
   known rules; a generic rule for `cluster`, `clusterName` and `…Ref` fields, where the field
   says the kind: `clusterRef` a `…Cluster`, `issuerRef` an Issuer, a written `kind` first) and,

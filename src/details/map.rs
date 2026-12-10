@@ -185,8 +185,11 @@ impl DetailPanel {
             col = col.child(div().pt_4().text_sm().text_color(muted).child(selectable(said)));
             let looked = self.map.lists.as_ref().map(|l| l.read.join(", ")).filter(|r| !r.is_empty());
             col = col.when_some(looked, |d, read| {
-                let ns = self.obj.namespace.clone().unwrap_or_default();
-                d.child(note(format!("Looked through the {read} of namespace {ns}."), muted))
+                let said = match &self.obj.namespace {
+                    Some(ns) => format!("Looked through the {read} of namespace {ns}."),
+                    None => format!("Looked through the cluster's {read}."),
+                };
+                d.child(note(said, muted))
             });
         }
         v_flex().id("map").size_full().overflow_y_scroll().px_2().pb_8().child(col).into_any_element()
