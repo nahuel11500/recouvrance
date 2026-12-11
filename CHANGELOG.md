@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.1](https://github.com/nahuel11500/recouvrance/compare/v0.19.0...v0.19.1) - 2026-12-11
+
+### Fixed
+
+- *(argo)* An environment's page takes the list's verdict over all its Applications (#1272)
+
 ## [0.19.0](https://github.com/nahuel11500/recouvrance/compare/v0.18.0...v0.19.0) - 2026-12-11
 
 ### Added
