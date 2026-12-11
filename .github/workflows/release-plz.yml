@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
       # cargo publish builds the crate to verify it.
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_DEPS
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-01
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-10-01
         with:
           toolchain: stable
       # First publish: the crate does not exist yet, so trusted publishing cannot work; a token
@@ -91,7 +91,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-01
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-10-01
         with:
           toolchain: stable
       - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
