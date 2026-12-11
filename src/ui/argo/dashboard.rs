@@ -1155,8 +1155,8 @@ impl ArgoView {
             .map(|at| {
                 let tab = tabs[at];
                 let name = match &d.example {
-                    Some(t) => t.get(tab).map(|(n, _)| n.clone()).unwrap_or_default(),
-                    None => d.members.get(tab).map(|k| k.2.clone()).unwrap_or_default(),
+                    Some(t) => t.get(tab).map_or_default(|(n, _)| n.clone()),
+                    None => d.members.get(tab).map_or_default(|k| k.2.clone()),
                 };
                 let several = d.example.as_ref().map_or(d.members.len(), Vec::len) > 1;
                 let m = v.members[at];
