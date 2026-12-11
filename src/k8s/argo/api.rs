@@ -796,32 +796,34 @@ fn put(out: &mut Value, path: &[&str], v: Value) {
     at[*last] = v;
 }
 
+/// The fields `lean` keeps as they are.
+const KEPT: [&str; 20] = [
+    "/metadata/name",
+    "/metadata/uid",
+    "/metadata/namespace",
+    "/metadata/creationTimestamp",
+    "/metadata/labels",
+    "/metadata/deletionTimestamp",
+    "/metadata/resourceVersion",
+    "/spec/project",
+    "/spec/destination",
+    "/spec/syncPolicy",
+    "/status/sync/status",
+    "/status/sync/revision",
+    "/status/sync/revisions",
+    "/status/health/status",
+    "/status/health/message",
+    "/status/operationState/phase",
+    "/status/operationState/message",
+    "/status/operationState/startedAt",
+    "/status/operationState/finishedAt",
+    "/status/resourceHealthSource",
+];
+
 /// What is kept of an Application: what the page reads, whatever the server sent (it may
 /// ignore `fields`). Memory stays small however many there are: no resources, no
 /// manifests, the history's last deployments without their sources.
 pub fn lean(app: &Value) -> Value {
-    const KEPT: [&str; 20] = [
-        "/metadata/name",
-        "/metadata/uid",
-        "/metadata/namespace",
-        "/metadata/creationTimestamp",
-        "/metadata/labels",
-        "/metadata/deletionTimestamp",
-        "/metadata/resourceVersion",
-        "/spec/project",
-        "/spec/destination",
-        "/spec/syncPolicy",
-        "/status/sync/status",
-        "/status/sync/revision",
-        "/status/sync/revisions",
-        "/status/health/status",
-        "/status/health/message",
-        "/status/operationState/phase",
-        "/status/operationState/message",
-        "/status/operationState/startedAt",
-        "/status/operationState/finishedAt",
-        "/status/resourceHealthSource",
-    ];
     let mut out = json!({});
     for p in KEPT {
         if let Some(v) = app.pointer(p).filter(|v| !v.is_null()) {
@@ -1008,23 +1010,57 @@ pub type Apps = HashMap<(String, String), Arc<ApiApp>>;
 
 /// Apply an event: an Application added or changed replaces what was kept of it whole (a
 /// field it no longer has, such as a finished operation, is gone), unless it is older than
-/// what is kept; one deleted is gone.
-pub(super) fn apply(apps: &mut Apps, event: Event) {
+/// what is kept; one deleted is gone. Whether it is news: what is kept of the Applications
+/// changed, besides a resourceVersion. Argo CD's controller reconciles each Application every
+/// few minutes and the stream sends it again for that, with only fields that aren't kept
+/// (`reconciledAt`, its resources) and its resourceVersion moved: the newer version is kept,
+/// but the pages aren't woken to work out the same rows again (#1270).
+pub(super) fn apply(apps: &mut Apps, event: Event) -> bool {
     match event {
         Event::Upsert(app) => {
             let key = app.key();
-            let older = match (apps.get(&key).and_then(|a| a.resource_version()), app.resource_version()) {
+            let kept = apps.get(&key);
+            let older = match (kept.and_then(|a| a.resource_version()), app.resource_version()) {
                 (Some(kept), Some(new)) => new < kept,
                 _ => false,
             };
-            if !older {
-                apps.insert(key, Arc::new(*app));
+            if older {
+                return false;
             }
+            let news = kept.is_none_or(|k| !same_but_version(&k.value, &app.value));
+            apps.insert(key, Arc::new(*app));
+            news
         }
-        Event::Deleted { namespace, name } => {
-            apps.remove(&(namespace, name));
-        }
+        Event::Deleted { namespace, name } => apps.remove(&(namespace, name)).is_some(),
     }
+}
+
+/// Apply the stream's events in their order (`apply`): whether any of them is news.
+fn apply_all(apps: &mut Apps, events: Vec<Event>) -> bool {
+    // Every event is applied: no `any`, which would stop at the first news.
+    let mut news = false;
+    for event in events {
+        news |= apply(apps, event);
+    }
+    news
+}
+
+/// Whether two kept Applications (`lean`) are the same but for their resourceVersion.
+fn same_but_version(a: &Value, b: &Value) -> bool {
+    /// The fields of `o` but `skip`.
+    fn but<'a>(o: &'a Map<String, Value>, skip: &'a str) -> impl Iterator<Item = (&'a String, &'a Value)> {
+        o.iter().filter(move |(k, _)| *k != skip)
+    }
+    /// Whether `a` and `b` have the same fields but `skip`.
+    fn same(a: &Map<String, Value>, b: &Map<String, Value>, skip: &str) -> bool {
+        but(a, skip).count() == but(b, skip).count() && but(a, skip).all(|(k, v)| b.get(k) == Some(v))
+    }
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return a == b };
+    let meta = match (a.get("metadata"), b.get("metadata")) {
+        (Some(Value::Object(m)), Some(Value::Object(n))) => same(m, n, "resourceVersion"),
+        (m, n) => m == n,
+    };
+    meta && same(a, b, "metadata")
 }
 
 // MARK: Feeds
@@ -1093,8 +1129,9 @@ pub fn changes() -> u64 {
     *CHANGES.borrow()
 }
 
-/// Wakes whenever any feed changes, the moment it does: a page shows a feed's news without
-/// waiting for a poll.
+/// Wakes whenever any feed has news, the moment it does: a page shows it without waiting for
+/// a poll. A reconcile alone (a newer resourceVersion of the same Application) isn't news
+/// (`apply`).
 pub fn on_change() -> tokio::sync::watch::Receiver<u64> {
     CHANGES.subscribe()
 }
@@ -1344,9 +1381,7 @@ async fn feed(endpoint: Endpoint, state: Arc<Mutex<FeedState>>, cell: TokenCell)
 /// order: those older than what the list has are left (`apply`), a deletion removes.
 pub(super) fn settle(listed: Apps, sent: Vec<Event>) -> Apps {
     let mut apps = listed;
-    for event in sent {
-        apply(&mut apps, event);
-    }
+    apply_all(&mut apps, sent);
     apps
 }
 
@@ -1438,12 +1473,10 @@ async fn follow(conn: &Conn, state: &Arc<Mutex<FeedState>>, cell: &TokenCell) ->
     loop {
         match rx.recv().await {
             Some(Ok(events)) => {
-                let mut s = lock(state);
-                for event in events {
-                    apply(&mut s.apps, event);
+                let news = apply_all(&mut lock(state).apps, events);
+                if news {
+                    changed();
                 }
-                drop(s);
-                changed();
             }
             Some(Err(ended)) => return ended,
             None => return Ended::Routine,
@@ -2060,7 +2093,8 @@ async fn agent_act_on(
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Event, Sse, apply, build, endpoints_from, lean, list_path, parse_event, request, settle, stream_path,
+        Action, Event, KEPT, Sse, apply, apply_all, build, endpoints_from, lean, list_path, parse_event, put, request,
+        settle, stream_path,
     };
     use crate::k8s::argo::diagnosis::Res;
     use crate::k8s::argo::ops::SyncRequest;
@@ -2439,6 +2473,79 @@ users:
                 .is_err_and(|e| e.contains("permission denied"))
         );
         assert!(parse_event("not json").is_err());
+    }
+
+    /// Argo CD's controller reconciles each Application every few minutes, and the stream
+    /// sends it again for that: its resourceVersion and fields that aren't kept moved. That
+    /// is kept (a late older event is still left) but is no news, however many come; a
+    /// change of anything kept is (#1270).
+    #[test]
+    fn only_a_change_of_what_is_kept_is_news() {
+        let key = ("argocd".to_string(), "web".to_string());
+        let upsert = |a: Value| Event::Upsert(Box::new(super::ApiApp::of(&a)));
+        // A reconcile: what isn't kept moves with the version.
+        let reconciled = |rv: u64| {
+            let mut a = app("web", &rv.to_string(), json!({}));
+            a["status"]["reconciledAt"] = json!(format!("2025-01-01T00:00:{:02}Z", rv % 60));
+            a["status"]["observedAt"] = a["status"]["reconciledAt"].clone();
+            a["status"]["resources"] = json!([{"kind": "Deployment", "name": "web", "status": "Synced"}]);
+            a["metadata"]["managedFields"] = json!([{"time": rv}]);
+            a
+        };
+        let mut apps = HashMap::new();
+        assert!(apply(&mut apps, upsert(app("web", "1", json!({})))), "a new Application is news");
+        // A burst of them, one by one or in one read.
+        for rv in 2..20 {
+            assert!(!apply(&mut apps, upsert(reconciled(rv))), "reconcile {rv} was news");
+        }
+        assert!(!apply_all(&mut apps, (20..60).map(|rv| upsert(reconciled(rv))).collect()), "a burst was news");
+        let version = |apps: &super::Apps| apps[&key].value.pointer("/metadata/resourceVersion").cloned();
+        assert_eq!(version(&apps), Some(json!("59")), "the newer version is kept");
+        assert!(!apply(&mut apps, upsert(app("web", "3", json!({"operation": {}})))), "an older one is left");
+        assert_eq!(version(&apps), Some(json!("59")));
+        // One change among them is news.
+        let mut events: Vec<Event> = (60..70).map(|rv| upsert(reconciled(rv))).collect();
+        let mut degraded = reconciled(70);
+        degraded["status"]["health"]["status"] = json!("Degraded");
+        events.push(upsert(degraded));
+        assert!(apply_all(&mut apps, events));
+        assert_eq!(apps[&key].summary.health, "Degraded");
+        // Every field kept, changed alone, is news; and so are the fields kept in part: an
+        // operation, conditions, history, images, links, the tracking id.
+        let parts: [(Vec<&str>, Value); 6] = [
+            (vec!["operation"], json!({"sync": {}})),
+            (vec!["status", "conditions"], json!([{"type": "SyncError", "message": "boom"}])),
+            (vec!["status", "history"], json!([{"id": 1, "revision": "abc"}])),
+            (vec!["status", "summary", "images"], json!(["web:2"])),
+            (vec!["status", "summary", "externalURLs"], json!(["https://web.example"])),
+            (
+                vec!["metadata", "annotations", crate::k8s::argo::TRACKING_ID],
+                json!("argocd_web:apps/Deployment:shop/web"),
+            ),
+        ];
+        assert!(apply(&mut apps, upsert(reconciled(99))), "healthy again was no news");
+        let kept = KEPT
+            .iter()
+            .filter(|p| !p.ends_with("/resourceVersion"))
+            .map(|p| (p[1..].split('/').collect(), Value::Null));
+        let mut rv = 100;
+        for (field, value) in kept.chain(parts) {
+            rv += 1;
+            let mut changed = reconciled(rv);
+            let value = if value.is_null() { json!(format!("changed {rv}")) } else { value };
+            put(&mut changed, &field, value);
+            assert!(apply(&mut apps, upsert(changed)), "{field:?} changed alone was no news");
+            // Back to the plain one, for the next field. A new name or namespace was another
+            // Application: this one, left as it was, is no news.
+            let another = matches!(field[..], ["metadata", "name" | "namespace"]);
+            apps.retain(|k, _| *k == key);
+            rv += 1;
+            assert_eq!(apply(&mut apps, upsert(reconciled(rv))), !another, "{field:?} changed back");
+        }
+        // A deletion is news, once.
+        let gone = || Event::Deleted { namespace: "argocd".into(), name: "web".into() };
+        assert!(apply(&mut apps, gone()));
+        assert!(!apply(&mut apps, gone()));
     }
 
     #[test]
@@ -2911,5 +3018,57 @@ mod write_tests {
         assert!(!no_such_app(&f(Some(403), "permission denied")));
         assert!(!no_such_app(&f(Some(500), "not found")));
         assert!(!no_such_app(&f(None, "not found")));
+    }
+
+    /// A feed against the server: its first list wakes the pages at once; then Argo CD's
+    /// reconciles, however many, reach what is kept, and a change the list shows after them
+    /// wakes the pages the moment it comes (#1270).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_feed_wakes_its_pages_for_its_list_and_its_news() {
+        /// Woken by the feeds' news until `done`, within a few seconds.
+        async fn woken_until(
+            state: &Mutex<FeedState>,
+            news: &mut tokio::sync::watch::Receiver<u64>,
+            done: impl Fn(&FeedState) -> bool,
+        ) -> bool {
+            let wait = async {
+                while !done(&lock(state)) {
+                    news.changed().await.expect("the feeds' news never closes");
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), wait).await.is_ok()
+        }
+        let (fake, conn, _task) = serve(app()).await;
+        let state = Arc::new(Mutex::new(FeedState::default()));
+        let cell: TokenCell = Arc::new(Mutex::new(Some(conn.token.clone())));
+        let mut news = on_change();
+        let _feed = crate::k8s::spawn_guarded({
+            let state = state.clone();
+            async move {
+                follow(&conn, &state, &cell).await;
+            }
+        });
+        assert!(woken_until(&state, &mut news, |s| s.listed && s.live).await, "the first list woke no page");
+        let rv = |s: &FeedState| s.apps.values().next().and_then(|a| a.resource_version());
+        let last = rv(&lock(&state)).unwrap() + 30;
+        for i in 0..30 {
+            fake.set("web", &json!({"status": {"reconciledAt": format!("2025-01-03T00:00:{i:02}Z")}}));
+        }
+        // The reconciles wake no page: the last one is waited for by looking.
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while rv(&lock(&state)) != Some(last) {
+            let now = rv(&lock(&state));
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the reconciles never reached the feed: {now:?}, not {last}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(lock(&state).apps.values().next().unwrap().summary.health, "Healthy");
+        news.mark_unchanged();
+        fake.set("web", &json!({"status": {"health": {"status": "Degraded"}}}));
+        let degraded = |s: &FeedState| s.apps.values().any(|a| a.summary.health == "Degraded");
+        assert!(woken_until(&state, &mut news, degraded).await, "a change the list shows woke no page");
     }
 }
