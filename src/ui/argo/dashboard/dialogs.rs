@@ -870,7 +870,11 @@ impl ArgoView {
         let p = &c.problems;
         let muted = cx.theme().muted_foreground;
         if p.rows.is_empty() {
-            return div().text_sm().text_color(muted).child(selectable("Nothing wrong.")).into_any_element();
+            return div()
+                .text_sm()
+                .text_color(muted)
+                .child(selectable("No pod or resource in trouble."))
+                .into_any_element();
         }
         let broken = p.rows.iter().filter(|r| r.tone == Tone::Bad).count();
         let tabs = [

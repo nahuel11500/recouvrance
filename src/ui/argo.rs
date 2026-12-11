@@ -235,7 +235,7 @@ impl Rows {
     fn set_tree_verdicts(&mut self, bad: &HashSet<Key>) {
         let apps = &self.fleet.apps;
         for env in &mut self.envs {
-            env.state.tree_degraded = env.members.iter().any(|(i, _)| bad.contains(&key(&apps[*i])));
+            env.judge(apps, |a| bad.contains(&key(a)));
         }
         self.counts = counts(&self.envs, self.now);
     }
@@ -1316,7 +1316,14 @@ impl ArgoView {
                 name_box(h_flex(), name_cell(indent))
                     .gap_1p5()
                     .overflow_hidden()
-                    .child(div().size(px(7.)).flex_none().rounded_full().bg(argo::attention(app).color(cx)))
+                    .child(
+                        div().size(px(7.)).flex_none().rounded_full().bg(envs::MemberVerdict::of(
+                            app,
+                            self.tree_bad.contains(&k),
+                        )
+                        .tone
+                        .color(cx)),
+                    )
                     .child(name_text(("argo-app-name", i), label, theme.blue))
                     .child(star),
             )
