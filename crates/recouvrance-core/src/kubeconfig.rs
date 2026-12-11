@@ -145,9 +145,10 @@ pub fn unquoted(e: kube::config::KubeconfigError) -> String {
 /// Where a kubeconfig failed to parse, and why in words of our own (#860). serde-saphyr's error
 /// shows the lines around the error, and its message can quote a value, a key or a tag
 /// (`invalid type: string "…"`), the parser's a character: there a token, a client key, a
-/// password or a login command's arguments can be. Only the line and column are kept.
-pub fn parse_failure(e: &serde_saphyr::Error) -> String {
-    use serde_saphyr::Error as E;
+/// password or a login command's arguments can be. Only the line and column are kept. The
+/// error is of the serde-saphyr kube parses with, which may not be ours (`serde_saphyr_kube`).
+pub fn parse_failure(e: &serde_saphyr_kube::Error) -> String {
+    use serde_saphyr_kube::Error as E;
     // An alias fails as what it stands for.
     let mut inner = e.without_snippet();
     while let E::AliasError { error, .. } = inner {

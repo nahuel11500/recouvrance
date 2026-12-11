@@ -469,7 +469,9 @@ mod tests {
         let said = login_failure(&not_there()).unwrap();
         assert!(said.starts_with("the login command could not be started: "), "{said}");
         let unreadable = || {
-            let e = serde_saphyr::from_str::<std::collections::BTreeMap<String, String>>("token: [s3cr3t").unwrap_err();
+            // An error of the serde-saphyr kube parses with.
+            let e = serde_saphyr_kube::from_str::<std::collections::BTreeMap<String, String>>("token: [s3cr3t")
+                .unwrap_err();
             AuthError::AuthExecParse(Box::new(e))
         };
         let built = build_error(kube::Error::Auth(unreadable()), Some("kubelogin"), false);
