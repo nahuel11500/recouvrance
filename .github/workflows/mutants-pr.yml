@@ -49,7 +49,7 @@ jobs:
         run: git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
       - name: System libraries
         run: $APT_GET update && $APT_GET install -y --no-install-recommends $LINUX_DEPS
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       # The tests' cache, saved by main's CI: dependencies come built. Never saved from here.
@@ -57,7 +57,7 @@ jobs:
         with:
           shared-key: ci
           save-if: false
-      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-mutants@27.1.0
       # Exit codes: 0 all caught, 2 some missed, 3 some timed out; anything else is a failure
