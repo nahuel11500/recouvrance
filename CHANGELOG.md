@@ -5,6 +5,30 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.0](https://github.com/nahuel11500/recouvrance/compare/v0.18.0...v0.19.0) - 2026-12-11
+
+### Added
+
+- *(usage)* Chart PVC storage use over time on pod, PVC and StatefulSet pages (#1263)
+- *(map)* A node's Map shows the volumes on it (#1254)
+- *(agents)* Show what a rule's Namespaces and Resources match (#1238)
+
+### Fixed
+
+- *(argo)* A dev switch keeps a test instance from renewing the argocd CLI's login (#1248)
+- *(argo)* Text cut mid-word in the environments list, the Versions card and the sync dialog (#1246)
+- *(tls)* Move TLS from ring to aws-lc-rs for post-quantum key exchange (#1242)
+- *(apply)* A manifest that creates a namespace and objects in it passes its dry run (#1243)
+- *(deps)* Serde back to 1.0.228, 1.0.229 was yanked (#1244)
+
+### Performance
+
+- *(argo)* The environment page's cards cost less on every frame (#1261)
+- *(sidebar)* Only the rows on screen are drawn (#1260)
+- *(sidebar)* A type row's star is drawn only when it shows (#1259)
+- *(sidebar)* The types list costs less on every frame, on every page (#1252)
+- *(argo)* The list shows a feed's news the moment it comes, not on a 1 s poll (#1251)
+
 ## [0.18.0](https://github.com/nahuel11500/recouvrance/compare/v0.17.0...v0.18.0) - 2026-12-08
 
 ### Added
