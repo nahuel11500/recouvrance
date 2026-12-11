@@ -2977,6 +2977,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "granit-parser"
+version = "3.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5881e6505660c4aed7f51996c1de13aa09c1e9a61a09ab30132ed870bb26368"
+dependencies = [
+ "arraydeque",
+ "smallvec",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5893,7 +5903,7 @@ dependencies = [
  "rustls",
  "schemars",
  "serde",
- "serde-saphyr 2.2.0",
+ "serde-saphyr 3.0.0",
  "serde_json",
  "sha2 0.11.3",
  "similar 3.2.1",
@@ -5916,7 +5926,7 @@ dependencies = [
  "kube",
  "proptest",
  "serde",
- "serde-saphyr 2.2.0",
+ "serde-saphyr 3.0.0",
  "serde_json",
  "uuid",
 ]
@@ -6575,6 +6585,23 @@ dependencies = [
  "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser 2.2.0",
+ "nohash-hasher",
+ "num-traits",
+ "serde_core",
+ "smallvec",
+ "zmij",
+]
+
+[[package]]
+name = "serde-saphyr"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc57e92db721674b093ae5f4381b58270e51703cb03c967c9b9cbb3a3195fe58"
+dependencies = [
+ "annotate-snippets",
+ "base64 0.23.1",
+ "encoding_rs_io",
+ "granit-parser 3.0.1",
  "nohash-hasher",
  "num-traits",
  "serde_core",
