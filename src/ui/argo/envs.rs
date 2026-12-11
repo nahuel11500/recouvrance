@@ -54,6 +54,67 @@ impl State {
     }
 }
 
+/// One Application of an environment as its verdict (`Verdict`) counts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemberVerdict {
+    /// Its color in a list of them (`argo::attention`), red when an object below it is in
+    /// trouble.
+    pub tone: Tone,
+    pub look: argo::Look,
+    /// An object below it is in trouble (its resource tree, as its dashboard read it).
+    pub tree_bad: bool,
+}
+
+impl MemberVerdict {
+    pub fn of(app: &Summary, tree_bad: bool) -> Self {
+        Self { tone: if tree_bad { Tone::Bad } else { argo::attention(app) }, look: argo::Look::of(app), tree_bad }
+    }
+
+    /// Why it makes its environment need a look at `now`, worst first: empty when it doesn't.
+    pub fn why(&self, now: jiff::Timestamp) -> Vec<(String, Tone)> {
+        let mut out = self.look.why(now);
+        if self.tree_bad {
+            let at = out.iter().take_while(|(_, t)| *t == Tone::Bad).count();
+            out.insert(at, ("Resources in trouble".to_string(), Tone::Bad));
+        }
+        out
+    }
+}
+
+/// What an environment comes to, worst over all its Applications: their sync, health and last
+/// operation (`argo::attention`, `argo::Look`), and the objects below them in trouble that
+/// their dashboards read. The one verdict of its row on the list, *Needs a look*, and its page
+/// (the Sync card and the Problems line), so the page never says good when the row doesn't.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub state: State,
+    /// Red when one of them is, amber when one is on its way, green when all are (`group_tone`).
+    pub tone: Tone,
+    /// Each Application's, in the order given.
+    pub members: Vec<MemberVerdict>,
+}
+
+impl Verdict {
+    /// The verdict of an environment's Applications, each with whether an object below it is
+    /// in trouble.
+    pub fn of<'a>(members: impl IntoIterator<Item = (&'a Summary, bool)>) -> Self {
+        let members: Vec<(&Summary, bool)> = members.into_iter().collect();
+        let mut state = State::of(members.iter().map(|(a, _)| *a));
+        state.tree_degraded = members.iter().any(|(_, bad)| *bad);
+        let members: Vec<MemberVerdict> = members.iter().map(|(a, bad)| MemberVerdict::of(a, *bad)).collect();
+        let tone = group_tone(members.iter().map(|m| m.tone));
+        Self { state, tone, members }
+    }
+
+    /// The Applications that make it need a look at `now`, by position in the order given, the
+    /// red ones first: none exactly when it doesn't.
+    pub fn culprits(&self, now: jiff::Timestamp) -> Vec<usize> {
+        let mut out: Vec<usize> = (0..self.members.len()).filter(|&i| !self.members[i].why(now).is_empty()).collect();
+        out.sort_by_key(|&i| self.members[i].tone != Tone::Bad);
+        out
+    }
+}
+
 /// One environment of the list.
 #[derive(Clone, Debug)]
 pub struct Env {
@@ -67,6 +128,7 @@ pub struct Env {
     pub projects: Vec<String>,
     /// Its type, an index of the types (`EnvTypes`).
     pub kind: usize,
+    /// Its verdict's color and state (`Verdict`).
     pub tone: Tone,
     pub state: State,
     /// Its product's images all carry a version tag.
@@ -99,6 +161,13 @@ impl Env {
     /// Its color, an object in trouble below its Applications counted.
     pub fn tone(&self) -> Tone {
         if self.state.tree_degraded { Tone::Bad } else { self.tone }
+    }
+
+    /// Take its verdict (`Verdict`) over `apps`, an object below each of them in trouble or
+    /// not (`tree_bad`).
+    pub fn judge(&mut self, apps: &[FleetApp], tree_bad: impl Fn(&FleetApp) -> bool) {
+        let v = Verdict::of(self.members.iter().map(|(i, _)| (&apps[*i].app, tree_bad(&apps[*i]))));
+        (self.tone, self.state) = (v.tone, v.state);
     }
 }
 
@@ -262,13 +331,14 @@ pub fn environments(
                     search.extend([t.clone(), short_tag(t)]);
                 }
             }
+            let verdict = Verdict::of(summaries().map(|a| (a, false)));
             Env {
                 name: root.app.name.clone(),
                 project,
                 projects,
                 kind: types.of(&root.app.name, on_tag),
-                tone: group_tone(summaries().map(argo::attention)),
-                state: State::of(summaries()),
+                tone: verdict.tone,
+                state: verdict.state,
                 on_tag,
                 images,
                 last_sync,

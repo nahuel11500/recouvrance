@@ -112,10 +112,27 @@ impl ArgoView {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let s = &c.state;
+        // The environment's verdict over all its Applications (the list's): another one that
+        // needs a look is named first, and when the one shown doesn't, its first reason is the
+        // big word, in its color, and the card takes the environment's color (#1269).
+        let culprits = self.culprits(d, Some(c));
+        let shown_is_culprit = culprits.iter().any(|x| x.tab == d.tab);
+        let others: Vec<_> = culprits.into_iter().filter(|x| x.tab != d.tab).collect();
+        let env_word = others.first().filter(|_| !shown_is_culprit).map(|x| {
+            let word = x.why.first().cloned().unwrap_or_default();
+            let (icon, color) = if x.tone == Tone::Bad {
+                (Lucide::CircleX, theme.danger)
+            } else {
+                (Lucide::TriangleAlert, theme.warning)
+            };
+            (word, icon, color)
+        });
+        let env_tone = (!others.is_empty()).then(|| self.env_verdict(d, Some(c)).1.tone);
         // The big word in the badge's color, in the mockup's colors: a sync running blue,
         // OutOfSync amber even with auto-sync off (the list leaves it grey: how a hand-synced
         // Application waits).
         let word_color = match s.sync.as_str() {
+            _ if env_word.is_some() => env_word.as_ref().map_or(theme.danger, |w| w.2),
             "Sync Failed" => theme.danger,
             "Synced" => argo::sync_tone("Synced", c.summary.automated).color(cx),
             "Syncing" => theme.blue,
@@ -273,6 +290,7 @@ impl ArgoView {
             )
         });
         let (badge_icon, badge_color) = match s.sync.as_str() {
+            _ if env_word.is_some() => env_word.as_ref().map_or((Lucide::CircleX, theme.danger), |w| (w.1, w.2)),
             "Sync Failed" => (Lucide::CircleX, theme.danger),
             "Syncing" => (Lucide::LoaderCircle, theme.blue),
             "Synced" if calm => (Lucide::CircleCheck, theme.success),
@@ -293,7 +311,7 @@ impl ArgoView {
                     .bg(badge_color.opacity(0.16))
                     .border_1()
                     .border_color(badge_color.opacity(0.35))
-                    .child(if s.sync == "Syncing" {
+                    .child(if s.sync == "Syncing" && env_word.is_none() {
                         super::waves::turning(28., badge_color).into_any_element()
                     } else {
                         glyph(badge_icon, badge_color).size_7().into_any_element()
@@ -306,11 +324,16 @@ impl ArgoView {
                     .text_size(px(WORD_PX))
                     .font_weight(FontWeight::BOLD)
                     .text_color(word_color)
-                    .child(selectable(s.sync.clone())),
+                    .child(selectable(env_word.as_ref().map_or_else(|| s.sync.clone(), |w| w.0.clone()))),
             );
-        // A sync running tints the card blue; else Argo CD's own word on it.
-        let frame =
-            if s.sync == "Syncing" { frame_tinted(Some(theme.blue), cx) } else { frame_toned(Some(c.sync_tone()), cx) };
+        // Another Application that needs a look gives the card the environment's color; else a
+        // sync running tints it blue, or Argo CD's own word on it does.
+        let frame = match env_tone {
+            Some(tone) => frame_toned(Some(tone), cx),
+            None if s.sync == "Syncing" => frame_tinted(Some(theme.blue), cx),
+            None => frame_toned(Some(c.sync_tone()), cx),
+        };
+        let others = self.culprit_lines(d, &others, cx);
         // What is above History in a block, 9 px apart: they stack the same, and a block lays
         // each out once where the card's column measured them again first (#1258). The card
         // stays a column: History keeps to its foot when the row makes it taller.
@@ -318,6 +341,7 @@ impl ArgoView {
         let above = div()
             .child(title)
             .child(gap(head))
+            .children(others.into_iter().map(gap))
             .child(gap(h_flex().flex_wrap().gap_x_6().gap_y_2().min_w_0().children(facts)))
             .children(self.phases_strip(c, cx).map(gap))
             .children(self.sync_lines(c, running, cx).into_iter().map(gap))

@@ -21,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 
-use super::{ArgoView, Key, key};
+use super::{ArgoView, Key, envs, key};
 use crate::k8s;
 use crate::k8s::argo::dashboard::{self, Cards, Problem};
 use crate::k8s::argo::diagnosis::span_text;
@@ -298,9 +298,64 @@ impl Dashboard {
     }
 }
 
+/// Whether an object below the Application of `c` is in trouble, as its resource tree says;
+/// None when the tree wasn't read. What the list counts for its environment
+/// (`ArgoView::tree_bad`).
+fn tree_verdict(c: &Cards) -> Option<bool> {
+    c.problems.from_tree.then(|| c.state.below.is_some())
+}
+
+/// The environment page's verdict: the list's own (`envs::Verdict`) over every Application of
+/// the environment (`members`, its tabs), not only the one shown. Each is taken as its row has
+/// it (`find`), the one shown (`tab`) from its cards when read (fresher), with what its tree
+/// holds in trouble (`tree_bad`, as the list counts it). Gives the tabs counted (one not
+/// listed any more is left out) and the verdict over them, in that order.
+fn page_verdict<'a>(
+    members: &[Key],
+    tab: usize,
+    shown: Option<&'a Cards>,
+    find: impl Fn(&Key) -> Option<&'a argo::Summary>,
+    tree_bad: &HashSet<Key>,
+) -> (Vec<usize>, envs::Verdict) {
+    let mut tabs = Vec::new();
+    let mut apps = Vec::new();
+    for (i, k) in members.iter().enumerate() {
+        let read = shown.filter(|_| i == tab);
+        let Some(app) = read.map(|c| &c.summary).or_else(|| find(k)) else { continue };
+        let bad = read.and_then(tree_verdict).unwrap_or_else(|| tree_bad.contains(k));
+        tabs.push(i);
+        apps.push((app, bad));
+    }
+    (tabs, envs::Verdict::of(apps))
+}
+
+/// An Application of the environment `env` as its page names it: under the environment's
+/// name, its root (named as it) as the app of apps.
+fn tab_label(env: &str, app: &str, several: bool) -> String {
+    if app == env && several { format!("{app} (app of apps)") } else { envs::member_label(env, app).to_string() }
+}
+
 /// The line over cards kept from an older read, when the last one failed with `why`.
 fn kept_line(why: &str) -> String {
     format!("Not read now ({}): shown as last read.", dashboard::first_line(why))
+}
+
+/// An Application that makes its environment need a look (`ArgoView::culprits`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Culprit {
+    /// Its tab on the page.
+    pub tab: usize,
+    pub label: String,
+    pub tone: Tone,
+    /// Why, worst first (`Sync failed`, `Missing`).
+    pub why: Vec<String>,
+}
+
+impl Culprit {
+    /// `workload: Sync failed, Missing`.
+    pub fn line(&self) -> String {
+        format!("{}: {}", self.label, self.why.join(", "))
+    }
 }
 
 /// What follows a read of the dashboard (see `Dashboard::take_read`).
@@ -336,7 +391,7 @@ impl ArgoView {
         let apps = &rows.fleet.apps;
         let Some(ix) = apps.iter().position(|a| a.has_key(k)) else { return };
         let Some(env) = rows.env_of.get(ix).and_then(|&e| rows.envs.get(e)) else { return };
-        let members = super::envs::section_order(env);
+        let members = envs::section_order(env);
         let tab = members.iter().position(|&m| m == ix).unwrap_or(0);
         let mut d = Dashboard::new(env.name.clone(), members.iter().map(|&m| key(&apps[m])).collect(), tab);
         d.kind = rows.types.name(env.kind).to_string();
@@ -445,11 +500,8 @@ impl ArgoView {
     /// when its row changed meanwhile, or in a few seconds while a sync runs.
     fn dashboard_read(&mut self, k: Key, cards: Result<Arc<Cards>, String>, cx: &mut Context<Self>) {
         // What the tree holds in trouble below it counts for its environment on the list.
-        if let Ok(c) = &cards
-            && c.problems.from_tree
-        {
-            let changed =
-                if c.state.below.is_some() { self.tree_bad.insert(k.clone()) } else { self.tree_bad.remove(&k) };
+        if let Some(bad) = cards.as_ref().ok().and_then(|c| tree_verdict(c)) {
+            let changed = if bad { self.tree_bad.insert(k.clone()) } else { self.tree_bad.remove(&k) };
             if changed && let Some(rows) = &mut self.rows {
                 rows.set_tree_verdicts(&self.tree_bad);
                 self.refilter(cx);
@@ -835,8 +887,9 @@ impl ArgoView {
             .gap_2()
             .child(header)
             // The page shows the environment's main Application (its workload, first); the
-            // others' row only shows when one of them was opened, to go back.
-            .when(d.tab != 0, |v| v.child(environments))
+            // others' row only shows when one of them was opened, to go back, or when another
+            // one needs a look (the page names it).
+            .when(d.tab != 0 || !self.other_culprits(d, shown_cards.as_deref()).is_empty(), |v| v.child(environments))
             .child(actions)
             .children(failed.map(|f| div().text_xs().text_color(theme.warning).child(selectable(f))))
             .child(div().id("argo-dash-body").flex_1().min_h_0().overflow_y_scroll().child(body))
@@ -860,19 +913,12 @@ impl ArgoView {
                 .iter()
                 .map(|k| {
                     let found = self.find(k);
-                    // An object in trouble below it (its tree, as read) makes it red too.
-                    let tone = match found {
-                        _ if self.tree_bad.contains(k) => Tone::Bad,
-                        Some(a) => argo::attention(&a.app),
-                        None => Tone::Done,
-                    };
+                    // Its color in the environment's verdict: an object in trouble below it
+                    // (its tree, as read) makes it red too.
+                    let tone =
+                        found.map_or(Tone::Done, |a| envs::MemberVerdict::of(&a.app, self.tree_bad.contains(k)).tone);
                     // Named under the environment (`workload`); its root (named as it) as such.
-                    let root = k.2 == d.title && d.members.len() > 1;
-                    let label = if root {
-                        format!("{} (app of apps)", k.2)
-                    } else {
-                        super::envs::member_label(&d.title, &k.2).to_string()
-                    };
+                    let label = tab_label(&d.title, &k.2, d.members.len() > 1);
                     let state = found.map(|a| format!("{} · {}", a.app.sync, a.app.health));
                     let detail = match (state, found.filter(|_| sourced).map(|a| a.server.name())) {
                         (Some(s), Some(server)) => Some(format!("{s} · {server}")),
@@ -936,8 +982,22 @@ impl ArgoView {
             c.tree_error.clone().filter(|_| !p.from_tree).map(|e| hint("argo-dash-tree-error", "pods unread", e, cx));
         let title =
             || div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(selectable("PROBLEMS"));
+        // The environment's verdict: "Nothing wrong" only when none of its Applications needs a
+        // look, else which one does (#1269).
+        let culprits = self.culprits(d, Some(c));
         if p.rows.is_empty() {
             let line = frame_toned(None, cx).flex_row().w_full().gap_3().items_center().px_4().py_3().child(title());
+            if known_clean && !culprits.is_empty() {
+                let here = if culprits.iter().any(|x| x.tab == d.tab) {
+                    "no pod or resource in trouble"
+                } else {
+                    "no pod or resource in trouble in this one"
+                };
+                return line
+                    .flex_wrap()
+                    .children(self.culprit_lines(d, &culprits, cx))
+                    .child(div().text_color(muted).child(selectable(here)));
+            }
             if known_clean {
                 return line
                     .child(
@@ -1024,6 +1084,40 @@ impl ArgoView {
         )
     }
 
+    /// A line per Application that makes the environment need a look (`culprits`, the first few):
+    /// what it is and why, in its color, and a link to show it when it isn't the one shown.
+    pub(super) fn culprit_lines(&self, d: &Dashboard, culprits: &[Culprit], cx: &mut Context<Self>) -> Vec<Div> {
+        let theme = cx.theme().clone();
+        let mut out: Vec<Div> = culprits
+            .iter()
+            .take(NAMES_SHOWN)
+            .map(|x| {
+                let color = if x.tone == Tone::Bad { theme.danger } else { theme.warning };
+                let icon = if x.tone == Tone::Bad { Lucide::CircleX } else { Lucide::TriangleAlert };
+                let tab = x.tab;
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .min_w_0()
+                    .text_color(color)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(crate::ui::glyph(icon, color).size_4().flex_none())
+                    .child(div().min_w_0().child(selectable(x.line())))
+                    .when(tab != d.tab, |h| {
+                        h.child(
+                            link(SharedString::from(format!("argo-dash-culprit-{tab}")), "show it", cx)
+                                .on_click(cx.listener(move |this, _, _, cx| this.select_dashboard_tab(tab, cx))),
+                        )
+                    })
+            })
+            .collect();
+        if culprits.len() > NAMES_SHOWN {
+            let more = culprits.len() - NAMES_SHOWN;
+            out.push(div().text_color(theme.muted_foreground).child(selectable(format!("and {more} more"))));
+        }
+        out
+    }
+
     /// The button asking the assistant: it says on hover what it asks, or why it can't be
     /// asked (no assistant set up), then shows disabled.
     fn ask_button(&self, id: impl Into<ElementId>, d: &Dashboard) -> Button {
@@ -1039,6 +1133,46 @@ impl ArgoView {
             .accessibility_label("Ask the assistant")
             .tooltip(tip)
             .disabled(!d.assistant)
+    }
+
+    /// The environment's verdict (`page_verdict`, the list's rule over all its Applications), as
+    /// last read: the tabs it counts, and it. In the example, its tabs' cards.
+    pub(super) fn env_verdict(&self, d: &Dashboard, shown: Option<&Cards>) -> (Vec<usize>, envs::Verdict) {
+        if let Some(tabs) = &d.example {
+            let apps = tabs.iter().map(|(_, c)| (&c.summary, tree_verdict(c).unwrap_or(false)));
+            return ((0..tabs.len()).collect(), envs::Verdict::of(apps));
+        }
+        page_verdict(&d.members, d.tab, shown, |k| self.find(k).map(|a| &a.app), &self.tree_bad)
+    }
+
+    /// The Applications that make the environment need a look now (`envs::Verdict::culprits`),
+    /// the red ones first: each one's tab, name on the page, color, and why.
+    pub(super) fn culprits(&self, d: &Dashboard, shown: Option<&Cards>) -> Vec<Culprit> {
+        let (tabs, v) = self.env_verdict(d, shown);
+        let now = Timestamp::now();
+        v.culprits(now)
+            .into_iter()
+            .map(|at| {
+                let tab = tabs[at];
+                let name = match &d.example {
+                    Some(t) => t.get(tab).map(|(n, _)| n.clone()).unwrap_or_default(),
+                    None => d.members.get(tab).map(|k| k.2.clone()).unwrap_or_default(),
+                };
+                let several = d.example.as_ref().map_or(d.members.len(), Vec::len) > 1;
+                let m = v.members[at];
+                Culprit {
+                    tab,
+                    label: tab_label(&d.title, &name, several),
+                    tone: m.tone,
+                    why: m.why(now).into_iter().map(|(w, _)| w).collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// The culprits (`culprits`) other than the Application shown.
+    pub(super) fn other_culprits(&self, d: &Dashboard, shown: Option<&Cards>) -> Vec<Culprit> {
+        self.culprits(d, shown).into_iter().filter(|c| c.tab != d.tab).collect()
     }
 
     /// The environment's Applications as last read: each one's row, the one shown from its
@@ -2055,5 +2189,215 @@ mod history_tests {
         assert_eq!(utc_label(19800), "UTC+5:30");
         assert_eq!(utc_label(-12600), "UTC-3:30");
         assert_eq!(utc_label(-1800), "UTC-0:30");
+    }
+}
+
+// The environment's verdict on its page and on the list (#1269): plain functions, which run
+// without the `dev` feature.
+#[cfg(test)]
+mod verdict_tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    use super::super::envs;
+    use super::super::{Key, Rows, key};
+    use super::{Cards, page_verdict};
+    use crate::k8s::argo::environments::EnvTypes;
+    use crate::k8s::argo::{self, ApiRead, Summary, api, dashboard::Read};
+    use crate::status::Tone;
+
+    /// An Application: its sync, health, last operation's phase (none when empty), auto-sync,
+    /// and the app of apps that made it.
+    fn app(name: &str, parent: Option<&str>, sync: &str, health: &str, phase: &str, automated: bool) -> Value {
+        let mut v = json!({
+            "metadata": {"name": name, "namespace": "argocd"},
+            "spec": {"project": "shop", "destination": {"name": "in-cluster", "namespace": "shop"}},
+            "status": {"sync": {"status": sync}, "health": {"status": health}},
+        });
+        if !phase.is_empty() {
+            v["status"]["operationState"] = json!({"phase": phase, "message": "it went this way"});
+        }
+        if automated {
+            v["spec"]["syncPolicy"] = json!({"automated": {}});
+        }
+        if let Some(p) = parent {
+            v["metadata"]["annotations"] =
+                json!({argo::TRACKING_ID: format!("{p}:argoproj.io/Application:argocd/{name}")});
+        }
+        v
+    }
+
+    fn rows(apps: Vec<Value>) -> Rows {
+        let endpoint = Arc::new(api::Endpoint {
+            server: argo::server::Server::parse("https://argocd.example.com").expect("a valid address"),
+            cli_context: None,
+            in_settings: true,
+            insecure: false,
+            login: Err("a made-up example".into()),
+            on: true,
+            settings_token: false,
+            renewable: false,
+            cli: None,
+            cli_renews: false,
+        });
+        let mut state = api::FeedState { listed: true, live: true, ..Default::default() };
+        for v in apps {
+            let a = Arc::new(api::ApiApp { summary: Summary::of(&v), value: v });
+            state.apps.insert((a.summary.namespace.clone(), a.summary.name.clone()), a);
+        }
+        let fleet = argo::from_api(vec![ApiRead { endpoint, state }], &[], &[]);
+        let now = jiff::Timestamp::now();
+        Rows::new(fleet, Arc::new(EnvTypes::default()), &mut argo::windows::Planner::new(now))
+    }
+
+    /// The tabs of the environment `e`'s page, as `open_dashboard` makes them.
+    fn tabs(rows: &Rows, e: usize) -> Vec<Key> {
+        envs::section_order(&rows.envs[e]).into_iter().map(|m| key(&rows.fleet.apps[m])).collect()
+    }
+
+    /// The page's verdict on the environment `e`, its tab `tab` shown (`shown`: its cards).
+    fn page(
+        rows: &Rows,
+        e: usize,
+        tab: usize,
+        shown: Option<&Cards>,
+        bad: &HashSet<Key>,
+    ) -> (Vec<usize>, envs::Verdict) {
+        let find = |k: &Key| rows.fleet.apps.iter().find(|a| a.has_key(k)).map(|a| &a.app);
+        page_verdict(&tabs(rows, e), tab, shown, find, bad)
+    }
+
+    /// The cards of `app` read from its status only (no tree, no diff).
+    fn cards(app: Value) -> Cards {
+        let read = Read {
+            app,
+            tree: None,
+            diff: None,
+            managed: None,
+            commits: Vec::new(),
+            note: None,
+            journal: None,
+            hook_jobs: Default::default(),
+        };
+        Cards::of(read, None, jiff::Timestamp::now())
+    }
+
+    /// The issue's environment: its app of apps Synced and Healthy, its workload (the page's
+    /// first tab) Synced and Healthy, and another child whose last sync Failed, `OutOfSync` and
+    /// Missing. Its page opened on the workload read only that one's cards, and said Synced
+    /// and Nothing wrong while its row on the list said Sync failed. The page's verdict is the
+    /// list's now, and names the child.
+    #[test]
+    fn a_failed_child_makes_the_page_as_red_as_the_row() {
+        let mut workload = app("shop-prod-workload", Some("shop-prod"), "Synced", "Healthy", "Succeeded", true);
+        workload["status"]["summary"] = json!({"images": ["registry.example.com/shop/api:1.0"]});
+        let failed = app("shop-prod-jobs", Some("shop-prod"), "OutOfSync", "Missing", "Failed", true);
+        let rows = rows(vec![app("shop-prod", None, "Synced", "Healthy", "Succeeded", true), workload.clone(), failed]);
+        let now = jiff::Timestamp::now();
+        let e = rows.envs.iter().position(|e| e.name == "shop-prod").expect("the environment");
+        let env = &rows.envs[e];
+        assert_eq!(env.tone(), Tone::Bad, "the row is red");
+        assert!(env.state.needs_look(now));
+        let tabs = tabs(&rows, e);
+        assert_eq!(tabs[0].2, "shop-prod-workload", "the page opens on the workload, which is fine");
+        // Shown from its row, or from its cards as read.
+        let shown = cards(workload);
+        for shown in [None, Some(&shown)] {
+            let (at, v) = page(&rows, e, 0, shown, &HashSet::new());
+            assert_eq!(v.tone, Tone::Bad, "the page is red too");
+            assert!(v.state.needs_look(now));
+            let culprits = v.culprits(now);
+            assert_eq!(culprits.len(), 1, "{culprits:?}");
+            assert_eq!(tabs[at[culprits[0]]].2, "shop-prod-jobs", "it names the child that failed");
+            let why = v.members[culprits[0]].why(now);
+            let why: Vec<&str> = why.iter().map(|(w, _)| w.as_str()).collect();
+            assert_eq!(why, ["Sync failed", "Missing", "Out of sync, auto-sync on"]);
+        }
+    }
+
+    /// The common case: one Application, Synced and Healthy, stays green with nothing named.
+    #[test]
+    fn a_lone_healthy_application_stays_green() {
+        let rows = rows(vec![app("shop-prod", None, "Synced", "Healthy", "Succeeded", true)]);
+        let now = jiff::Timestamp::now();
+        assert_eq!(rows.envs[0].tone(), Tone::Good);
+        let (_, v) = page(&rows, 0, 0, None, &HashSet::new());
+        assert_eq!(v.tone, Tone::Good);
+        assert!(v.culprits(now).is_empty() && !v.state.needs_look(now));
+        // Out of sync and Missing with auto-sync off is how one synced by hand waits.
+        let rows = rows_by_hand();
+        let (_, v) = page(&rows, 0, 0, None, &HashSet::new());
+        assert!(v.culprits(now).is_empty() && v.tone != Tone::Bad);
+    }
+
+    fn rows_by_hand() -> Rows {
+        rows(vec![app("shop-prod", None, "OutOfSync", "Missing", "", false)])
+    }
+
+    /// How bad a color is: green, grey, amber, red.
+    fn rank(t: Tone) -> u8 {
+        match t {
+            Tone::Good => 0,
+            Tone::Busy => 2,
+            Tone::Bad => 3,
+            _ => 1,
+        }
+    }
+
+    const SYNCS: [&str; 3] = ["Synced", "OutOfSync", "Unknown"];
+    const HEALTHS: [&str; 6] = ["Healthy", "Progressing", "Degraded", "Missing", "Suspended", "Unknown"];
+    const PHASES: [&str; 6] = ["", "Succeeded", "Failed", "Error", "Running", "Terminating"];
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// For any states of an environment's Applications (and objects in trouble below
+        /// them), its page and its row on the list come to the same verdict, whichever tab is
+        /// shown, never better than its worst Application; it names a culprit exactly when it
+        /// needs a look.
+        #[test]
+        fn the_page_and_the_list_agree(
+            members in prop::collection::vec(
+                (0..SYNCS.len(), 0..HEALTHS.len(), 0..PHASES.len(), any::<bool>(), any::<bool>()),
+                1..6,
+            ),
+            tab in 0usize..6,
+        ) {
+            let mut apps = Vec::new();
+            for (i, (s, h, p, auto, _)) in members.iter().enumerate() {
+                let (name, parent) = if i == 0 { ("shop-prod".to_string(), None) } else { (format!("shop-prod-c{i}"), Some("shop-prod")) };
+                apps.push(app(&name, parent, SYNCS[*s], HEALTHS[*h], PHASES[*p], *auto));
+            }
+            let mut rows = rows(apps);
+            let bad: HashSet<Key> = rows
+                .fleet
+                .apps
+                .iter()
+                .filter(|a| {
+                    let i = if a.app.name == "shop-prod" { 0 } else { a.app.name.trim_start_matches("shop-prod-c").parse().unwrap_or(0) };
+                    members[i].4
+                })
+                .map(key)
+                .collect();
+            rows.set_tree_verdicts(&bad);
+            let now = jiff::Timestamp::now();
+            prop_assert_eq!(rows.envs.len(), 1);
+            let env = &rows.envs[0];
+            let tab = tab % env.members.len();
+            let (_, v) = page(&rows, 0, tab, None, &bad);
+            prop_assert_eq!(v.tone, env.tone());
+            prop_assert_eq!(v.state.needs_look(now), env.state.needs_look(now));
+            prop_assert_eq!(v.state, env.state);
+            prop_assert_eq!(v.culprits(now).is_empty(), !env.state.needs_look(now));
+            for a in &rows.fleet.apps {
+                let worst = if bad.contains(&key(a)) { Tone::Bad } else { argo::attention(&a.app) };
+                prop_assert!(rank(v.tone) >= rank(worst), "{:?} is better than {:?} of {}", v.tone, worst, a.app.name);
+                let l = argo::Look::of(&a.app);
+                prop_assert!(!l.needs_a_look(now) || v.state.needs_look(now));
+            }
+        }
     }
 }
