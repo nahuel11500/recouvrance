@@ -493,13 +493,7 @@ impl AppView {
                 // A section folds only while not searching: only then is it a tab stop.
                 if query.is_empty() { tracked(row) } else { row.into_any_element() }
             }
-            Row::Custom(_) => div()
-                .px_2()
-                .pt_1()
-                .text_xs()
-                .text_color(colors.muted.opacity(0.8))
-                .child(selectable("Custom"))
-                .into_any_element(),
+            Row::Custom(_) => custom_label(colors).into_any_element(),
             Row::Group(i) => tracked(self.group_row(i, &query, colors, cx)),
             Row::Kind { i, indent } => tracked(self.type_row(i, indent, cx)),
         }
@@ -786,6 +780,11 @@ fn tip_if_cut(row: Stateful<Div>, text: &str, fits: usize) -> Stateful<Div> {
     row.hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(text.clone(), w, cx))
 }
 
+/// "Custom", over the API groups of a section's custom types.
+fn custom_label(colors: Colors) -> Div {
+    div().px_2().pt_1().text_xs().text_color(colors.muted.opacity(0.8)).child(selectable("Custom"))
+}
+
 /// A section's name in small capitals, brighter than the details under it.
 fn section_header(label: SharedString, icon: Lucide, colors: Colors) -> Div {
     h_flex()
@@ -1023,6 +1022,17 @@ impl Sidebar {
     }
 }
 
+/// Focus is inside the view whose handle is `root`, or on a row of its `sidebar` (`None` while
+/// the sidebar is hidden).
+///
+/// The first part only knows the last frame: a row Tab or Shift-Tab just moved to may have been
+/// out of sight, so not drawn then (a group's row after the "Custom" label, a favorite after
+/// its title, the row above the top one). This frame draws it, scrolled into sight, so focus on
+/// it is not lost (#1267).
+pub(super) fn focus_within(root: &FocusHandle, sidebar: Option<&Sidebar>, window: &Window, cx: &App) -> bool {
+    root.contains_focused(window, cx) || sidebar.is_some_and(|s| s.focus.values().any(|h| h.is_focused(window)))
+}
+
 /// Tab and Shift-Tab in the list of `view`'s sidebar go through every row, the ones scrolled
 /// out of sight too: they aren't drawn, so the window's own Tab doesn't know them. Before the
 /// window's key bindings, which would take Tab first.
@@ -1135,10 +1145,10 @@ mod tests {
     use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
     // Not `gpui_kit::*`: its `test` macro would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
     use gpui_kit::{
-        AnyElement, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
-        KeyUpEvent, Keystroke, ListAlignment, ListState, Modifiers, ParentElement as _, Pixels, Render, ScrollDelta,
-        ScrollWheelEvent, StatefulInteractiveElement as _, Styled as _, Subscription, TestAppContext,
-        VisualTestContext, Window, div, point, px, rgb, yellow,
+        AnyElement, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+        KeyDownEvent, KeyUpEvent, Keystroke, ListAlignment, ListState, Modifiers, ParentElement as _, Pixels, Render,
+        ScrollDelta, ScrollWheelEvent, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
+        TestAppContext, VisualTestContext, Window, div, point, px, rgb, yellow,
     };
 
     use gpui_kit::prelude::FluentBuilder as _;
@@ -1228,33 +1238,64 @@ mod tests {
         }
     }
 
-    /// Many types, a short window: the sidebar's own list state and rows, each type a tab
-    /// stop with the handle the list gives it.
+    /// A sidebar's every kind of row, many of them, in a short window: the sidebar's own list
+    /// state and rows, each tab stop with the handle the list gives it. Pages, saved views and
+    /// favorites under their titles, sections, types, and API groups under "Custom", some
+    /// folded and some open.
     struct Long {
         sidebar: Sidebar,
+        /// The view's own focus, which takes it back when it goes outside, as the app's does.
+        focus: FocusHandle,
         _tab: Subscription,
     }
 
-    const LONG: usize = 60;
+    fn long_rows() -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..3).map(Row::Page).collect();
+        rows.push(Row::SavedHeader);
+        rows.extend((0..2).map(Row::SavedView));
+        rows.push(Row::FavHeader);
+        rows.extend([Row::FavKind(0), Row::FavObj(0)]);
+        // Each section: its types, then its custom groups under "Custom": one folded, one open.
+        for s in 0..6 {
+            let at = s * 10;
+            rows.push(Row::Section(at));
+            rows.extend((at..at + 5).map(|i| Row::Kind { i, indent: false }));
+            rows.extend([Row::Custom(at + 5), Row::Group(at + 5), Row::Group(at + 7)]);
+            rows.extend((at + 7..at + 9).map(|i| Row::Kind { i, indent: true }));
+        }
+        rows
+    }
 
     impl Render for Long {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let rows = (0..LONG).map(|i| Row::Kind { i, indent: false }).collect();
-            self.sidebar.show(rows, Frame::default(), cx);
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // As `AppView::keep_focus`: focus that left the view comes back to it.
+            if !super::focus_within(&self.focus, Some(&self.sidebar), window, cx) {
+                window.focus(&self.focus, cx);
+            }
+            self.sidebar.show(long_rows(), Frame::default(), cx);
             let list = rows_list(
                 &self.sidebar.list,
                 cx.processor(|this, ix: usize, _, _| {
-                    let handle = this.sidebar.focus[&this.sidebar.rows[ix]].clone();
-                    div()
-                        .id(("kind", ix))
-                        .track_focus(&handle)
-                        .debug_selector(move || format!("row-{ix}"))
-                        .h(px(26.))
-                        .child(format!("type {ix}"))
-                        .into_any_element()
+                    let row = this.sidebar.rows[ix];
+                    let tracked = |d: Stateful<Div>| d.track_focus(&this.sidebar.focus[&row]).into_any_element();
+                    let selector = move || format!("row-{ix}");
+                    match row {
+                        Row::SavedHeader | Row::FavHeader => section_header("Title".into(), Lucide::Star, colors())
+                            .debug_selector(selector)
+                            .into_any_element(),
+                        Row::Section(_) => tracked(
+                            section_header("Section".into(), Lucide::Server, colors())
+                                .id(("section", ix))
+                                .debug_selector(selector),
+                        ),
+                        Row::Custom(_) => super::custom_label(colors()).debug_selector(selector).into_any_element(),
+                        _ => {
+                            tracked(div().id(("row", ix)).debug_selector(selector).h(px(26.)).child(format!("{row:?}")))
+                        }
+                    }
                 }),
             );
-            v_flex().w(px(260.)).h(px(300.)).child(list)
+            v_flex().track_focus(&self.focus).w(px(260.)).h(px(300.)).child(list)
         }
     }
 
@@ -1264,6 +1305,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let long = cx.new(|cx| Long {
                 sidebar: Sidebar::new(),
+                focus: cx.focus_handle(),
                 _tab: tab_through(cx.weak_entity(), |this: &mut Long| &mut this.sidebar, cx),
             });
             view = Some(long.clone());
@@ -1275,7 +1317,7 @@ mod tests {
 
     fn drawn_rows(cx: &mut VisualTestContext) -> Vec<usize> {
         cx.update(|window, cx| drop(window.draw(cx)));
-        (0..LONG).filter(|i| cx.debug_bounds(format!("row-{i}").leak()).is_some()).collect()
+        (0..long_rows().len()).filter(|i| cx.debug_bounds(format!("row-{i}").leak()).is_some()).collect()
     }
 
     /// Only the rows on screen (and a few past them) are drawn; scrolling draws the others.
@@ -1297,7 +1339,7 @@ mod tests {
             cx.update(|window, cx| drop(window.draw(cx)));
         }
         let shown = drawn_rows(cx);
-        assert_eq!(shown.last(), Some(&(LONG - 1)), "scrolled to the end");
+        assert_eq!(shown.last(), Some(&(long_rows().len() - 1)), "scrolled to the end");
         assert!(!shown.contains(&0));
     }
 
@@ -1315,23 +1357,33 @@ mod tests {
         })
     }
 
-    /// Tab goes through every row, the ones out of sight too, and scrolls the one it reaches
-    /// into sight; Shift-Tab goes back.
+    /// Tab goes through every row it stops at, of every kind, the ones out of sight too, and
+    /// scrolls the one it reaches into sight; Shift-Tab goes back up to the first. A row that
+    /// wasn't drawn before the press (a group under "Custom", a favorite under its title, the
+    /// row above the top one) keeps the focus: the view doesn't take it back (#1267).
     #[gpui_kit::test]
     fn tab_reaches_every_row(cx: &mut TestAppContext) {
         let (view, cx) = long(cx);
+        let rows = long_rows();
+        let stops: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].stops(false)).collect();
+        assert!(stops.iter().any(|&i| matches!(rows[i], Row::Group(_))));
         cx.update(|window, cx| {
-            let first = view.read(cx).sidebar.focus[&Row::Kind { i: 0, indent: false }].clone();
+            let first = view.read(cx).sidebar.focus[&rows[0]].clone();
             window.focus(&first, cx);
         });
-        for i in 1..LONG {
-            press(cx, "tab");
-            assert_eq!(focused(&view, cx), Some(i));
+        let reached = |i: usize, cx: &mut VisualTestContext| {
+            assert_eq!(focused(&view, cx), Some(i), "{:?} has focus", rows[i]);
             let row = cx.debug_bounds(format!("row-{i}").leak()).unwrap_or_else(|| panic!("row {i} is drawn"));
-            assert!(row.bottom() <= px(300.), "row {i} is in sight: {row:?}");
+            assert!(row.top() >= px(0.) && row.bottom() <= px(300.), "{:?} is in sight: {row:?}", rows[i]);
+        };
+        for &i in &stops[1..] {
+            press(cx, "tab");
+            reached(i, cx);
         }
-        press(cx, "shift-tab");
-        assert_eq!(focused(&view, cx), Some(LONG - 2));
+        for &i in stops[..stops.len() - 1].iter().rev() {
+            press(cx, "shift-tab");
+            reached(i, cx);
+        }
     }
 
     // The rows that changed, and those in their place: the others are kept, so splicing the

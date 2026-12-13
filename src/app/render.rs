@@ -102,10 +102,18 @@ impl AppView {
     /// check that focus is really inside this view (or a popup over it).
     /// Dialogs and sheets draw outside this view: leave focus alone while one is
     /// open, or their inputs lose it on every frame and can't be typed in.
+    /// The sidebar, while it is shown.
+    fn shown_sidebar(&self) -> Option<&super::sidebar::Sidebar> {
+        (!self.sidebar_hidden).then_some(&self.sidebar)
+    }
+
     fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = window.focused(cx);
         let lost = focused.is_none()
-            || (!self.focus.contains_focused(window, cx) && self.palette.is_none() && !self.ctx_open && !self.ns_open);
+            || (!super::sidebar::focus_within(&self.focus, self.shown_sidebar(), window, cx)
+                && self.palette.is_none()
+                && !self.ctx_open
+                && !self.ns_open);
         let overlay = window.has_active_dialog(cx) || window.has_active_sheet(cx);
         if !overlay && (lost || focused.as_ref() == Some(&self.focus)) {
             if matches!(self.route(), Route::Resources(_)) && !self.clusters.is_empty() {
