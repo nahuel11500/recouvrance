@@ -57,7 +57,7 @@ jobs:
         with:
           shared-key: ci
           save-if: false
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-mutants@27.1.0
       # Exit codes: 0 all caught, 2 some missed, 3 some timed out; anything else is a failure
