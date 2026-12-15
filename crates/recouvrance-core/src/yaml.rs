@@ -93,4 +93,30 @@ mod tests {
         let docs = super::documents("defaultMode: 0440\n").unwrap();
         assert_eq!(docs, vec![json!({"defaultMode": 288})]);
     }
+
+    /// What serde-saphyr 3.0 reads differently from 2.x, pinned (#1265): a number of a radix
+    /// with an upper case prefix is a number, as kubectl reads it; a leading zero that isn't
+    /// octal (`08`) stays text rather than becoming a float; an integer beyond 64 bits is an
+    /// error said where it is, not a float that loses its digits. A key given twice, merge
+    /// keys and anchors read as before.
+    #[test]
+    fn numbers_keys_and_anchors_read_as_kubectl_reads_them() {
+        let v: Value =
+            super::from_str("a: 0X1F\nb: 0x1F\nc: 0B11\nd: 0O17\ne: 08\nf: 1_000\ng: !!int \"16\"\n").unwrap();
+        assert_eq!(v, json!({"a": 31, "b": 31, "c": 3, "d": 15, "e": "08", "f": 1000, "g": 16}));
+        let v: Value = super::from_str("n: 99999999999999999999999999999999999999999\n").unwrap();
+        assert_eq!(v, json!({"n": 1e41}));
+        for text in ["n: 18446744073709551616\n", "n: -9223372036854775809\n"] {
+            let e = super::from_str::<Value>(text).unwrap_err();
+            assert_eq!(super::message(&e), "JSON number out of range", "{text}");
+            assert_eq!(e.location().map(|l| (l.line(), l.column())), Some((1, 4)), "{text}");
+        }
+        let e = super::from_str::<Value>("a: 1\na: 2\n").unwrap_err();
+        assert!(super::message(&e).starts_with("duplicate mapping key: a"), "{}", super::message(&e));
+        assert_eq!(e.location().map(|l| (l.line(), l.column())), Some((2, 1)));
+        let v: Value = super::from_str("base: &b {x: 1}\nm: {<<: *b, y: 2}\nc: *b\n").unwrap();
+        assert_eq!(v, json!({"base": {"x": 1}, "m": {"x": 1, "y": 2}, "c": {"x": 1}}));
+        let e = super::from_str::<Value>("a: *nope\n").unwrap_err();
+        assert_eq!(super::message(&e), "alias references unknown anchor");
+    }
 }
