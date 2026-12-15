@@ -125,7 +125,8 @@ impl DetailPanel {
         let known = self.related.map.as_deref();
         // Running: the page's first load, the tab's reads, or the relations being worked out.
         let running = known.is_none() || self.map.lists.is_none() || self.map.loading || self.map.computing;
-        if running {
+        let status = Status::of(running, self.map.sections.is_some());
+        if status.reading {
             col = col.child(note("Reading what links to it…".into(), muted));
         }
         // What could not be read, by the page or by the tab: the Map isn't the whole story.
@@ -173,7 +174,7 @@ impl DetailPanel {
             }
         }
         // "Nothing" only when everything was read and worked out, and nothing failed.
-        if sections.is_empty() && !running && errors.is_empty() && !partial_shown {
+        if sections.is_empty() && status.settled && errors.is_empty() && !partial_shown {
             let what = format!("{} {}", kind.ar.kind, self.obj.name);
             let said = if tree {
                 format!("Nothing else found that links to {what}: no owner, PDB, NetworkPolicy, HPA or Ingress.")
@@ -193,6 +194,24 @@ impl DetailPanel {
             });
         }
         v_flex().id("map").size_full().overflow_y_scroll().px_2().pb_8().child(col).into_any_element()
+    }
+}
+
+/// What the tab says about its own work. The relations are worked out again on every update
+/// of the page (a node's pods change every few seconds): once a result is on screen it stays
+/// until the next one lands, with no note coming and going above it (which moved the whole
+/// Map down and back up, #1280).
+#[derive(Debug, PartialEq, Eq)]
+struct Status {
+    /// "Reading what links to it…": only before the first result.
+    reading: bool,
+    /// A result is final enough to say "nothing found" when it is empty.
+    settled: bool,
+}
+
+impl Status {
+    fn of(running: bool, worked_out: bool) -> Self {
+        Self { reading: running && !worked_out, settled: worked_out }
     }
 }
 
@@ -241,4 +260,17 @@ fn item_row(ctx: &Ctx, item: &Item, depth: usize, id: &str, cx: &App) -> AnyElem
         .child(ctx.link_with_id(id.to_string(), shown, &item.link_kind(), &item.name, item.namespace.clone(), cx))
         .when_some(item.note.clone(), |d, n| d.child(div().text_xs().text_color(note_color).child(selectable(n))))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Status;
+
+    #[test]
+    fn the_reading_note_shows_only_before_the_first_result() {
+        assert_eq!(Status::of(true, false), Status { reading: true, settled: false });
+        // A refresh keeps what is on screen: no note, and "nothing found" stays if it was said.
+        assert_eq!(Status::of(true, true), Status { reading: false, settled: true });
+        assert_eq!(Status::of(false, true), Status { reading: false, settled: true });
+    }
 }
