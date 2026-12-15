@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.2](https://github.com/nahuel11500/recouvrance/compare/v0.19.1...v0.19.2) - 2026-12-15
+
+### Fixed
+
+- *(map)* The tab no longer jumps while it reworks its relations (#1281)
+
 ## [0.19.1](https://github.com/nahuel11500/recouvrance/compare/v0.19.0...v0.19.1) - 2026-12-15
 
 ### Fixed
