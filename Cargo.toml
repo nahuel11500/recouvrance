@@ -32,7 +32,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [package]
 name = "recouvrance"
-version = "0.19.1"
+version = "0.19.2"
 edition.workspace = true
 rust-version.workspace = true
 description = "A fast native Kubernetes desktop client, with an MCP server for your agents"
