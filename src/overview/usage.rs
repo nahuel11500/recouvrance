@@ -312,13 +312,9 @@ fn volume_chart(chart: VolumeChart, history: &crate::volumes::History, minutes: 
         v_flex().gap_0p5().children(chart.lines.iter().enumerate().map(|(i, (name, _, u))| {
             let (text, ratio) = u.and_then(volume_used_text).unwrap_or_else(|| ("not measured".to_string(), None));
             let notes = volume_notes(*u, history).join(" ");
-            h_flex()
-                .gap_2()
-                .text_xs()
-                .child(div().size_2().rounded_full().bg(palette[i % palette.len()]))
-                .child(selectable(name.clone()))
-                .child(div().text_color(ratio_color(ratio, theme.foreground)).child(selectable(text)))
-                .child(div().text_color(theme.muted_foreground).child(selectable(notes)))
+            let dot = palette[i % palette.len()];
+            let id = format!("{}-claim-{i}", chart.id);
+            replica_row(&id, name.clone(), dot, text, ratio_color(ratio, theme.foreground), notes, cx)
         }))
     });
     let notes = if single { volume_notes(chart.lines[0].2, history) } else { Vec::new() };
@@ -331,14 +327,7 @@ fn volume_chart(chart: VolumeChart, history: &crate::volumes::History, minutes: 
         .rounded_md()
         .border_1()
         .border_color(theme.border)
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(chart.title)))
-                .child(div().text_sm().text_color(ratio_color(ratio, palette[0])).child(selectable(value)))
-                .child(div().flex_1())
-                .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(legend))),
-        )
+        .child(chart_header(&chart.id, chart.title, value, ratio_color(ratio, palette[0]), legend, cx))
         .children(notes.into_iter().map(|n| div().text_xs().text_color(theme.muted_foreground).child(selectable(n))))
         .child(body)
         .children(replicas)
@@ -454,21 +443,103 @@ pub fn usage_chart(data: &crate::prom::Series, spec: ChartSpec, cx: &App) -> Div
         .rounded_md()
         .border_1()
         .border_color(theme.border)
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(title.to_string())))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(if stale.is_some() { theme.muted_foreground } else { color })
-                        .child(selectable(last)),
-                )
-                .child(div().flex_1())
-                .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(legend))),
-        )
+        .child(chart_header(
+            id,
+            title.to_string(),
+            last,
+            if stale.is_some() { theme.muted_foreground } else { color },
+            legend,
+            cx,
+        ))
         .child(div().h(px(140.)).child(c))
 }
+
+/// A chart's header: its title, the value now in `color`, and the legend on the right.
+///
+/// When the three don't fit on one line, the value and legend go to a second one; a part
+/// wider than the card on its line alone is cut short with an ellipsis, the whole of it on
+/// hover. Nothing is drawn past the card's edge (#1268).
+fn chart_header(id: &str, title: String, value: String, color: Hsla, legend: String, cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .flex_wrap()
+        .gap_x_2()
+        .child(
+            one_line(format!("{id}-title"), title)
+                .debug_selector(|| "chart-title".into())
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM),
+        )
+        // A multi-replica chart has no value of its own, a chart without lines no legend.
+        .when(!value.is_empty(), |d| {
+            d.child(
+                one_line(format!("{id}-value"), value)
+                    .debug_selector(|| "chart-value".into())
+                    .text_sm()
+                    .text_color(color),
+            )
+        })
+        .child(div().flex_1())
+        .when(!legend.is_empty(), |d| {
+            d.child(
+                one_line(format!("{id}-legend"), legend)
+                    .debug_selector(|| "chart-legend".into())
+                    .text_xs()
+                    .text_color(theme.muted_foreground),
+            )
+        })
+}
+
+/// A replica's line under a StatefulSet's storage chart: its line's color and the claim's
+/// name, then its use in `color` (on a second line when they don't fit side by side: the name
+/// is the part cut short, not the figure), and the notes on a line of their own, wrapped.
+/// Inside the card however long the name (#1268).
+fn replica_row(id: &str, name: String, dot: Hsla, used: String, color: Hsla, notes: String, cx: &App) -> Div {
+    v_flex()
+        .text_xs()
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_x_2()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_2()
+                        .child(div().flex_none().size_2().rounded_full().bg(dot))
+                        .child(one_line(format!("{id}-name"), name).debug_selector(|| "replica-name".into())),
+                )
+                .child(one_line(format!("{id}-used"), used).debug_selector(|| "replica-used".into()).text_color(color)),
+        )
+        .when(!notes.is_empty(), |d| {
+            d.child(
+                div()
+                    .debug_selector(|| "replica-notes".into())
+                    .pl_4()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(selectable(notes)),
+            )
+        })
+}
+
+/// `text` on one line, cut short with an ellipsis when the line is too narrow for it, the
+/// whole of it on hover. A text of [`ALWAYS_FITS`] characters or fewer ("CPU", "Memory") has
+/// no tooltip: a card is always wide enough for it.
+fn one_line(id: String, text: String) -> Stateful<Div> {
+    let tip = (text.chars().count() > ALWAYS_FITS).then(|| SharedString::from(text.clone()));
+    div()
+        .id(SharedString::from(id))
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .when_some(tip, |d, full| {
+            d.hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(full.clone(), w, cx))
+        })
+        .child(selectable(text))
+}
+
+/// The most characters [`one_line`] fits in the narrowest card without cutting them.
+const ALWAYS_FITS: usize = 16;
 
 /// Whether a chart's last point, at `last`, is too old to be the current usage: further back
 /// than two of the chart's steps (the range over 120 points, 15 s at least, as `prom`
@@ -599,5 +670,78 @@ mod tests {
         assert_eq!(super::usage_title(1, 1), "Usage");
         assert_eq!(super::usage_title(1, 0), "Usage");
         assert_eq!(super::usage_title(300, 500), "Usage (300 of 500 pods)");
+    }
+}
+
+#[cfg(all(test, feature = "dev"))]
+mod layout_tests {
+    use gpui_kit::component::v_flex;
+    use gpui_kit::{
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+        px, rgb,
+    };
+
+    /// A chart's card `width` px wide, with a header with this title and value, and a
+    /// StatefulSet replica's line with this claim name.
+    struct Card {
+        width: f32,
+        title: &'static str,
+        value: &'static str,
+    }
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let color = rgb(0x0033_66cc).into();
+            let header = super::chart_header(
+                "chart",
+                self.title.to_string(),
+                self.value.into(),
+                color,
+                "capacity 19.52Gi".into(),
+                cx,
+            );
+            let replica = super::replica_row(
+                "claim",
+                self.title.to_string(),
+                color,
+                self.value.into(),
+                color,
+                "Its volume reports 98.3Gi, the size of a filesystem it shares: not a limit of its own.".into(),
+                cx,
+            );
+            v_flex().debug_selector(|| "card".into()).w(px(self.width)).p_3().child(header).child(replica)
+        }
+    }
+
+    /// However long the title, the value or the claim's name, and however narrow the card,
+    /// nothing is drawn past the card's edge (#1268).
+    #[gpui_kit::test]
+    fn a_long_title_keeps_the_header_inside_its_card(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let titles =
+            ["CPU", "Storage of volume data (data-a-long-statefulset-name-0)", "Storage-of-one-very-long-word-x"];
+        let values = ["2.45Gi used of 19.52Gi (12%)", "2.45Gi used of 19.52Gi (12%) · 3 hours ago"];
+        for width in [320., 200.] {
+            for value in values {
+                // The use's width, which a long claim name must not take from.
+                let mut used = Vec::new();
+                for title in titles {
+                    let (_, cx) = cx.add_window_view(|_, _| Card { width, title, value });
+                    cx.update(|window, cx| drop(window.draw(cx)));
+                    let card = cx.debug_bounds("card").expect("the card is drawn");
+                    let parts =
+                        ["chart-title", "chart-value", "chart-legend", "replica-name", "replica-used", "replica-notes"];
+                    for part in parts {
+                        let b = cx.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn"));
+                        assert!(
+                            b.right() <= card.right() && b.left() >= card.left(),
+                            "{width} px, {title}, {value}: {part} {b:?} in {card:?}"
+                        );
+                    }
+                    used.push(cx.debug_bounds("replica-used").expect("drawn").size.width);
+                }
+                assert!(used.windows(2).all(|w| w[0] == w[1]), "{width} px, {value}: the use is cut: {used:?}");
+            }
+        }
     }
 }
