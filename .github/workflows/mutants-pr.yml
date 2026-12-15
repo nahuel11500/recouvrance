@@ -60,6 +60,9 @@ jobs:
       - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-mutants@27.1.0
+      # At the lowest CPU priority: a mutant that turns a wait into a busy loop spins every test
+      # thread until the timeout, and on a 4-core runner that starved the runner's own agent
+      # until it lost the server (two weekly shards on src/k8s/follow.rs and files.rs died so).
       # Exit codes: 0 all caught, 2 some missed, 3 some timed out; anything else is a failure
       # (the tests failing without a mutant, for one). Incremental builds back on (the cache
       # step turns them off): each mutant rebuilds the same crate.
@@ -68,7 +71,7 @@ jobs:
           CARGO_INCREMENTAL: 1
         run: |
           status=0
-          cargo mutants --in-place --workspace --no-shuffle -vV --in-diff "$RUNNER_TEMP/pr.diff" || status=$?
+          nice -n 19 cargo mutants --in-place --workspace --no-shuffle -vV --in-diff "$RUNNER_TEMP/pr.diff" || status=$?
           case $status in
             0) ;;
             2|3) echo "::warning::Some mutants survived: see the job summary" ;;
