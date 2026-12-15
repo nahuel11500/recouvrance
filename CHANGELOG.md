@@ -5,6 +5,18 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.1](https://github.com/nahuel11500/recouvrance/compare/v0.19.0...v0.19.1) - 2026-12-15
+
+### Fixed
+
+- *(usage)* A long chart title no longer pushes the header out of its card (#1276)
+- *(sidebar)* Tab keeps focus on a row that was out of sight (#1275)
+- *(argo)* An environment's page takes the list's verdict over all its Applications (#1272)
+
+### Performance
+
+- *(argo)* A reconcile alone wakes no page, so the list isn't worked out again for it (#1271)
+
 ## [0.19.0](https://github.com/nahuel11500/recouvrance/compare/v0.18.0...v0.19.0) - 2026-12-11
 
 ### Added
