@@ -95,6 +95,11 @@ impl AppView {
         self.navigate(Route::Settings, cx);
     }
 
+    /// The sidebar, while it is shown.
+    fn shown_sidebar(&self) -> Option<&super::sidebar::Sidebar> {
+        (!self.sidebar_hidden).then_some(&self.sidebar)
+    }
+
     /// Keep keyboard focus somewhere useful: when the focused element went away
     /// (e.g. the table after opening a row), the list gets it back, or the app
     /// itself so Esc, Ctrl+K and the rest keep working.
@@ -102,11 +107,6 @@ impl AppView {
     /// check that focus is really inside this view (or a popup over it).
     /// Dialogs and sheets draw outside this view: leave focus alone while one is
     /// open, or their inputs lose it on every frame and can't be typed in.
-    /// The sidebar, while it is shown.
-    fn shown_sidebar(&self) -> Option<&super::sidebar::Sidebar> {
-        (!self.sidebar_hidden).then_some(&self.sidebar)
-    }
-
     fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = window.focused(cx);
         let lost = focused.is_none()
