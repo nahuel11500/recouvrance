@@ -312,13 +312,30 @@ fn volume_chart(chart: VolumeChart, history: &crate::volumes::History, minutes: 
         v_flex().gap_0p5().children(chart.lines.iter().enumerate().map(|(i, (name, _, u))| {
             let (text, ratio) = u.and_then(volume_used_text).unwrap_or_else(|| ("not measured".to_string(), None));
             let notes = volume_notes(*u, history).join(" ");
+            // The claim's name cut short (whole on hover), the notes wrapped: all inside the card.
+            let full = SharedString::from(name.clone());
             h_flex()
                 .gap_2()
                 .text_xs()
-                .child(div().size_2().rounded_full().bg(palette[i % palette.len()]))
-                .child(selectable(name.clone()))
-                .child(div().text_color(ratio_color(ratio, theme.foreground)).child(selectable(text)))
-                .child(div().text_color(theme.muted_foreground).child(selectable(notes)))
+                .child(div().flex_none().size_2().rounded_full().bg(palette[i % palette.len()]))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{}-claim-{i}", chart.id)))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(full.clone(), w, cx))
+                        .child(selectable(name.clone())),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(ratio_color(ratio, theme.foreground))
+                        .child(selectable(text)),
+                )
+                .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(selectable(notes)))
         }))
     });
     let notes = if single { volume_notes(chart.lines[0].2, history) } else { Vec::new() };
@@ -331,14 +348,7 @@ fn volume_chart(chart: VolumeChart, history: &crate::volumes::History, minutes: 
         .rounded_md()
         .border_1()
         .border_color(theme.border)
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(chart.title)))
-                .child(div().text_sm().text_color(ratio_color(ratio, palette[0])).child(selectable(value)))
-                .child(div().flex_1())
-                .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(legend))),
-        )
+        .child(chart_header(&chart.id, chart.title, value, ratio_color(ratio, palette[0]), legend, cx))
         .children(notes.into_iter().map(|n| div().text_xs().text_color(theme.muted_foreground).child(selectable(n))))
         .child(body)
         .children(replicas)
@@ -454,20 +464,60 @@ pub fn usage_chart(data: &crate::prom::Series, spec: ChartSpec, cx: &App) -> Div
         .rounded_md()
         .border_1()
         .border_color(theme.border)
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(selectable(title.to_string())))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(if stale.is_some() { theme.muted_foreground } else { color })
-                        .child(selectable(last)),
-                )
-                .child(div().flex_1())
-                .child(div().text_xs().text_color(theme.muted_foreground).child(selectable(legend))),
-        )
+        .child(chart_header(
+            id,
+            title.to_string(),
+            last,
+            if stale.is_some() { theme.muted_foreground } else { color },
+            legend,
+            cx,
+        ))
         .child(div().h(px(140.)).child(c))
+}
+
+/// A chart's header: its title, the value now in `color`, and the legend on the right.
+///
+/// The title gives up its width first: cut short with an ellipsis, the whole of it on hover.
+/// When the value and legend still don't fit, they go to a second line. Nothing is drawn
+/// past the card's edge (#1268).
+fn chart_header(id: &str, title: String, value: String, color: Hsla, legend: String, cx: &App) -> Div {
+    let theme = cx.theme();
+    let full = SharedString::from(title.clone());
+    h_flex()
+        .flex_wrap()
+        .gap_x_2()
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-title")))
+                .debug_selector(|| "chart-title".into())
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .hoverable_tooltip(move |w, cx| crate::ui::selectable::text_tip(full.clone(), w, cx))
+                .child(selectable(title)),
+        )
+        .child(
+            div()
+                .debug_selector(|| "chart-value".into())
+                .flex_none()
+                .whitespace_nowrap()
+                .text_sm()
+                .text_color(color)
+                .child(selectable(value)),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .debug_selector(|| "chart-legend".into())
+                .flex_none()
+                .whitespace_nowrap()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(selectable(legend)),
+        )
 }
 
 /// Whether a chart's last point, at `last`, is too old to be the current usage: further back
@@ -599,5 +649,48 @@ mod tests {
         assert_eq!(super::usage_title(1, 1), "Usage");
         assert_eq!(super::usage_title(1, 0), "Usage");
         assert_eq!(super::usage_title(300, 500), "Usage (300 of 500 pods)");
+    }
+}
+
+#[cfg(all(test, feature = "dev"))]
+mod layout_tests {
+    use gpui_kit::component::v_flex;
+    use gpui_kit::{
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+        px, rgb,
+    };
+
+    /// A chart's card, 320 px wide, under a header with this title.
+    struct Card(&'static str);
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let header = super::chart_header(
+                "chart",
+                self.0.to_string(),
+                "2.45Gi used of 19.52Gi (12%)".into(),
+                rgb(0x0033_66cc).into(),
+                "capacity 19.52Gi".into(),
+                cx,
+            );
+            v_flex().debug_selector(|| "card".into()).w(px(320.)).p_3().child(header)
+        }
+    }
+
+    /// However long the title, it, the value and the legend stay inside the card (#1268).
+    #[gpui_kit::test]
+    fn a_long_title_keeps_the_header_inside_its_card(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        for title in
+            ["CPU", "Storage of volume data (data-a-long-statefulset-name-0)", "Storage-of-one-very-long-word-x"]
+        {
+            let (_, cx) = cx.add_window_view(|_, _| Card(title));
+            cx.update(|window, cx| drop(window.draw(cx)));
+            let card = cx.debug_bounds("card").expect("the card is drawn");
+            for part in ["chart-title", "chart-value", "chart-legend"] {
+                let b = cx.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn"));
+                assert!(b.right() <= card.right() && b.left() >= card.left(), "{title}: {part} {b:?} in {card:?}");
+            }
+        }
     }
 }
