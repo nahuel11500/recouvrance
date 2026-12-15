@@ -224,7 +224,7 @@ that release-plz opens. Behind it:
   hand. Dependabot skips it (`exclude-paths` in `.github/dependabot.yml`); its actions are pinned
   in `[dist.github-action-commits]`.
 - **Pinned tools.** Workflows that hold write tokens or secrets (`release-plz.yml`,
-  `linux-packages.yml`, `pr-title.yml`) pin actions by commit SHA, with the version in a comment;
+  `linux-packages.yml`) pin actions by commit SHA, with the version in a comment;
   Dependabot updates both. `linux-packages.yml` also checks appimagetool and the AppImage runtime
   against pinned sha256 sums: to update them, download the new assets, compute their sha256 and
   replace the URL and sum together.
