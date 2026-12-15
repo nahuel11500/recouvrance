@@ -1,4 +1,4 @@
-# Pull request titles become "build(deps): …", which passes the conventional title check and
+# Pull request titles become "build(deps): …", a conventional title that
 # does not bump the version (see release_commits in release-plz.toml).
 version: 2
 updates:
