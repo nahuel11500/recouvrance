@@ -217,6 +217,11 @@ pub fn dragged(event: &ClickEvent) -> bool {
 /// selected text, the release ends the selection and goes no further: no click fires. The
 /// selection layer then never saw the release, so the next press clears the selection
 /// itself, as the layer would have.
+///
+/// It also ends the selection's drag on every release of the left button, and on a move
+/// with that button up after a press whose release never came: the selection layer ends it
+/// only on a release that reaches it, and a click that stops the release (or a release
+/// outside the window) would leave the pointer selecting text with no button held.
 pub struct ClickGuard;
 
 /// Where the left button went down in each window, and whether the last release was kept
@@ -300,10 +305,27 @@ impl Element for ClickGuard {
                 TextSelection::clear(window, cx);
             }
         });
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            // A press whose release never came (the button came up outside the window, or
+            // something stopped the release in the capture phase): the drag ends here, or
+            // the pointer would go on selecting with no button held.
+            if !phase.capture() || event.pressed_button == Some(MouseButton::Left) {
+                return;
+            }
+            let press = cx.default_global::<Presses>().0.get_mut(&id).and_then(|p| p.down.take());
+            if press.is_some() {
+                TextSelection::end(window, cx);
+                window.refresh();
+            }
+        });
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if !phase.capture() || event.button != MouseButton::Left {
                 return;
             }
+            // The selection ends its drag in the bubble phase, last of all: a click that
+            // stops the release there (a link, a row) would leave the drag going, and the
+            // pointer would select with no button held. End it here, before anyone can.
+            TextSelection::end(window, cx);
             let down = cx.default_global::<Presses>().0.get_mut(&id).and_then(|p| p.down.take());
             let dragged = down.is_some_and(|down| moved(down, event.position));
             if !dragged || cx.has_active_drag() || TextSelection::selected_text(window, cx).trim().is_empty() {
@@ -835,6 +857,103 @@ mod tests {
         // And a drag after that selects again.
         assert_eq!(press_move_release(cx, (1., 10.), (290., 10.)), "argocd-server-7d9f");
         assert_eq!(clicks.get(), 1);
+    }
+
+    /// A pod's page with a link to its node that opens the node's page in its place, as the
+    /// app's links do. `stops`: the link's click stops the event there, as some do (a table's
+    /// namespace link), so the selection never sees the release.
+    struct Nav {
+        focus: FocusHandle,
+        node_page: bool,
+        stops: bool,
+    }
+
+    impl Render for Nav {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let line = |text: &'static str| div().h(px(20.)).child(selectable(text));
+            let page = if self.node_page {
+                div().child(line("node-1")).child(line("Labels")).child(line("kubernetes.io/hostname=node-1"))
+            } else {
+                let stops = self.stops;
+                div().child(line("web-7d9f")).child(line("Node")).child(
+                    div()
+                        .id("node-link")
+                        .w(px(100.))
+                        .h(px(20.))
+                        .on_click(cx.listener(move |this, click, _, cx| {
+                            if dragged(click) {
+                                return;
+                            }
+                            this.node_page = true;
+                            if stops {
+                                cx.stop_propagation();
+                            }
+                            cx.notify();
+                        }))
+                        .child(selectable("node-1")),
+                )
+            };
+            div()
+                .track_focus(&self.focus)
+                .size_full()
+                .child(page)
+                .child(gpui_kit::deferred(ClickGuard).with_priority(usize::MAX))
+        }
+    }
+
+    fn nav(cx: &mut TestAppContext, stops: bool) -> &mut VisualTestContext {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let nav = cx.new(|cx| Nav { focus: cx.focus_handle(), node_page: false, stops });
+            gpui_kit::base::Root::new(nav, window, cx)
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx
+    }
+
+    /// The pointer moved with no button held, then what is selected.
+    fn hover(cx: &mut VisualTestContext, to: (f32, f32)) -> String {
+        cx.simulate_mouse_move(point(px(to.0), px(to.1)), None, Modifiers::default());
+        cx.update(|window, cx| {
+            drop(window.draw(cx));
+            TextSelection::selected_text(window, cx)
+        })
+    }
+
+    /// After a click on the link opened the node's page: moving the pointer with no button
+    /// held selects nothing, and a drag on that page selects as it should.
+    fn click_through(cx: &mut TestAppContext, stops: bool) {
+        let cx = nav(cx, stops);
+        assert_eq!(press_move_release(cx, (20., 50.), (20., 50.)), "");
+        assert_eq!(hover(cx, (290., 50.)), "");
+        assert_eq!(hover(cx, (290., 10.)), "");
+        assert_eq!(press_move_release(cx, (1., 30.), (290., 50.)), "Labels\nkubernetes.io/hostname=node-1");
+    }
+
+    #[gpui_kit::test]
+    fn after_a_link_opens_a_page_moving_the_pointer_selects_nothing(cx: &mut TestAppContext) {
+        click_through(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn after_a_link_that_stops_the_release_moving_the_pointer_selects_nothing(cx: &mut TestAppContext) {
+        click_through(cx, true);
+    }
+
+    #[gpui_kit::test]
+    fn a_release_the_window_never_saw_ends_the_drag(cx: &mut TestAppContext) {
+        let cx = nav(cx, false);
+        cx.simulate_mouse_down(point(px(1.), px(10.)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(px(40.), px(10.)), Some(MouseButton::Left), Modifiers::default());
+        let selected = cx.update(|window, cx| {
+            drop(window.draw(cx));
+            TextSelection::selected_text(window, cx)
+        });
+        assert!(!selected.is_empty());
+        // The button came up outside the window, or the release went to something else: the
+        // selection stays as it was, the pointer no longer moves it.
+        assert_eq!(hover(cx, (290., 50.)), selected);
+        assert_eq!(hover(cx, (290., 30.)), selected);
     }
 
     struct Pods;
