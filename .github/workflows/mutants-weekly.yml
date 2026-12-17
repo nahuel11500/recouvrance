@@ -81,7 +81,7 @@ jobs:
         with:
           shared-key: ci
           save-if: false
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-mutants@27.1.0
       # At the lowest CPU priority: a mutant that turns a wait into a busy loop spins every test
