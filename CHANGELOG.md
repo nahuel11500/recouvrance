@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.3](https://github.com/nahuel11500/recouvrance/compare/v0.19.2...v0.19.3) - 2026-12-19
+
+### Fixed
+
+- *(selection)* A release that never reaches the selection ends its drag (#1285)
+
 ## [0.19.2](https://github.com/nahuel11500/recouvrance/compare/v0.19.1...v0.19.2) - 2026-12-15
 
 ### Fixed
